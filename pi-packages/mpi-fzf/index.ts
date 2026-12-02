@@ -5,11 +5,12 @@ import type { Component, EditorComponent } from "@earendil-works/pi-tui";
 
 const pickerOptions = [
   "--no-multi",
+  "--walker=file,dir,follow,hidden",
   "--print0",
   "--layout=reverse",
   "--border=rounded",
   "--margin=0,1",
-  "--prompt=Find file › ",
+  "--prompt=Find path › ",
   "--pointer=▸",
   "--expect=alt-up",
   "--header-first",
@@ -136,7 +137,7 @@ export default function fzfExtension(pi: ExtensionAPI): void {
   pi.on("session_shutdown", () => detach?.());
 
   pi.registerCommand("fzf", {
-    description: "Pick a file and insert its path at the cursor",
+    description: "Pick a file or directory and insert its path at the cursor",
     handler: async (_args, ctx) => {
       if (ctx.mode !== "tui") throw new Error("/fzf requires an interactive terminal");
       // The command palette restores its draft after the handler returns.

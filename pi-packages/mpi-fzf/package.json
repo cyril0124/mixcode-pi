@@ -2,7 +2,7 @@
   "name": "mpi-fzf",
   "version": "0.1.0",
   "type": "module",
-  "description": "Insert a file path at the cursor with /fzf",
+  "description": "Insert a file or directory path at the cursor with /fzf",
   "pi": {
     "extensions": [
       "./index.ts"
