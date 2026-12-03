@@ -1,0 +1,11 @@
+{
+  "name": "mpi-session-sync",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Detect external updates to the active session file and reload it on demand with /session-sync (Pi and MixCode)",
+  "pi": {
+    "extensions": [
+      "./index.ts"
+    ]
+  }
+}

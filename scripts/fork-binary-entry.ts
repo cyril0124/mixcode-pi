@@ -480,6 +480,10 @@ import workingTimerIndex from "../pi-packages/mpi-working-timer/index.ts" with {
 import workingTimerPackageJson from "../pi-packages/mpi-working-timer/package.json" with {
   type: "text",
 };
+import sessionSyncIndex from "../pi-packages/mpi-session-sync/index.ts" with { type: "text" };
+import sessionSyncPackageJson from "../pi-packages/mpi-session-sync/package.json" with {
+  type: "text",
+};
 import packageJson from "../vendor/pi/packages/coding-agent/package.json" with { type: "json" };
 import packageReadme from "../vendor/pi/packages/coding-agent/README.md" with { type: "text" };
 import packageChangelog from "../vendor/pi/packages/coding-agent/CHANGELOG.md" with {
@@ -772,6 +776,10 @@ await materializeBinaryRuntimeAssets(runtimeDir, {
     "mpi-working-timer": {
       "index.ts": workingTimerIndex,
       "package.json": workingTimerPackageJson,
+    },
+    "mpi-session-sync": {
+      "index.ts": sessionSyncIndex,
+      "package.json": sessionSyncPackageJson,
     },
   },
 });
