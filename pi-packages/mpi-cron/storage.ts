@@ -25,7 +25,7 @@ export interface CronStoreOptions {
 export const STORE_DIR_NAME = "cron";
 
 export function storePathFor(cwd: string): string {
-  return path.join(cwd, CONFIG_DIR_NAME, STORE_DIR_NAME, "jobs.json");
+  return path.resolve(cwd, CONFIG_DIR_NAME, STORE_DIR_NAME, "jobs.json");
 }
 
 /** Store failure: unreadable/invalid file, or a lock that could not be taken. */
@@ -190,7 +190,7 @@ function parseJobsFile(file: string, raw: string): CronJob[] {
 }
 
 export class CronStore {
-  private readonly file: string;
+  readonly file: string;
   private readonly lockFile: string;
   private readonly tmpFile: string;
 

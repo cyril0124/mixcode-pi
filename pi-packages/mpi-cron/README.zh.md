@@ -2,16 +2,16 @@
 
 [English](README.md)
 
-在任意 MixCode tab 中安排定时提示。任务属于工作目录而不是某个 session，因此由其他 tab 创建、由 subagent 创建，或重启前创建的任务都会继续触发。widget 显示本 tab 自己创建的任务，以及由 subagent 创建的任务；`/cron` 会列出本目录的全部任务。
+按 MixCode tab 独立安排定时提示。任务持久化在 `<cwd>/.pi/cron/jobs.json` 并绑定到创建它的 tab 会话（`createdBy`），因此每个 tab 拥有各自独立的 `cron` 工具视图、`/cron` 列表、定时器与 widget；重启或恢复同一会话时自动恢复调度。无归属任务（由 subagent 创建或历史遗留任务）仍对交互 tab 可见。
 
 
 ## 入口
 
 | 入口 | 用途 |
 |---|---|
-| `cron` 工具 | agent 创建、列出、更新、删除、启用/停用、立即触发与清理任务。 |
-| `/cron` | 管理浮层：可过滤的任务列表（调度、执行次数、距上次执行时间）、内建创建向导、含提示词的任务详情、暂停/恢复、立即触发、删除、清理。 |
-| `/cron stop <id\|name>` | 直接按 id 或名称删除任务，无需打开浮层。Tab 补全列出当前所有任务。 |
+| `cron` 工具 | agent 为当前 tab 创建、列出、更新、删除、启用/停用、立即触发与清理任务（含无归属任务）。 |
+| `/cron` | 当前 tab 的任务管理浮层（含无归属任务）：可过滤的任务列表（调度、执行次数、距上次执行时间）、内建创建向导、含提示词的任务详情、暂停/恢复、立即触发、删除、清理。 |
+| `/cron stop <id\|name>` | 直接按 id 或名称删除当前 tab 的任务，无需打开浮层。Tab 补全列出当前 tab 的任务。 |
 | Widget | `belowEditor` 常驻组件，显示本 tab 自己创建的任务与 subagent 创建的任务的状态、调度、距下次触发时间与执行次数。没有可显示的任务时隐藏。 |
 | 会话标记 | 每次执行结束都会向收到该提示词的 session 追加一条 `scheduled_prompt` 记录，其中包含本次执行结果。 |
 
@@ -33,7 +33,7 @@ widget 与列表共用同一组状态符：`~` 运行中、`!` 上次执行失�
 
 ```text
 tab A ─┐
-tab B ─┼─► 模块级 hub（每进程一个）─► 每个启用任务一个 timer
+tab B ─┼─► 按 cwd 隔离的 hub（每个工作目录一个）─► 仅调度存活 tab 的任务
 child ─┘         │
                  ▼  触发
      <cwd>/.pi/cron/jobs.json   在独占锁下 claim(id, token)
@@ -50,7 +50,7 @@ child ─┘         │
 
 - 提示词以 `expandPromptTemplates` 注入，因此任务内容可以包含 `/command`、`$skill` 或 prompt template，与手动输入一致。
 - agent 繁忙时提示词作为 follow-up 投递，不会丢失。
-- 投递优先选择创建该任务的 session，执行结果回到当初安排它的 tab；否则投给第一个交互 tab。subagent 的 session 不是投递目标，因为它不注册。
+- 属于某个 tab 会话的任务严格只投递给创建它的 tab；当该 tab 关闭或删除时，任务在存储中保持静默，不会串到其他无关 tab，待该会话恢复时再自动继续调度。无归属任务（subagent 创建或历史任务）投给第一个交互 tab。subagent 的 session 不是投递目标，因为它不注册。
 - 一次执行只进入一个 session：先由存储认领取胜出进程，再由该进程按上述规则选目标。
 
 ## Subagent 会话
@@ -64,12 +64,12 @@ Agent 使用 `cron` 处理用户要求的提醒、未来执行和周期检查，
 | 动作 | 必填参数 | 说明 |
 |---|---|---|
 | `add` | `schedule`、`prompt` | 可选 `name`、`description`。在被触发执行的提示词内部会被拒绝，避免任务自行串联成链。 |
-| `list` | 无 | 汇总本目录的全部任务。 |
+| `list` | 无 | 汇总当前 tab 的任务（含无归属任务）。 |
 | `update` | `jobId` | 可改 `name`、`description`、`prompt`、`schedule`、`enabled`。 |
 | `remove` | `jobId` | 删除任务。 |
 | `enable` / `disable` | `jobId` | 恢复或暂停，不删除。 |
 | `fire` | `jobId` | 立即执行；仍然走认领，因此手动触发不会与待执行的一次重复。 |
-| `cleanup` | 无 | 删除本目录中已暂停的任务。 |
+| `cleanup` | 无 | 删除当前 tab 中已暂停的任务（含无归属的已暂停任务）。 |
 
 `jobId` 接受精确 id、唯一名称或唯一 id 前缀。调度已耗尽的任务（一次性任务已执行，或 cron 表达式再也不会命中）会自动停用，而不是无限触发。
 

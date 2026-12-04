@@ -51,11 +51,23 @@ interface ScheduledJob {
 const DEFAULT_MIN_DELAY_MS = 250;
 
 /**
- * Process-wide hub. A Symbol key on globalThis keeps it single even if the
- * loader re-evaluates this module (extension cache cleared by `/reload`), so a
- * reload cannot orphan live timers or duplicate deliveries.
+ * Whether `job` belongs to `sessionId`, or is unowned (legacy jobs stored before
+ * `createdBy` existed, or jobs created by a subagent session that hosts no
+ * widget). Session-owned jobs stay isolated to their creating tab.
  */
-const HUB_KEY = Symbol.for("mpi-cron.hub");
+export function isJobVisibleToSession(job: CronJob, sessionId: string | undefined): boolean {
+  if (job.createdBy === undefined) return true;
+  if (sessionId === undefined) return false;
+  return job.createdBy === sessionId;
+}
+
+/**
+ * Process-wide hub registry keyed by canonical store file path. A Symbol key on
+ * globalThis keeps one hub per working directory even if the loader re-evaluates
+ * this module (extension cache cleared by `/reload`), while isolating tabs in
+ * different working directories.
+ */
+const HUB_KEY = Symbol.for("mpi-cron.hubs");
 
 export class CronHub {
   private readonly store: CronStore;
@@ -86,13 +98,13 @@ export class CronHub {
 
   // ── instances ────────────────────────────────────────────────────────────
 
-  /** Register an instance. Non-subagent instances also start the hub's timers. */
+  /** Register an instance. Non-subagent instances also plan timers for their jobs. */
   register(instance: CronInstance): void {
     const first = !this.instances.has(instance.sessionId);
     this.instances.set(instance.sessionId, instance);
-    if (first && this.pristine) {
-      // First registration: load persisted jobs and start timers. The store claim
-      // ensures a job fired by another process is not fired again here.
+    if (first) {
+      // Load persisted jobs and plan timers for this session (plus unowned jobs).
+      // The store claim ensures a job fired by another process is not fired twice.
       void this.refresh();
     }
     this.emit({ kind: "instances", sessionId: instance.sessionId });
@@ -100,6 +112,13 @@ export class CronHub {
 
   unregister(sessionId: string): void {
     if (!this.instances.delete(sessionId)) return;
+    // Stop pending timers owned exclusively by the departed session so a closed
+    // or deleted tab's jobs stay inert until that session returns.
+    for (const job of this.lastKnownJobs) {
+      if (job.createdBy !== sessionId) continue;
+      const scheduled = this.timers.get(job.id);
+      if (scheduled) this.clearTimer(job.id, scheduled);
+    }
     this.emit({ kind: "instances", sessionId });
   }
 
@@ -178,6 +197,9 @@ export class CronHub {
   private dueAt(job: CronJob, now: number): number | undefined {
     if (!job.enabled) return undefined;
     if (job.claim !== undefined) return undefined; // a run is in flight
+    // Session-owned jobs only schedule while their owning tab is live in this
+    // process; unowned jobs (legacy or subagent-created) keep scheduling.
+    if (job.createdBy !== undefined && !this.instances.has(job.createdBy)) return undefined;
     const planned = job.nextRun ?? this.computeNext(job, now);
     if (planned === undefined) return undefined;
     return planned;
@@ -226,6 +248,9 @@ export class CronHub {
     const job = await this.store.get(jobId);
     if (!job) return "skipped";
     if (!job.enabled) return "skipped";
+    // Never claim or run a session-owned job when its owning tab is not live in
+    // this process; another process may own it, or the tab may have been closed.
+    if (job.createdBy !== undefined && !this.instances.has(job.createdBy)) return "skipped";
 
     const token =
       planToken !== undefined && !manual
@@ -307,11 +332,22 @@ export class CronHub {
   }
 
   /**
-   * Deliver a prompt to a live session, preferring the one that created the job.
-   * Drops the instance on a stale context.
+   * Deliver a prompt to a live session. Session-owned jobs deliver strictly to
+   * their creating session and never spill into another tab; unowned jobs pick
+   * an interactive tab and fall back on a stale context.
    */
   private deliverPrompt(job: CronJob): { delivered: boolean; sessionId?: string } {
-    const instance = this.pickInstance(job.createdBy);
+    if (job.createdBy !== undefined) {
+      const owner = this.instances.get(job.createdBy);
+      if (!owner) return { delivered: false };
+      try {
+        return { delivered: owner.deliver(job.prompt), sessionId: owner.sessionId };
+      } catch {
+        this.instances.delete(owner.sessionId);
+        return { delivered: false };
+      }
+    }
+    const instance = this.pickInstance();
     if (!instance) return { delivered: false };
     try {
       return { delivered: instance.deliver(job.prompt), sessionId: instance.sessionId };
@@ -319,7 +355,7 @@ export class CronHub {
       // The tab's context is stale: drop it and try the next interactive one
       // rather than losing the run.
       this.instances.delete(instance.sessionId);
-      const fallback = this.pickInstance(job.createdBy);
+      const fallback = this.pickInstance();
       if (!fallback) return { delivered: false };
       try {
         return { delivered: fallback.deliver(job.prompt), sessionId: fallback.sessionId };
@@ -402,22 +438,34 @@ export class CronHub {
 }
 
 /**
- * The single hub for this process, created on first use. Keyed on globalThis so
- * a module re-evaluation cannot create a second hub with its own timers.
+ * One hub per canonical store path in this process, created on first use. Keyed
+ * on globalThis so a module re-evaluation cannot duplicate timers while tabs in
+ * different working directories stay isolated.
  */
 export function getCronHub(options: CronHubOptions): CronHub {
   const registry = globalThis as unknown as Record<symbol, unknown>;
-  const existing = registry[HUB_KEY];
+  let hubs = registry[HUB_KEY];
+  if (!(hubs instanceof Map)) {
+    hubs = new Map<string, CronHub>();
+    registry[HUB_KEY] = hubs;
+  }
+  const map = hubs as Map<string, CronHub>;
+  const key = options.store.file ?? "default";
+  const existing = map.get(key);
   if (existing instanceof CronHub) return existing;
   const hub = new CronHub(options);
-  registry[HUB_KEY] = hub;
+  map.set(key, hub);
   return hub;
 }
 
-/** Test-only escape hatch: drop the process-wide hub so a test can build a fresh one. */
+/** Test-only escape hatch: drop every process-wide hub so a test can build a fresh one. */
 export function resetCronHubForTests(): void {
   const registry = globalThis as unknown as Record<symbol, unknown>;
   const existing = registry[HUB_KEY];
-  if (existing instanceof CronHub) existing.stopAll();
+  if (existing instanceof Map) {
+    for (const hub of existing.values()) {
+      if (hub instanceof CronHub) hub.stopAll();
+    }
+  }
   delete registry[HUB_KEY];
 }

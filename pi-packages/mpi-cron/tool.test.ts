@@ -73,9 +73,10 @@ type FakeHub = ReturnType<typeof makeHub>["hub"];
 /** Session id the fake context reports; `add` records it as the job's creator. */
 const TEST_SESSION = "session-under-test";
 
-function context(entries: unknown[] = []): ExtensionToolContext {
+function context(entries: unknown[] = [], sessionId = TEST_SESSION): ExtensionToolContext {
   return {
-    sessionManager: { getEntries: () => entries, getSessionId: () => TEST_SESSION },
+    cwd: "/repo",
+    sessionManager: { getEntries: () => entries, getSessionId: () => sessionId },
     tools: [],
     async executeTool() {
       throw new Error("Unexpected nested tool call");
@@ -88,6 +89,7 @@ async function callTool(
   params: Record<string, unknown>,
   entries: unknown[] = [],
   resolveCreatedBy?: (ctx: ExtensionContext) => string | undefined,
+  sessionId = TEST_SESSION,
 ) {
   const tool = createCronTool(() => hub as never, resolveCreatedBy);
   const result = await tool.execute(
@@ -95,7 +97,7 @@ async function callTool(
     params as never,
     undefined,
     undefined,
-    context(entries),
+    context(entries, sessionId),
   );
   const text = result.content.map((part) => (part.type === "text" ? part.text : "")).join("\n");
   return {
@@ -309,11 +311,48 @@ describe("cron tool", () => {
 
   test("cleanup removes the paused jobs and reports the count", async () => {
     const { hub } = makeHub([
-      job({ id: "a", name: "keep" }),
-      job({ id: "b", name: "drop", enabled: false }),
+      job({ id: "a", name: "keep", createdBy: TEST_SESSION }),
+      job({ id: "b", name: "drop", enabled: false, createdBy: TEST_SESSION }),
+      job({ id: "c", name: "other-tab-paused", enabled: false, createdBy: "other-session" }),
     ]);
-    const { text } = await callTool(hub, { action: "cleanup" });
+    const { text, details } = await callTool(hub, { action: "cleanup" });
     expect(text).toContain("Removed 1 paused job(s)");
     expect(text).toContain("drop");
+    expect(details?.jobs.map((entry) => entry.id)).toEqual(["b"]);
+  });
+
+  test("isolates add, list, update, remove, and fire per tab session while exposing unowned jobs", async () => {
+    const { hub, state } = makeHub([
+      job({ id: "tab-a-job", name: "daily", createdBy: "tab-a" }),
+      job({ id: "shared-job", name: "subagent-check" }),
+    ]);
+
+    // Tab B can create a job with the same name as Tab A without colliding.
+    const addedB = await callTool(
+      hub,
+      { action: "add", schedule: "5m", prompt: "tab b prompt", name: "daily" },
+      [],
+      undefined,
+      "tab-b",
+    );
+    expect(addedB.details?.error).toBeUndefined();
+    expect(addedB.details?.jobName).toBe("daily");
+
+    // Tab A sees only its own job + unowned jobs; Tab B sees only its own job + unowned jobs.
+    const listA = await callTool(hub, { action: "list" }, [], undefined, "tab-a");
+    expect(listA.details?.jobs.map((entry) => entry.id)).toEqual(["tab-a-job", "shared-job"]);
+    const listB = await callTool(hub, { action: "list" }, [], undefined, "tab-b");
+    expect(listB.details?.jobs.map((entry) => entry.createdBy)).toEqual([undefined, "tab-b"]);
+
+    // Tab B cannot mutate or remove Tab A's job by id.
+    const removeCrossTab = await callTool(
+      hub,
+      { action: "remove", jobId: "tab-a-job" },
+      [],
+      undefined,
+      "tab-b",
+    );
+    expect(removeCrossTab.details?.error).toContain("tab-a-job");
+    expect(state.jobs.some((entry) => entry.id === "tab-a-job")).toBe(true);
   });
 });

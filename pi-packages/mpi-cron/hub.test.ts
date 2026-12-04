@@ -432,7 +432,7 @@ describe("CronHub delivery", () => {
     expect(other.delivered).toEqual([]);
   });
 
-  test("falls back to an interactive tab when the creating session is gone", async () => {
+  test("does not schedule or spill a session-owned job into another tab when its creator is closed", async () => {
     const clock = new FakeClock();
     const store = new FakeStore();
     store.seed({
@@ -445,10 +445,28 @@ describe("CronHub delivery", () => {
     hub.register(live);
 
     await hub.refresh();
+    expect(clock.pendingCount).toBe(0);
+    await clock.advance(5_000);
+    await Bun.sleep(0);
+    expect(live.delivered).toEqual([]);
+
+    // Resuming the owning tab re-arms its persisted job and delivers strictly to it.
+    const resumed = makeInstance({ sessionId: "closed-tab" });
+    hub.register(resumed);
+    await hub.refresh();
+    expect(clock.pendingCount).toBe(1);
     await clock.advance(1_000);
     await Bun.sleep(0);
+    expect(resumed.delivered).toEqual(["seeded"]);
+    expect(live.delivered).toEqual([]);
 
-    expect(live.delivered).toEqual(["seeded"]);
+    // Closing the owning tab clears its timer again so it never fires while absent.
+    hub.unregister("closed-tab");
+    expect(clock.pendingCount).toBe(0);
+    await clock.advance(5_000);
+    await Bun.sleep(0);
+    expect(live.delivered).toEqual([]);
+    expect(resumed.delivered).toEqual(["seeded"]);
   });
 
   test("a dead instance is dropped from the registry when delivery throws", async () => {
@@ -493,17 +511,23 @@ describe("CronHub delivery", () => {
 });
 
 describe("CronHub singleton", () => {
-  test("getCronHub returns one hub per process and resetCronHubForTests clears it", async () => {
+  test("getCronHub isolates hubs by store file path and resetCronHubForTests clears them", async () => {
     const { getCronHub } = await import("./hub.js");
     resetCronHubForTests();
     const clock = new FakeClock();
-    const store = new FakeStore();
-    const first = getCronHub({ store: store as never, clock, minDelayMs: 0 });
-    const second = getCronHub({ store: store as never, clock, minDelayMs: 0 });
-    expect(first).toBe(second);
+    const storeA1 = Object.assign(new FakeStore(), { file: "/repo-a/.pi/cron/jobs.json" });
+    const storeA2 = Object.assign(new FakeStore(), { file: "/repo-a/.pi/cron/jobs.json" });
+    const storeB = Object.assign(new FakeStore(), { file: "/repo-b/.pi/cron/jobs.json" });
+
+    const firstA = getCronHub({ store: storeA1 as never, clock, minDelayMs: 0 });
+    const secondA = getCronHub({ store: storeA2 as never, clock, minDelayMs: 0 });
+    const firstB = getCronHub({ store: storeB as never, clock, minDelayMs: 0 });
+    expect(firstA).toBe(secondA);
+    expect(firstB).not.toBe(firstA);
+
     resetCronHubForTests();
-    const third = getCronHub({ store: store as never, clock, minDelayMs: 0 });
-    expect(third).not.toBe(first);
+    const thirdA = getCronHub({ store: storeA1 as never, clock, minDelayMs: 0 });
+    expect(thirdA).not.toBe(firstA);
     resetCronHubForTests();
   });
 });

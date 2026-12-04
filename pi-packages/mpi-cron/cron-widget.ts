@@ -114,7 +114,7 @@ export function renderCronWidgetRows(
   }
   container.addChild(new Text(lines.join("\n"), 1, 0));
   container.addChild(new DynamicBorder(borderColor));
-  return container.render(width);
+  return [...container.render(width)];
 }
 
 /** Enabled jobs first, then by soonest next run. */

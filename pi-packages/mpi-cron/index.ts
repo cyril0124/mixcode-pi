@@ -1,19 +1,15 @@
 /**
- * mpi-cron: schedule prompts on a per-directory job store.
+ * mpi-cron: schedule prompts per tab/session, persisted under the working
+ * directory.
  *
- * Jobs live in `<cwd>/<CONFIG_DIR_NAME>/cron/jobs.json`, not inside a session
- * file, so a job created by another tab or a subagent keeps firing and survives a
- * restart. A tab's widget shows the jobs that tab created plus the jobs no tab
- * owns: those stored before `createdBy` existed, and those a subagent created,
- * since a subagent session hosts no widget. Firing claims the job in the store
- * first, so several tabs, or several `mpi` processes in one directory, deliver a
- * run exactly once. The surfaces are the `cron` tool for agents and `/cron` for
- * interactive management.
- *
- * Delivery target: a fired prompt prefers the session that created the job, so a
- * run reports back to the tab where it was set up, and falls back to the first
- * interactive tab when that session has exited. The store's claim keeps a run
- * from being delivered twice by the other tabs.
+ * Jobs live in `<cwd>/<CONFIG_DIR_NAME>/cron/jobs.json`, keyed to the creating
+ * session (`createdBy`) so each tab owns its own cron jobs, `/cron` view, tool
+ * scope, and widget. Jobs survive restarts when the same tab/session is restored,
+ * and stay inert while their creating tab is closed instead of spilling into
+ * unrelated tabs. Legacy jobs without `createdBy`, and jobs created by a
+ * subagent session (which hosts no widget), remain unowned and visible to
+ * interactive tabs. Firing claims the job in the store first, so multiple `mpi`
+ * processes in one directory deliver a run at most once.
  */
 
 import type {
@@ -25,8 +21,7 @@ import type {
 import { Container, Text } from "@earendil-works/pi-tui";
 import { CronManagementView } from "./cron-management-view.js";
 import { CRON_WIDGET_ID, renderCronWidgetRows, WIDGET_REFRESH_MS } from "./cron-widget.js";
-import type { CronHub } from "./hub.js";
-import { getCronHub } from "./hub.js";
+import { type CronHub, getCronHub, isJobVisibleToSession } from "./hub.js";
 import { CronStore } from "./storage.js";
 import { createCronTool, findJob, SCHEDULED_PROMPT_TYPE } from "./tool.js";
 import type { CronInstance, CronJob } from "./types.js";
@@ -78,6 +73,7 @@ const scheduledPromptRenderer: EntryRenderer<ScheduledPromptData> = (entry, _opt
 
 /** One tab's owned state. Per-tab, because this module instance is shared. */
 interface TabState {
+  hub: CronHub;
   instance: CronInstance;
   context: ExtensionContext;
   /** Latest job snapshot, so a repaint needs no await. */
@@ -111,20 +107,12 @@ function markerWriters(): Map<string, MarkerWriter> {
 
 export default function mpiCron(pi: ExtensionAPI) {
   const tabs = new Map<string, TabState>();
-  let hub: CronHub | undefined;
-  let storeCwd: string | undefined;
+  let currentSessionId: string | undefined;
+  let currentCwd: string | undefined;
 
-  const ensureHub = (cwd: string): CronHub => {
-    if (hub) return hub;
-    storeCwd = cwd;
-    hub = getCronHub({
+  const ensureHub = (cwd: string): CronHub =>
+    getCronHub({
       store: new CronStore({ cwd }),
-      onChange: () => {
-        for (const tab of tabs.values()) {
-          if (tab.instance.isSubagent) continue;
-          void tab.instance.refresh();
-        }
-      },
       onRunFinished: ({ job, status, detail, sessionId }) => {
         // The marker belongs in the session that received the prompt, so it sits
         // next to what it reports on. When that session has exited, the first
@@ -141,12 +129,20 @@ export default function mpiCron(pi: ExtensionAPI) {
         });
       },
     });
-    return hub;
+
+  const teardownSession = (sessionId: string): void => {
+    const tab = tabs.get(sessionId);
+    stopWidget(tab);
+    tabs.delete(sessionId);
+    markerWriters().delete(sessionId);
+    // A subagent never registered, and unregister is a no-op for unknown ids.
+    tab?.hub.unregister(sessionId);
+    if (currentSessionId === sessionId) currentSessionId = undefined;
   };
 
   pi.registerTool(
     createCronTool(
-      () => ensureHub(storeCwd ?? process.cwd()),
+      (ctx) => ensureHub(ctx.cwd || currentCwd || process.cwd()),
       // A subagent session hosts no widget, so its jobs stay unowned and show in
       // the interactive tabs instead of disappearing from every widget.
       (ctx) => (isSubagentSession(ctx) ? undefined : ctx.sessionManager.getSessionId()),
@@ -164,7 +160,10 @@ export default function mpiCron(pi: ExtensionAPI) {
         ];
       }
       if (trimmed.startsWith("stop")) {
-        const jobs = hub?.cachedJobs() ?? [];
+        const activeHub = currentCwd ? ensureHub(currentCwd) : undefined;
+        const jobs = (activeHub?.cachedJobs() ?? []).filter((job) =>
+          isJobVisibleToSession(job, currentSessionId),
+        );
         if (jobs.length === 0) return null;
         return jobs.map((job) => ({
           label: `${job.id} (${job.name})`,
@@ -176,6 +175,8 @@ export default function mpiCron(pi: ExtensionAPI) {
     },
     handler: async (args, ctx) => {
       const cronHub = ensureHub(ctx.cwd);
+      const sessionId = ctx.sessionManager.getSessionId();
+      const ownerId = isSubagentSession(ctx) ? undefined : sessionId;
       const trimmed = args.trim();
 
       // ── stop subcommand ──────────────────────────────────────────────────
@@ -185,11 +186,13 @@ export default function mpiCron(pi: ExtensionAPI) {
           ctx.ui.notify("Error: Usage: /cron stop <id|name>", "warning");
           return;
         }
-        const jobs = await cronHub.refresh();
+        const jobs = (await cronHub.refresh()).filter((job) =>
+          isJobVisibleToSession(job, ownerId),
+        );
         const job = findJob(jobs, idOrName);
         if (!job) {
           ctx.ui.notify(
-            `Error: No job found: "${idOrName}". Use /cron to see all jobs.`,
+            `Error: No job found: "${idOrName}". Use /cron to see this tab's jobs.`,
             "warning",
           );
           return;
@@ -200,8 +203,8 @@ export default function mpiCron(pi: ExtensionAPI) {
         return;
       }
 
-      const sessionId = ctx.sessionManager.getSessionId();
       const tab = tabs.get(sessionId);
+      if (tab) tab.jobs = await cronHub.refresh();
       await ctx.ui.custom<void>(
         (tui, theme, _keybindings, done) =>
           new CronManagementView(
@@ -210,11 +213,13 @@ export default function mpiCron(pi: ExtensionAPI) {
             () => done(undefined),
             () => Math.floor(tui.terminal.rows * 0.8),
             {
-              getJobs: () => tab?.jobs ?? [],
+              getJobs: () =>
+                (tab?.jobs ?? cronHub.cachedJobs()).filter((job) =>
+                  isJobVisibleToSession(job, ownerId),
+                ),
               add: async (input) => {
-                const createdBy = tab?.instance.isSubagent ? undefined : sessionId;
-                const job = await cronHub.add({ ...input, createdBy });
-                if (tab) tab.jobs = await cronHub.refresh();
+                const job = await cronHub.add({ ...input, createdBy: ownerId });
+                if (tab) tab.jobs = cronHub.cachedJobs();
                 return job;
               },
               setEnabled: async (id, enabled) => {
@@ -227,7 +232,9 @@ export default function mpiCron(pi: ExtensionAPI) {
                 await cronHub.remove(id);
               },
               cleanup: async () => {
-                const jobs = await cronHub.refresh();
+                const jobs = (await cronHub.refresh()).filter((job) =>
+                  isJobVisibleToSession(job, ownerId),
+                );
                 const paused = jobs.filter((job) => !job.enabled);
                 for (const job of paused) await cronHub.remove(job.id);
                 return paused.length;
@@ -244,21 +251,28 @@ export default function mpiCron(pi: ExtensionAPI) {
     },
   });
 
-  /** Re-read the store and repaint every tab's widget. */
+  /** Re-read the store and repaint this factory's tab widget. */
   const refreshTabs = async (cronHub: CronHub): Promise<void> => {
     if (tabs.size === 0) return;
     const jobs = await cronHub.refresh();
     for (const tab of tabs.values()) {
+      if (tab.hub !== cronHub) continue;
       tab.jobs = jobs;
       if (!tab.instance.isSubagent) renderWidget(tab);
     }
   };
 
   pi.on("session_start", async (_event, ctx) => {
-    const cronHub = ensureHub(ctx.cwd);
     const sessionId = ctx.sessionManager.getSessionId();
+    if (currentSessionId !== undefined && currentSessionId !== sessionId) {
+      teardownSession(currentSessionId);
+    }
+    const cronHub = ensureHub(ctx.cwd);
+    currentSessionId = sessionId;
+    currentCwd = ctx.cwd;
     const subagent = isSubagentSession(ctx);
     const tab: TabState = {
+      hub: cronHub,
       context: ctx,
       jobs: [],
       instance: {
@@ -270,8 +284,8 @@ export default function mpiCron(pi: ExtensionAPI) {
         cwd: ctx.cwd,
         isIdle: () => ctx.isIdle(),
         deliver: (prompt) => deliverIntoSession(pi, ctx, prompt),
-        refresh: async () => {
-          tab.jobs = await cronHub.refresh();
+        refresh: () => {
+          tab.jobs = cronHub.cachedJobs();
           renderWidget(tab);
         },
       },
@@ -296,13 +310,7 @@ export default function mpiCron(pi: ExtensionAPI) {
   });
 
   pi.on("session_shutdown", (_event, ctx) => {
-    const sessionId = ctx.sessionManager.getSessionId();
-    const tab = tabs.get(sessionId);
-    stopWidget(tab);
-    tabs.delete(sessionId);
-    markerWriters().delete(sessionId);
-    // A subagent never registered, and unregister is a no-op for unknown ids.
-    hub?.unregister(sessionId);
+    teardownSession(ctx.sessionManager.getSessionId());
   });
 
   pi.registerEntryRenderer(SCHEDULED_PROMPT_TYPE, scheduledPromptRenderer);
@@ -331,9 +339,7 @@ function renderWidget(tab: TabState): void {
   // Show the jobs this tab created, so the widget does not appear in unrelated
   // tabs. A job with no createdBy (stored before the field existed, or created by
   // a subagent session, which hosts no widget) is shown in every tab.
-  const jobs = tab.jobs.filter(
-    (j) => j.createdBy === undefined || j.createdBy === tab.instance.sessionId,
-  );
+  const jobs = tab.jobs.filter((j) => isJobVisibleToSession(j, tab.instance.sessionId));
   try {
     if (jobs.length === 0) {
       context.ui.setWidget(CRON_WIDGET_ID, undefined);

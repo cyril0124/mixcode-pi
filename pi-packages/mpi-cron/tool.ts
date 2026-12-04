@@ -10,7 +10,7 @@ import type { ExtensionContext, Theme, ToolDefinition } from "@earendil-works/pi
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { CronParseError, describeSchedule, formatUntil, parseSchedule } from "./cron-engine.js";
-import type { CronHub } from "./hub.js";
+import { type CronHub, isJobVisibleToSession } from "./hub.js";
 import type { CronJob } from "./types.js";
 
 /** Custom-entry type used to mark a fired prompt; also blocks recursive scheduling. */
@@ -175,9 +175,9 @@ function summarizeJob(job: CronJob, now: number): string {
 }
 
 export function createCronTool(
-  getHub: () => CronHub,
+  getHub: (ctx: ExtensionContext) => CronHub,
   /**
-   * Creator recorded on a new job: the session whose widget the job belongs to.
+   * Creator recorded on a new job: the session whose tab owns the job.
    * Return undefined for a session that hosts no widget, which leaves the job
    * unowned so every interactive tab shows it.
    */
@@ -194,7 +194,10 @@ export function createCronTool(
     outputSchema: cronToolOutputSchema,
 
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-      const hub = getHub();
+      const hub = getHub(ctx);
+      const ownerId = resolveCreatedBy ? resolveCreatedBy(ctx) : ctx.sessionManager.getSessionId();
+      const visibleJobs = async () =>
+        (await hub.refresh()).filter((job) => isJobVisibleToSession(job, ownerId));
       const details: CronToolDetails = { action: params.action, jobs: [] };
       const now = Date.now();
 
@@ -211,7 +214,7 @@ export function createCronTool(
               );
             }
             const schedule = parseSchedule(params.schedule, now);
-            const jobs = await hub.refresh();
+            const jobs = await visibleJobs();
             const name =
               params.name ?? deriveJobName(params.prompt, new Set(jobs.map((job) => job.name)));
             if (jobs.some((job) => job.name === name)) {
@@ -224,9 +227,7 @@ export function createCronTool(
               description: params.description,
               prompt: params.prompt,
               schedule,
-              createdBy: resolveCreatedBy
-                ? resolveCreatedBy(ctx)
-                : ctx.sessionManager.getSessionId(),
+              createdBy: ownerId,
             });
             details.jobs = [job];
             details.jobId = job.id;
@@ -241,7 +242,7 @@ export function createCronTool(
           }
 
           case "list": {
-            const jobs = await hub.refresh();
+            const jobs = await visibleJobs();
             details.jobs = jobs;
             if (jobs.length === 0) {
               return cronToolResult(details, "No cron jobs configured.");
@@ -256,7 +257,7 @@ export function createCronTool(
 
           case "update": {
             if (!params.jobId) throw new Error("`jobId` is required for update.");
-            const jobs = await hub.refresh();
+            const jobs = await visibleJobs();
             const job = findJob(jobs, params.jobId);
             if (!job) throw new Error(`No cron job matching "${params.jobId}".`);
             const patch: Partial<CronJob> = {};
@@ -277,7 +278,7 @@ export function createCronTool(
 
           case "remove": {
             if (!params.jobId) throw new Error("`jobId` is required for remove.");
-            const jobs = await hub.refresh();
+            const jobs = await visibleJobs();
             const job = findJob(jobs, params.jobId);
             if (!job) throw new Error(`No cron job matching "${params.jobId}".`);
             await hub.remove(job.id);
@@ -289,7 +290,7 @@ export function createCronTool(
           case "enable":
           case "disable": {
             if (!params.jobId) throw new Error(`\`jobId\` is required for ${params.action}.`);
-            const jobs = await hub.refresh();
+            const jobs = await visibleJobs();
             const job = findJob(jobs, params.jobId);
             if (!job) throw new Error(`No cron job matching "${params.jobId}".`);
             const updated = await hub.update(job.id, { enabled: params.action === "enable" });
@@ -304,7 +305,7 @@ export function createCronTool(
 
           case "fire": {
             if (!params.jobId) throw new Error("`jobId` is required for fire.");
-            const jobs = await hub.refresh();
+            const jobs = await visibleJobs();
             const job = findJob(jobs, params.jobId);
             if (!job) throw new Error(`No cron job matching "${params.jobId}".`);
             const outcome = await hub.fireNow(job.id);
@@ -321,7 +322,7 @@ export function createCronTool(
           }
 
           case "cleanup": {
-            const jobs = await hub.refresh();
+            const jobs = await visibleJobs();
             // Cleanup drops jobs the hub already stopped (a finished one-shot, or
             // an exhausted schedule). A job the user paused on purpose is removed
             // here too; the view asks for confirmation before calling this.

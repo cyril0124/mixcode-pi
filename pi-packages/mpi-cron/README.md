@@ -2,16 +2,16 @@
 
 [中文文档](README.zh.md)
 
-Schedule prompts from any MixCode tab. Jobs belong to a working directory, not to a session, so a job created by another tab, by a subagent, or before a restart keeps firing. The widget shows the jobs this tab created, plus jobs a subagent created; `/cron` lists every job in the directory.
+Schedule prompts per MixCode tab. Jobs are persisted under `<cwd>/.pi/cron/jobs.json` and bound to the creating tab's session (`createdBy`), so each tab has its own `cron` tool scope, `/cron` list, timers, and widget, while restoring automatically when that tab is resumed or reopened. Unowned jobs (created by a subagent or stored before `createdBy` existed) remain visible across interactive tabs.
 
 
 ## Surfaces
 
 | Surface | Purpose |
 |---|---|
-| `cron` tool | Agents create, list, update, remove, enable/disable, fire, and clean up jobs. |
-| `/cron` | Management overlay: filtered job list with schedule, run count, and last-run age; an inline create wizard; job detail with the prompt, pause/resume, fire now, remove, cleanup. |
-| `/cron stop <id\|name>` | Remove a job by id or name without opening the overlay. Tab-completion lists active jobs. |
+| `cron` tool | Agents create, list, update, remove, enable/disable, fire, and clean up jobs for the current tab (plus unowned jobs). |
+| `/cron` | Management overlay for the current tab's jobs (plus unowned jobs): filtered job list with schedule, run count, and last-run age; an inline create wizard; job detail with the prompt, pause/resume, fire now, remove, cleanup. |
+| `/cron stop <id\|name>` | Remove a job owned by the current tab by id or name without opening the overlay. Tab-completion lists this tab's active jobs. |
 | Widget | `belowEditor` dock showing this tab's own jobs and subagent-created jobs, with status, schedule, time to next run, and run count. Hidden while it has none to show. |
 | Transcript marker | Every finished run appends a `scheduled_prompt` entry to the session that received the prompt, with the run outcome. |
 
@@ -33,7 +33,7 @@ Times are local; a 5-field expression means second 0.
 
 ```text
 tab A ─┐
-tab B ─┼─► module-level hub (one per process) ─► timer per enabled job
+tab B ─┼─► per-cwd hub (one per working directory) ─► timers for live tabs' jobs
 child ─┘         │
                  ▼  fire
      <cwd>/.pi/cron/jobs.json   claim(id, token) under an exclusive lock
@@ -50,7 +50,7 @@ child ─┘         │
 
 - The prompt is injected with `expandPromptTemplates`, so a job may hold `/command`, `$skill`, or a prompt template, exactly like typed input.
 - A busy agent receives the prompt as a follow-up instead of losing it.
-- Delivery prefers the session that created the job, so a run reports back to the tab where it was set up; otherwise it goes to the first interactive tab. A subagent session is never a delivery target, because subagent sessions do not register.
+- Delivery sends a session-owned job strictly to the tab that created it. While that tab is closed or deleted, its jobs stay inert in the store instead of firing into an unrelated tab, and resume automatically if the session is restored. Unowned jobs (subagent-created or legacy) deliver to the first interactive tab. A subagent session is never a delivery target, because subagent sessions do not register.
 - One run reaches one session: the store claim picks the delivering process first, and that process picks the target above.
 
 ## Subagent sessions
@@ -64,12 +64,12 @@ Agents use `cron` for user-requested reminders, future work, and recurring check
 | Action | Required parameters | Notes |
 |---|---|---|
 | `add` | `schedule`, `prompt` | Optional `name`, `description`. Refused from inside a fired prompt, which prevents a job from scheduling its own chain. |
-| `list` | none | Summarises every job in this directory. |
+| `list` | none | Summarises this tab's jobs (plus unowned jobs). |
 | `update` | `jobId` | Any of `name`, `description`, `prompt`, `schedule`, `enabled`. |
 | `remove` | `jobId` | Deletes the job. |
 | `enable` / `disable` | `jobId` | Resumes or pauses without deleting. |
 | `fire` | `jobId` | Runs now; still claims, so a manual fire cannot duplicate a pending run. |
-| `cleanup` | none | Deletes the paused jobs in this directory. |
+| `cleanup` | none | Deletes this tab's paused jobs (plus unowned paused jobs). |
 
 `jobId` accepts an exact id, a unique name, or a unique id prefix. A job with an exhausted schedule (a spent one-shot, or a cron form that will never match again) disables itself instead of firing forever.
 
