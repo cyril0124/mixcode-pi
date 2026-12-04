@@ -19,9 +19,6 @@ if (process.versions?.bun && Object.keys(process.env).length === 0) {
   } catch {}
 }
 
-import auroraTheme from "../vendor/pi/packages/coding-agent/src/modes/interactive/theme/aurora.json" with {
-  type: "json",
-};
 import darkTheme from "../vendor/pi/packages/coding-agent/src/modes/interactive/theme/dark.json" with {
   type: "json",
 };
@@ -544,7 +541,6 @@ process.on("SIGTERM", () => {
 });
 
 await materializeBinaryRuntimeAssets(runtimeDir, {
-  auroraTheme,
   darkTheme,
   lightTheme,
   exportTemplateCss,

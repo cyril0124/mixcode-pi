@@ -2,7 +2,6 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
 interface BinaryRuntimeAssets {
-  auroraTheme: unknown;
   darkTheme: unknown;
   lightTheme: unknown;
   exportTemplateCss: string;
@@ -101,9 +100,8 @@ async function writePackageJson(
 
 async function writeThemes(
   themeDir: string,
-  assets: Pick<BinaryRuntimeAssets, "auroraTheme" | "darkTheme" | "lightTheme">,
+  assets: Pick<BinaryRuntimeAssets, "darkTheme" | "lightTheme">,
 ): Promise<void> {
-  await Bun.write(path.join(themeDir, "aurora.json"), JSON.stringify(assets.auroraTheme));
   await Bun.write(path.join(themeDir, "dark.json"), JSON.stringify(assets.darkTheme));
   await Bun.write(path.join(themeDir, "light.json"), JSON.stringify(assets.lightTheme));
 }
