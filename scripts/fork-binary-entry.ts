@@ -75,9 +75,7 @@ import codexRelayPackageJson from "../pi-packages/mpi-codex-relay/package.json" 
   type: "text",
 };
 import codexRelayReadme from "../pi-packages/mpi-codex-relay/README.md" with { type: "text" };
-import codexRelayReadmeZh from "../pi-packages/mpi-codex-relay/README.zh.md" with {
-  type: "text",
-};
+import codexRelayReadmeZh from "../pi-packages/mpi-codex-relay/README.zh.md" with { type: "text" };
 import codexRelayToml from "../pi-packages/mpi-codex-relay/vendor/smol-toml.js" with {
   type: "text",
 };
@@ -484,6 +482,23 @@ import sessionSyncIndex from "../pi-packages/mpi-session-sync/index.ts" with { t
 import sessionSyncPackageJson from "../pi-packages/mpi-session-sync/package.json" with {
   type: "text",
 };
+import systemInspectIndex from "../pi-packages/mpi-system-inspect/index.ts" with { type: "text" };
+import systemInspectEditor from "../pi-packages/mpi-system-inspect/editor.ts" with { type: "text" };
+import systemInspectPrompt from "../pi-packages/mpi-system-inspect/system-prompt.ts" with {
+  type: "text",
+};
+import systemInspectTools from "../pi-packages/mpi-system-inspect/system-tools.ts" with {
+  type: "text",
+};
+import systemInspectTokenBreakdown from "../pi-packages/mpi-system-inspect/token-breakdown.ts" with {
+  type: "text",
+};
+import systemInspectTokenEstimate from "../pi-packages/mpi-system-inspect/token-estimate.ts" with {
+  type: "text",
+};
+import systemInspectPackageJson from "../pi-packages/mpi-system-inspect/package.json" with {
+  type: "text",
+};
 import packageJson from "../vendor/pi/packages/coding-agent/package.json" with { type: "json" };
 import packageReadme from "../vendor/pi/packages/coding-agent/README.md" with { type: "text" };
 import packageChangelog from "../vendor/pi/packages/coding-agent/CHANGELOG.md" with {
@@ -780,6 +795,15 @@ await materializeBinaryRuntimeAssets(runtimeDir, {
     "mpi-session-sync": {
       "index.ts": sessionSyncIndex,
       "package.json": sessionSyncPackageJson,
+    },
+    "mpi-system-inspect": {
+      "index.ts": systemInspectIndex,
+      "editor.ts": systemInspectEditor,
+      "system-prompt.ts": systemInspectPrompt,
+      "system-tools.ts": systemInspectTools,
+      "token-breakdown.ts": systemInspectTokenBreakdown,
+      "token-estimate.ts": systemInspectTokenEstimate,
+      "package.json": systemInspectPackageJson,
     },
   },
 });

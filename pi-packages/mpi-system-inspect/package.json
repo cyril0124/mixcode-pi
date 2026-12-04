@@ -1,0 +1,11 @@
+{
+  "name": "mpi-system-inspect",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Inspect the effective system prompt and active tool definitions via /system-prompt and /system-tools (Pi and MixCode)",
+  "pi": {
+    "extensions": [
+      "./index.ts"
+    ]
+  }
+}
