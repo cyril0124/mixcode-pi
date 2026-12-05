@@ -1004,3 +1004,65 @@ test("help yields to comment editor instead of trapping input", () => {
   component.handleInput("l");
   assert.match(stripTerminalSequences(component.render(120).join("\n")), /Edit DISCUSS comment/);
 });
+
+test("entering comment mode after scrolling selects the first changed line in the viewport", () => {
+  const rows = Array.from(
+    { length: 40 },
+    (_, index): DiffRow => ({
+      kind: "insert",
+      newLineNumber: index + 1,
+      oldText: "",
+      newText: `line-${index + 1}`,
+    }),
+  );
+  const longFile = file("src/long.ts", rows, "added");
+  const { component } = createViewer(
+    { files: [longFile], additions: 40, deletions: 0, trackedFiles: 1 },
+    100,
+    16,
+  );
+
+  // Render first to establish viewport height, scroll down twice, then enter comment mode.
+  component.render(100);
+  component.handleInput("\x04");
+  component.render(100);
+  component.handleInput("\x04");
+  const beforeComment = stripTerminalSequences(component.render(100).join("\n"));
+  assert.doesNotMatch(beforeComment, /line-1\b/);
+
+  component.handleInput("c");
+  const afterComment = stripTerminalSequences(component.render(100).join("\n"));
+  assert.doesNotMatch(afterComment, /Comment mode.*added 1\b/);
+  assert.doesNotMatch(afterComment, /line-1\b/);
+  assert.match(afterComment, /Comment mode.*added (?:1[0-9]|2[0-9])/);
+});
+
+test("long minified replace rows skip quadratic intra-line diff and keep row tones", () => {
+  const oldLine = Array.from({ length: 600 }, (_, i) => `oldToken${i}`).join(" ");
+  const newLine = Array.from({ length: 600 }, (_, i) => `newToken${i}`).join(" ");
+  const minified = file("dist/bundle.min.js", [
+    {
+      kind: "replace",
+      oldLineNumber: 1,
+      newLineNumber: 1,
+      oldText: oldLine,
+      newText: newLine,
+    },
+  ]);
+  const { component } = createViewer(
+    { files: [minified], additions: 1, deletions: 1, trackedFiles: 1 },
+    120,
+    24,
+  );
+
+  const startedAt = Date.now();
+  component.handleInput("w");
+  const output = component.render(120).join("\n");
+  const elapsedMs = Date.now() - startedAt;
+
+  assert.ok(elapsedMs < 1_000, `expected bounded render time, got ${elapsedMs}ms`);
+  assert.match(output, new RegExp(removedRowBgPattern));
+  assert.match(output, new RegExp(addedRowBgPattern));
+  assert.doesNotMatch(output, new RegExp(removedHighlightBgPattern));
+  assert.doesNotMatch(output, new RegExp(addedHighlightBgPattern));
+});

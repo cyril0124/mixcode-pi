@@ -134,6 +134,32 @@ function hunkSides(hunk: ReversePatchHunk): { newSide: string[]; oldSide: string
   return { newSide, oldSide };
 }
 
+function matchesLinesAt(lines: string[], target: string[], startIndex: number): boolean {
+  for (let offset = 0; offset < target.length; offset++) {
+    if (lines[startIndex + offset] !== target[offset]) return false;
+  }
+  return true;
+}
+
+function findNearestMatch(lines: string[], target: string[], preferredIndex: number): number {
+  const maxStart = lines.length - target.length;
+  if (maxStart < 0) return -1;
+  const preferred = Math.max(0, Math.min(maxStart, preferredIndex));
+  if (matchesLinesAt(lines, target, preferred)) return preferred;
+
+  for (
+    let distance = 1;
+    preferred - distance >= 0 || preferred + distance <= maxStart;
+    distance++
+  ) {
+    const before = preferred - distance;
+    if (before >= 0 && matchesLinesAt(lines, target, before)) return before;
+    const after = preferred + distance;
+    if (after <= maxStart && matchesLinesAt(lines, target, after)) return after;
+  }
+  return -1;
+}
+
 export function reversePatch(newContent: string, hunks: ReversePatchHunk[]): string {
   let lines = newContent.split("\n");
   for (let hunkIndex = hunks.length - 1; hunkIndex >= 0; hunkIndex--) {
@@ -141,18 +167,13 @@ export function reversePatch(newContent: string, hunks: ReversePatchHunk[]): str
     const { newSide, oldSide } = hunkSides(hunk);
     if (newSide.length === 0) {
       if (oldSide.length > 0) {
-        lines = [...lines.slice(0, hunk.newStart), ...oldSide, ...lines.slice(hunk.newStart)];
+        const insertAt = Math.max(0, Math.min(lines.length, hunk.newStart));
+        lines = [...lines.slice(0, insertAt), ...oldSide, ...lines.slice(insertAt)];
       }
       continue;
     }
 
-    let matchIndex = -1;
-    for (let lineIndex = 0; lineIndex + newSide.length <= lines.length; lineIndex++) {
-      if (newSide.every((line, offset) => lines[lineIndex + offset] === line)) {
-        matchIndex = lineIndex;
-        break;
-      }
-    }
+    const matchIndex = findNearestMatch(lines, newSide, Math.max(0, hunk.newStart - 1));
     if (matchIndex === -1) continue;
     lines = [
       ...lines.slice(0, matchIndex),
@@ -581,9 +602,11 @@ export function parseGitUnifiedDiff(patch: string): DiffFile[] {
   return parseGitUnifiedDiffChunks(gitDiffChunks(patch));
 }
 
-function gitDiffErrorMessage(result: childProcess.SpawnSyncReturns<string>, ref: string): string {
-  const text = `${result.stderr}
-${result.stdout}`;
+const GIT_DIFF_TIMEOUT_MS = 30_000;
+
+function gitDiffErrorMessage(output: { stdout: string; stderr: string }, ref: string): string {
+  const text = `${output.stderr}
+${output.stdout}`;
   const lines = text
     .split(/\r?\n/)
     .map((line) => line.trim())
@@ -595,22 +618,33 @@ ${result.stdout}`;
   return lines[0] ?? `git diff ${ref} failed`;
 }
 
-export function buildGitDiff(cwd: string, ref: string): SessionDiff {
+function gitDiffArgs(cwd: string, ref: string): string[] {
   if (ref === "" || ref.startsWith("-")) {
     throw new Error(`Invalid git ref: ${ref}`);
   }
-  const result = childProcess.spawnSync(
-    "git",
-    ["-C", cwd, "diff", "--no-ext-diff", "--no-textconv", "--no-color", ref, "--"],
-    {
-      encoding: "utf8",
-      maxBuffer: Infinity,
-      // /diff runs this synchronously; a stalled git must surface a one-line
-      // error instead of freezing the command forever.
-      stdio: ["ignore", "pipe", "pipe"],
-      timeout: 30_000,
-    },
-  );
+  return ["-C", cwd, "diff", "--no-ext-diff", "--no-textconv", "--no-color", ref, "--"];
+}
+
+function buildGitDiffFromOutput(stdout: string): SessionDiff {
+  const chunks = gitDiffChunks(stdout);
+  const files = parseGitUnifiedDiffChunks(chunks);
+  return {
+    files,
+    additions: files.reduce((count, file) => count + file.additions, 0),
+    deletions: files.reduce((count, file) => count + file.deletions, 0),
+    trackedFiles: chunks.length,
+  };
+}
+
+export function buildGitDiff(cwd: string, ref: string): SessionDiff {
+  const args = gitDiffArgs(cwd, ref);
+  const result = childProcess.spawnSync("git", args, {
+    encoding: "utf8",
+    maxBuffer: Infinity,
+    // Keep sync callers bounded so a stalled git surfaces a one-line error.
+    stdio: ["ignore", "pipe", "pipe"],
+    timeout: GIT_DIFF_TIMEOUT_MS,
+  });
   if (result.error) {
     // ETIMEDOUT's spawnSync message is opaque; keep the one-line fatal style.
     const timedOut = (result.error as NodeJS.ErrnoException).code === "ETIMEDOUT";
@@ -619,12 +653,57 @@ export function buildGitDiff(cwd: string, ref: string): SessionDiff {
   if (result.status !== 0) {
     throw new Error(gitDiffErrorMessage(result, ref));
   }
-  const chunks = gitDiffChunks(result.stdout);
-  const files = parseGitUnifiedDiff(result.stdout);
-  return {
-    files,
-    additions: files.reduce((count, file) => count + file.additions, 0),
-    deletions: files.reduce((count, file) => count + file.deletions, 0),
-    trackedFiles: chunks.length,
-  };
+  return buildGitDiffFromOutput(result.stdout);
+}
+
+export async function buildGitDiffAsync(cwd: string, ref: string): Promise<SessionDiff> {
+  const args = gitDiffArgs(cwd, ref);
+  return await new Promise<SessionDiff>((resolve, reject) => {
+    const child = childProcess.spawn("git", args, {
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+    let settled = false;
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const cleanup = () => {
+      clearTimeout(timeoutTimer);
+      if (killTimer) clearTimeout(killTimer);
+    };
+
+    const fail = (error: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(error);
+    };
+
+    const timeoutTimer = setTimeout(() => {
+      child.kill("SIGTERM");
+      killTimer = setTimeout(() => {
+        child.kill("SIGKILL");
+      }, 3_000);
+      killTimer.unref?.();
+      fail(new Error(`git diff ${ref} timed out`));
+    }, GIT_DIFF_TIMEOUT_MS);
+    timeoutTimer.unref?.();
+
+    child.stdout.on("data", (chunk: Buffer) => stdoutChunks.push(chunk));
+    child.stderr.on("data", (chunk: Buffer) => stderrChunks.push(chunk));
+    child.on("error", (error) => fail(error));
+    child.on("close", (code) => {
+      if (killTimer) clearTimeout(killTimer);
+      if (settled) return;
+      settled = true;
+      cleanup();
+      const stdout = Buffer.concat(stdoutChunks).toString("utf8");
+      const stderr = Buffer.concat(stderrChunks).toString("utf8");
+      if (code !== 0) {
+        reject(new Error(gitDiffErrorMessage({ stdout, stderr }, ref)));
+        return;
+      }
+      resolve(buildGitDiffFromOutput(stdout));
+    });
+  });
 }

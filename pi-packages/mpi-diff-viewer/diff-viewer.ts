@@ -41,6 +41,7 @@ interface DiffViewerConfig {
   theme: Theme;
   diff: SessionDiff;
   done: (result?: ReviewDraft) => void;
+  title?: string;
   highlight?: (text: string, path: string) => string;
   editor?: ReviewEditor;
 }
@@ -368,12 +369,21 @@ function backtrackIntraLineDiff(
   return mergeIntraLineDiff(reversed.reverse());
 }
 
+// Bound word-level Myers diff so minified bundles or single-line JSON do not stall rendering.
+const MAX_INTRA_LINE_CHARS = 2_000;
+const MAX_INTRA_LINE_TOKENS = 400;
+const MAX_INTRA_LINE_EDIT_DISTANCE = 128;
+
 // Myers shortest-edit-path keeps repeated tokens aligned without a quadratic LCS table.
-function diffTokens(oldTokens: string[], newTokens: string[]): IntraLineDiffPart[] {
+function diffTokens(oldTokens: string[], newTokens: string[]): IntraLineDiffPart[] | undefined {
   if (oldTokens.length === 0) return [{ kind: "added", value: newTokens.join("") }];
   if (newTokens.length === 0) return [{ kind: "removed", value: oldTokens.join("") }];
+  if (oldTokens.length + newTokens.length > MAX_INTRA_LINE_TOKENS) return undefined;
 
-  const maximumEditLength = oldTokens.length + newTokens.length;
+  const maximumEditLength = Math.min(
+    oldTokens.length + newTokens.length,
+    MAX_INTRA_LINE_EDIT_DISTANCE,
+  );
   const trace: Map<number, number>[] = [];
   const frontier = new Map<number, number>([[1, 0]]);
 
@@ -405,10 +415,13 @@ function diffTokens(oldTokens: string[], newTokens: string[]): IntraLineDiffPart
     }
   }
 
-  throw new Error("Intra-line diff did not reach the end of both inputs");
+  return undefined;
 }
 
-function intraLineDiff(oldText: string, newText: string): IntraLineDiffPart[] {
+function intraLineDiff(oldText: string, newText: string): IntraLineDiffPart[] | undefined {
+  if (oldText.length > MAX_INTRA_LINE_CHARS || newText.length > MAX_INTRA_LINE_CHARS) {
+    return undefined;
+  }
   const oldTokens = splitDiffTokens(oldText);
   const newTokens = splitDiffTokens(newText);
   let prefixLength = 0;
@@ -430,16 +443,17 @@ function intraLineDiff(oldText: string, newText: string): IntraLineDiffPart[] {
     suffixLength++;
   }
 
+  const middle = diffTokens(
+    oldTokens.slice(prefixLength, oldTokens.length - suffixLength),
+    newTokens.slice(prefixLength, newTokens.length - suffixLength),
+  );
+  if (!middle) return undefined;
+
   const parts: IntraLineDiffPart[] = [];
   if (prefixLength > 0) {
     parts.push({ kind: "equal", value: oldTokens.slice(0, prefixLength).join("") });
   }
-  parts.push(
-    ...diffTokens(
-      oldTokens.slice(prefixLength, oldTokens.length - suffixLength),
-      newTokens.slice(prefixLength, newTokens.length - suffixLength),
-    ),
-  );
+  parts.push(...middle);
   if (suffixLength > 0) {
     parts.push({ kind: "equal", value: oldTokens.slice(-suffixLength).join("") });
   }
@@ -520,6 +534,7 @@ export class DiffViewer {
   private diffScroll = 0;
   private diffPageSize = 1;
   private diffRowCount = 0;
+  private lastDiffRowWidth: number | undefined;
   private searchMode = false;
   private searchQuery = "";
   private helpMode = false;
@@ -583,8 +598,9 @@ export class DiffViewer {
     for (const hunk of file.hunks) {
       for (const row of hunk.rows) {
         if (row.kind !== "replace") continue;
-        const highlighted = highlightedRows.get(row)!;
         const parts = intraLineDiff(row.oldText, row.newText);
+        if (!parts) continue;
+        const highlighted = highlightedRows.get(row)!;
         highlighted.oldText = styleIntraLineDiffSide(
           highlighted.oldText,
           parts,
@@ -791,6 +807,37 @@ export class DiffViewer {
         target.side === side,
     );
     if (pairIndex >= 0) this.selectedLineIndex = pairIndex;
+  }
+
+  private firstSelectableIndexInViewport(): number {
+    if (this.diffScroll <= 0 || this.lastDiffRowWidth === undefined) return 0;
+    const indexes = this.activeFileIndexes();
+    if (indexes.length !== 1) return 0;
+    const rows = this.renderedRows(indexes[0]!, this.lastDiffRowWidth, this.viewMode);
+    const targets = this.selectableLines();
+    if (targets.length === 0) return 0;
+
+    const matchTargetIndex = (visualIndex: number): number => {
+      const candidate = rows[visualIndex]?.targets[0];
+      if (!candidate) return -1;
+      return targets.findIndex(
+        (target) =>
+          target.hunkIndex === candidate.hunkIndex &&
+          target.row === candidate.row &&
+          target.side === candidate.side,
+      );
+    };
+
+    const start = Math.min(this.diffScroll, rows.length - 1);
+    for (let visualIndex = start; visualIndex < rows.length; visualIndex++) {
+      const found = matchTargetIndex(visualIndex);
+      if (found >= 0) return found;
+    }
+    for (let visualIndex = start - 1; visualIndex >= 0; visualIndex--) {
+      const found = matchTargetIndex(visualIndex);
+      if (found >= 0) return found;
+    }
+    return 0;
   }
 
   private openCommentEditor(target: ReviewTarget): void {
@@ -1082,7 +1129,7 @@ export class DiffViewer {
       this.helpMode = false;
       if (this.activeFile() && this.selectableLines().length > 0) {
         this.commentMode = true;
-        this.selectedLineIndex = 0;
+        this.selectedLineIndex = this.firstSelectableIndexInViewport();
         this.rangeAnchorIndex = undefined;
         this.requestRender();
       }
@@ -1728,6 +1775,7 @@ export class DiffViewer {
     const bodyHeight = Math.max(1, height);
     const contentWidth = Math.max(1, width - 1);
     const rowWidth = Math.max(1, contentWidth - 2);
+    this.lastDiffRowWidth = rowWidth;
     const rows: VisualDiffRow[] = [];
     for (const [offset, fileIndex] of indexes.entries()) {
       const file = this.config.diff.files[fileIndex];
@@ -1811,7 +1859,7 @@ export class DiffViewer {
         ? `  Filter: ${this.searchQuery}`
         : "";
     const header = fit(
-      `${theme.bold(theme.fg("accent", "SESSION DIFF"))}  ${theme.underline(
+      `${theme.bold(theme.fg("accent", this.config.title ?? "SESSION DIFF"))}  ${theme.underline(
         theme.fg("warning", path),
       )}  ${theme.fg("success", `+${additions}`)} ${theme.fg("error", `-${deletions}`)}  ${fileCount} file${
         fileCount === 1 ? "" : "s"

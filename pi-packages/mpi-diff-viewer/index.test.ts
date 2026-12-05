@@ -5,6 +5,7 @@ import * as fsPromises from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
+import { initTheme } from "@earendil-works/pi-coding-agent";
 import extension from "./index.js";
 import type { ReviewDraft } from "./review.js";
 import {
@@ -489,4 +490,88 @@ test("/diff propagates viewer failures after loading a Git diff", async () => {
   }
 
   assert.deepEqual(notices, []);
+});
+
+test("/diff help, --help, and -h print plain-text usage without opening the viewer", async () => {
+  const commands = registerDiff();
+  const notices: Array<{ message: string; level?: string }> = [];
+  let opened = 0;
+
+  for (const arg of ["help", "--help", "-h"]) {
+    await commands.get("diff")!.handler(arg, {
+      cwd: process.cwd(),
+      sessionManager: { getBranch: () => [] },
+      ui: {
+        custom: async () => {
+          opened += 1;
+          return undefined;
+        },
+        notify: (message: string, level?: string) => {
+          notices.push({ message, level });
+        },
+      },
+    } as never);
+  }
+
+  assert.equal(opened, 0);
+  assert.equal(notices.length, 3);
+  for (const notice of notices) {
+    assert.equal(notice.level, "info");
+    assert.match(notice.message, /Usage: \/diff /);
+    assert.match(notice.message, /\/diff HEAD/);
+    assert.doesNotMatch(notice.message, /`/);
+  }
+});
+
+test("/diff <ref> sets the viewer header title to GIT DIFF <ref>", async () => {
+  initTheme("dark");
+  const commands = registerDiff();
+  const cwd = await fsPromises.mkdtemp(path.join(os.tmpdir(), "mpi-diff-title-"));
+  let header = "";
+  const mockTheme = {
+    fg: (_color: string, text: string) => text,
+    bg: (_color: string, text: string) => text,
+    bold: (text: string) => text,
+    underline: (text: string) => text,
+    inverse: (text: string) => text,
+  };
+  try {
+    runGit(cwd, ["init"]);
+    runGit(cwd, ["config", "commit.gpgsign", "false"]);
+    fs.writeFileSync(path.join(cwd, "tracked.ts"), "one\n");
+    runGit(cwd, ["add", "tracked.ts"]);
+    runGit(cwd, ["commit", "-m", "init"]);
+    fs.writeFileSync(path.join(cwd, "tracked.ts"), "two\n");
+
+    await commands.get("diff")!.handler("HEAD", {
+      cwd,
+      sessionManager: { getBranch: () => [] },
+      ui: {
+        custom: async (
+          factory: (
+            tui: { terminal: { columns: number; rows: number }; requestRender: () => void },
+            theme: typeof mockTheme,
+            keybindings: unknown,
+            done: () => void,
+          ) => { render: (width: number) => string[]; dispose?: () => void },
+        ) => {
+          const component = factory(
+            { terminal: { columns: 120, rows: 24 }, requestRender: () => {} },
+            mockTheme,
+            undefined,
+            () => {},
+          );
+          header = component.render(120)[0] ?? "";
+          component.dispose?.();
+          return undefined;
+        },
+        notify: () => {},
+      },
+    } as never);
+  } finally {
+    await fsPromises.rm(cwd, { recursive: true, force: true });
+  }
+
+  assert.match(header, /GIT DIFF HEAD/);
+  assert.doesNotMatch(header, /SESSION DIFF/);
 });

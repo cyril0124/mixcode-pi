@@ -6,6 +6,7 @@ import { test } from "node:test";
 import * as childProcess from "node:child_process";
 import {
   buildGitDiff,
+  buildGitDiffAsync,
   buildSessionDiff,
   parseGitUnifiedDiff,
   parseHunks,
@@ -29,6 +30,46 @@ test("reversePatch skips a superseded non-empty hunk", () => {
   const patch = ["@@ -1,1 +1,1 @@", "-old", "+gone", ""].join("\n");
 
   assert.equal(reversePatch("other\n", parseHunks(patch)), "other\n");
+});
+
+test("reversePatch matches the block nearest hunk.newStart when duplicate blocks exist", () => {
+  const content = [
+    "function alpha() {",
+    "  return 2;",
+    "}",
+    "",
+    "const spacer = 1;",
+    "",
+    "function beta() {",
+    "  return 2;",
+    "}",
+    "",
+  ].join("\n");
+  const patch = [
+    "--- sample.ts",
+    "+++ sample.ts",
+    "@@ -7,3 +7,3 @@",
+    " function beta() {",
+    "-  return 1;",
+    "+  return 2;",
+    " }",
+    "",
+  ].join("\n");
+  const dupOnlyPatch = [
+    "--- sample.ts",
+    "+++ sample.ts",
+    "@@ -8,1 +8,1 @@",
+    "-  return 1;",
+    "+  return 2;",
+    "",
+  ].join("\n");
+
+  const expected = content.replace(
+    "function beta() {\n  return 2;\n}",
+    "function beta() {\n  return 1;\n}",
+  );
+  assert.equal(reversePatch(content, parseHunks(patch)), expected);
+  assert.equal(reversePatch(content, parseHunks(dupOnlyPatch)), expected);
 });
 
 test("parseUnifiedPatch aligns an unbalanced change block for side-by-side display", () => {
@@ -391,5 +432,30 @@ test("buildGitDiff reports a one-line fatal outside a git work tree", () => {
     );
   } finally {
     fs.rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test("buildGitDiffAsync loads git diffs asynchronously and preserves ref/error handling", async () => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "mpi-diff-git-async-"));
+  const nonGit = fs.mkdtempSync(path.join(os.tmpdir(), "mpi-diff-git-async-nongit-"));
+  try {
+    runGit(cwd, ["init"]);
+    runGit(cwd, ["config", "commit.gpgsign", "false"]);
+    fs.writeFileSync(path.join(cwd, "tracked.ts"), "one\n");
+    runGit(cwd, ["add", "tracked.ts"]);
+    runGit(cwd, ["commit", "-m", "init"]);
+    fs.writeFileSync(path.join(cwd, "tracked.ts"), "two\n");
+
+    const diff = await buildGitDiffAsync(cwd, "HEAD");
+    assert.equal(diff.files.length, 1);
+    assert.equal(diff.files[0]?.path, "tracked.ts");
+    assert.match(diff.files[0]?.hunks[0]?.rows[0]?.oldText ?? "", /one/);
+    assert.match(diff.files[0]?.hunks[0]?.rows[0]?.newText ?? "", /two/);
+
+    await assert.rejects(() => buildGitDiffAsync(cwd, "--help"), /Invalid git ref/);
+    await assert.rejects(() => buildGitDiffAsync(nonGit, "HEAD"), /not a git repository/i);
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+    fs.rmSync(nonGit, { recursive: true, force: true });
   }
 });

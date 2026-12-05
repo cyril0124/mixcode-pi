@@ -7,7 +7,7 @@ import {
 import { DiffViewer } from "./diff-viewer.js";
 import { composeReviewPrompt, type ReviewDraft } from "./review.js";
 import {
-  buildGitDiff,
+  buildGitDiffAsync,
   buildSessionDiff,
   DIRECT_MOD_ENTRY_TYPE,
   FILE_MOD_ENTRY_TYPE,
@@ -16,6 +16,22 @@ import {
   type SessionDiff,
   type SessionEntry,
 } from "./session-diff.js";
+
+const DIFF_HELP_TEXT = [
+  "Usage: /diff [last|N|N-M|<git-ref>|help|--help|-h]",
+  "",
+  "  /diff         Show all file modifications in this session",
+  "  /diff last    Last user turn (= /diff 1, alias: /dl)",
+  "  /diff N       Nth-to-last user turn",
+  "  /diff N-M     Range between Nth-to-last and Mth-to-last turns",
+  "  /diff HEAD    Uncommitted tracked text changes against HEAD",
+  "  /diff <ref>   Tracked text changes against a Git ref (e.g. refs/heads/last)",
+  "  /diff help    Show this usage (--help, -h)",
+].join("\n");
+
+function isHelpArg(value: string): boolean {
+  return value === "help" || value === "--help" || value === "-h";
+}
 
 function userMessageIndexes(entries: SessionEntry[]): number[] {
   const indexes: number[] = [];
@@ -45,6 +61,7 @@ async function openDiff(
   diff: SessionDiff,
   ctx: Pick<ExtensionCommandContext, "ui">,
   emptyMessage: string,
+  title = "SESSION DIFF",
 ): Promise<void> {
   if (diff.trackedFiles === 0) {
     ctx.ui.notify(emptyMessage, "info");
@@ -56,7 +73,7 @@ async function openDiff(
   }
 
   const review = await ctx.ui.custom<ReviewDraft | undefined>(
-    (tui, theme, _keybindings, done) => new DiffViewer({ tui, theme, diff, done }),
+    (tui, theme, _keybindings, done) => new DiffViewer({ tui, theme, diff, title, done }),
     {
       overlay: true,
       overlayOptions: {
@@ -88,6 +105,7 @@ async function showDiff(
     buildSessionDiff(entries, cwd, baselineEntries),
     ctx,
     "No file modifications found in this session.",
+    "SESSION DIFF",
   );
 }
 
@@ -98,13 +116,13 @@ async function showGitDiff(
 ): Promise<void> {
   let diff: SessionDiff;
   try {
-    diff = buildGitDiff(cwd, ref);
+    diff = await buildGitDiffAsync(cwd, ref);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     ctx.ui.notify(message, "error");
     return;
   }
-  await openDiff(diff, ctx, `No file modifications found against ${ref}.`);
+  await openDiff(diff, ctx, `No file modifications found against ${ref}.`, `GIT DIFF ${ref}`);
 }
 
 const extension: ExtensionFactory = (pi) => {
@@ -136,7 +154,7 @@ const extension: ExtensionFactory = (pi) => {
 
   pi.registerCommand("diff", {
     description: "Show session or git file changes in the built-in diff viewer",
-    ...({ argumentHint: "[last|N|N-M|<git-ref>]" } as Record<string, unknown>),
+    ...({ argumentHint: "[last|N|N-M|<git-ref>|help]" } as Record<string, unknown>),
     getArgumentCompletions: (prefix: string) => {
       const items = [
         { value: "last", label: "last", description: "Last turn (= /diff 1)" },
@@ -144,12 +162,18 @@ const extension: ExtensionFactory = (pi) => {
         { value: "2", label: "2", description: "2nd-to-last turn" },
         { value: "3", label: "3", description: "3rd-to-last turn" },
         { value: "HEAD", label: "HEAD", description: "Uncommitted text changes against HEAD" },
+        { value: "help", label: "help", description: "Show /diff usage" },
       ];
       return items.filter((item) => item.value.startsWith(prefix));
     },
     handler: async (args, ctx) => {
-      const entries = ctx.sessionManager.getBranch() as unknown as SessionEntry[];
       const value = (args ?? "").trim();
+      if (isHelpArg(value)) {
+        ctx.ui.notify(DIFF_HELP_TEXT, "info");
+        return;
+      }
+
+      const entries = ctx.sessionManager.getBranch() as unknown as SessionEntry[];
       let scope: SessionEntry[];
       let baseline: SessionEntry[] = [];
 
