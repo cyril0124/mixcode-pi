@@ -9,7 +9,15 @@ import {
   type ExtensionContext,
   SessionManager,
 } from "@earendil-works/pi-coding-agent";
-import sessionSync, { EXTERNAL_UPDATE_STATUS, SESSION_SYNC_STATUS_KEY } from "./index.js";
+import sessionSync, {
+  DEFAULT_AUTO_SYNC_INTERVAL_MS,
+  EXTERNAL_UPDATE_STATUS,
+  formatAutoSyncStatus,
+  formatInterval,
+  POLL_INTERVAL_MS,
+  parseIntervalInput,
+  SESSION_SYNC_STATUS_KEY,
+} from "./index.js";
 
 interface StatusWrite {
   key: string;
@@ -21,67 +29,80 @@ interface Notification {
   level: string | undefined;
 }
 
+interface SentMessage {
+  content: unknown;
+  options: unknown;
+}
+
+interface RegisteredTimer {
+  fn: () => void;
+  delayMs: number;
+}
+
 interface SessionHarness {
   session: SessionManager;
   writes: StatusWrite[];
   notifications: Notification[];
   switchedPaths: string[];
+  sentMessages: SentMessage[];
   setIdle(idle: boolean): void;
+  setPendingMessages(pending: boolean): void;
   setSwitchResult(result: { cancelled: boolean }): void;
   latestStatus(): string | undefined;
   fire(event: string, payload?: unknown): void;
   runSync(args?: string): Promise<void>;
+  completions(prefix: string): Array<{ label: string; value: string; description?: string }> | null;
 }
 
 interface Harness {
   openSession(session: SessionManager): SessionHarness;
   tick(): void;
+  flushAsync(): Promise<void>;
   liveTimerCount(): number;
+  timerDelays(): number[];
   dispose(): void;
 }
 
-function createHarness(): Harness {
-  const handlers = new Map<string, (event: unknown, ctx: ExtensionContext) => void>();
-  let syncHandler: ((args: string, ctx: ExtensionCommandContext) => Promise<void>) | undefined;
-  const timers = new Map<number, () => void>();
+function createHarness(options: { dispatchCommands?: boolean } = {}): Harness {
+  const dispatchCommands = options.dispatchCommands ?? true;
+  const timers = new Map<number, RegisteredTimer>();
   let nextTimerId = 1;
 
   const realSetInterval = globalThis.setInterval;
   const realClearInterval = globalThis.clearInterval;
 
-  globalThis.setInterval = ((fn: () => void) => {
+  globalThis.setInterval = ((fn: () => void, delay?: number) => {
     const id = nextTimerId++;
-    timers.set(id, fn);
+    timers.set(id, { fn, delayMs: Number(delay ?? 0) });
     return id as unknown as ReturnType<typeof setInterval>;
   }) as typeof setInterval;
   globalThis.clearInterval = ((id: unknown) => {
     timers.delete(id as number);
   }) as typeof clearInterval;
 
-  const pi = {
-    on: (event: string, handler: (event: unknown, ctx: ExtensionContext) => void) => {
-      handlers.set(event, handler);
-    },
-    registerCommand: (
-      name: string,
-      options: { handler: (args: string, ctx: ExtensionCommandContext) => Promise<void> },
-    ) => {
-      if (name === "session-sync") syncHandler = options.handler;
-    },
-  } as unknown as ExtensionAPI;
-
-  sessionSync(pi);
+  const pendingPromises: Promise<void>[] = [];
 
   const openSession = (session: SessionManager): SessionHarness => {
+    // Each session instantiates its own ExtensionAPI + extension closure, matching how Pi's
+    // extension loader binds one ExtensionRunner per AgentSession with `moduleCache: false`.
+    const handlers = new Map<string, (event: unknown, ctx: ExtensionContext) => void>();
+    let syncHandler: ((args: string, ctx: ExtensionCommandContext) => Promise<void>) | undefined;
+    let completionFn:
+      | ((prefix: string) => Array<{ label: string; value: string; description?: string }> | null)
+      | undefined;
+
     const writes: StatusWrite[] = [];
     const notifications: Notification[] = [];
     const switchedPaths: string[] = [];
+    const sentMessages: SentMessage[] = [];
     let idle = true;
+    let pendingMessages = false;
     let switchResult = { cancelled: false };
 
     const ctx = {
       sessionManager: session,
       isIdle: () => idle,
+      hasPendingMessages: () => pendingMessages,
       ui: {
         setStatus: (key: string, text: string | undefined) => {
           writes.push({ key, text });
@@ -96,13 +117,52 @@ function createHarness(): Harness {
       },
     } as unknown as ExtensionCommandContext;
 
+    const pi = {
+      on: (event: string, handler: (event: unknown, ctx: ExtensionContext) => void) => {
+        handlers.set(event, handler);
+      },
+      registerCommand: (
+        name: string,
+        opts: {
+          handler: (args: string, ctx: ExtensionCommandContext) => Promise<void>;
+          getArgumentCompletions?: (
+            prefix: string,
+          ) => Array<{ label: string; value: string; description?: string }> | null;
+        },
+      ) => {
+        if (name === "session-sync") {
+          syncHandler = opts.handler;
+          completionFn = opts.getArgumentCompletions;
+        }
+      },
+      sendUserMessage: (content: unknown, msgOptions?: { expandPromptTemplates?: boolean }) => {
+        sentMessages.push({ content, options: msgOptions });
+        if (
+          dispatchCommands &&
+          msgOptions?.expandPromptTemplates === true &&
+          typeof content === "string" &&
+          content.startsWith("/session-sync") &&
+          syncHandler
+        ) {
+          const rest = content.slice("/session-sync".length).trim();
+          pendingPromises.push(syncHandler(rest, ctx));
+        }
+      },
+    } as unknown as ExtensionAPI;
+
+    sessionSync(pi);
+
     return {
       session,
       writes,
       notifications,
       switchedPaths,
+      sentMessages,
       setIdle: (nextIdle) => {
         idle = nextIdle;
+      },
+      setPendingMessages: (nextPending) => {
+        pendingMessages = nextPending;
       },
       setSwitchResult: (result) => {
         switchResult = result;
@@ -117,15 +177,23 @@ function createHarness(): Harness {
         assert.ok(syncHandler, "no /session-sync command registered");
         await syncHandler(args, ctx);
       },
+      completions: (prefix) => completionFn?.(prefix) ?? null,
     };
   };
 
   return {
     openSession,
     tick: () => {
-      for (const fn of [...timers.values()]) fn();
+      for (const timer of [...timers.values()]) timer.fn();
+    },
+    flushAsync: async () => {
+      while (pendingPromises.length > 0) {
+        const batch = pendingPromises.splice(0, pendingPromises.length);
+        await Promise.all(batch);
+      }
     },
     liveTimerCount: () => timers.size,
+    timerDelays: () => [...timers.values()].map((timer) => timer.delayMs),
     dispose: () => {
       timers.clear();
       globalThis.setInterval = realSetInterval;
@@ -284,7 +352,7 @@ test("/session-sync handles cancellation, help flags, unknown args, busy, unpers
     assert.equal(tab.switchedPaths.length, 0);
 
     // Unknown argument.
-    await tab.runSync("auto");
+    await tab.runSync("bogus");
     assert.equal(tab.notifications.at(-1)?.level, "error");
     assert.match(tab.notifications.at(-1)?.message ?? "", /Unknown argument/);
     assert.equal(tab.switchedPaths.length, 0);
@@ -340,6 +408,199 @@ test("isolates multiple tabs and cleans up all timers on session_shutdown", () =
 
     tabB.fire("session_shutdown");
     assert.equal(harness.liveTimerCount(), 0);
+  } finally {
+    harness.dispose();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("parses and formats auto-sync intervals with explicit bounds", () => {
+  assert.deepEqual(parseIntervalInput("5"), { ok: true, ms: 5_000 });
+  assert.deepEqual(parseIntervalInput("10s"), { ok: true, ms: 10_000 });
+  assert.deepEqual(parseIntervalInput("1m30s"), { ok: true, ms: 90_000 });
+  assert.deepEqual(parseIntervalInput("2500ms"), { ok: true, ms: 2_500 });
+  assert.deepEqual(parseIntervalInput("1h"), { ok: true, ms: 3_600_000 });
+
+  assert.equal(formatInterval(5_000), "5s");
+  assert.equal(formatInterval(90_000), "1m30s");
+  assert.equal(formatInterval(3_600_000), "1h");
+  assert.equal(formatInterval(2_500), "2500ms");
+
+  const tooSmall = parseIntervalInput("500ms");
+  assert.equal(tooSmall.ok, false);
+  assert.match(tooSmall.error, /at least 1s/i);
+
+  const tooLarge = parseIntervalInput("25h");
+  assert.equal(tooLarge.ok, false);
+  assert.match(tooLarge.error, /at most 24h/i);
+
+  const invalid = parseIntervalInput("abc");
+  assert.equal(invalid.ok, false);
+  assert.match(invalid.error, /Invalid interval/i);
+});
+
+test("/session-sync auto reloads on external writes and survives fresh extension reload", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mpi-session-sync-"));
+  const harness = createHarness();
+  try {
+    const { session, filePath } = createPersistedSession(dir);
+    const tab = harness.openSession(session);
+    tab.fire("session_start");
+    assert.deepEqual(harness.timerDelays(), [POLL_INTERVAL_MS]);
+
+    // Enable auto-sync with explicit 10s interval.
+    await tab.runSync("auto on 10s");
+    assert.deepEqual(harness.timerDelays(), [10_000]);
+    assert.equal(tab.latestStatus(), formatAutoSyncStatus(10_000, false));
+    assert.match(tab.notifications.at(-1)?.message ?? "", /Auto-sync enabled \(every 10s\)/);
+
+    // No external change -> no reload dispatched.
+    harness.tick();
+    await harness.flushAsync();
+    assert.equal(tab.sentMessages.length, 0);
+    assert.equal(tab.switchedPaths.length, 0);
+
+    // External write -> auto-sync dispatches `/session-sync` and reloads.
+    appendExternalUserMessage(filePath, session.getLeafId(), "external update 1");
+    harness.tick();
+    await harness.flushAsync();
+    assert.equal(tab.sentMessages.length, 1);
+    assert.deepEqual(tab.sentMessages[0], {
+      content: "/session-sync",
+      options: { expandPromptTemplates: true },
+    });
+    assert.deepEqual(tab.switchedPaths, [filePath]);
+
+    // Simulate switchSession teardown + fresh extension module load on the reloaded session.
+    tab.fire("session_shutdown");
+    assert.equal(harness.liveTimerCount(), 0);
+
+    const reloaded = SessionManager.open(filePath, dir);
+    const nextTab = harness.openSession(reloaded);
+    nextTab.fire("session_start");
+
+    // Auto-sync toggle, 10s cadence, and footer badge survive the reload.
+    assert.deepEqual(harness.timerDelays(), [10_000]);
+    assert.equal(nextTab.latestStatus(), formatAutoSyncStatus(10_000, false));
+
+    // A second external write auto-reloads again without manual intervention.
+    appendExternalUserMessage(filePath, reloaded.getLeafId(), "external update 2");
+    harness.tick();
+    await harness.flushAsync();
+    assert.deepEqual(nextTab.switchedPaths, [filePath]);
+
+    // Turn auto-sync off -> timer reverts to default poll cadence and status clears.
+    await nextTab.runSync("auto off");
+    assert.deepEqual(harness.timerDelays(), [POLL_INTERVAL_MS]);
+    assert.equal(nextTab.latestStatus(), EXTERNAL_UPDATE_STATUS);
+  } finally {
+    harness.dispose();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("auto-sync defers while busy or pending messages exist, and syncs immediately if already dirty on enable", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mpi-session-sync-"));
+  const harness = createHarness();
+  try {
+    const { session, filePath } = createPersistedSession(dir);
+    const tab = harness.openSession(session);
+    tab.fire("session_start");
+
+    // External update detected while auto-sync is off.
+    appendExternalUserMessage(filePath, session.getLeafId(), "already pending");
+    harness.tick();
+    assert.equal(tab.latestStatus(), EXTERNAL_UPDATE_STATUS);
+
+    // Enabling auto-sync while already dirty and idle triggers immediate reload.
+    await tab.runSync("auto 15s");
+    assert.deepEqual(tab.switchedPaths, [filePath]);
+    assert.deepEqual(harness.timerDelays(), [15_000]);
+
+    // Reload cleanly into next session instance.
+    tab.fire("session_shutdown");
+    const reloaded = SessionManager.open(filePath, dir);
+    const nextTab = harness.openSession(reloaded);
+    nextTab.fire("session_start");
+
+    // External write arrives while user has queued pending messages -> marks dirty, defers reload.
+    nextTab.setPendingMessages(true);
+    appendExternalUserMessage(filePath, reloaded.getLeafId(), "while pending");
+    harness.tick();
+    await harness.flushAsync();
+    assert.equal(nextTab.latestStatus(), formatAutoSyncStatus(15_000, true));
+    assert.equal(nextTab.switchedPaths.length, 0);
+    assert.equal(nextTab.notifications.length, 0);
+
+    // Once pending messages drain, next tick auto-reloads.
+    nextTab.setPendingMessages(false);
+    harness.tick();
+    await harness.flushAsync();
+    assert.deepEqual(nextTab.switchedPaths, [filePath]);
+  } finally {
+    harness.dispose();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("/session-sync auto toggle, status, validation, in-memory guard, multi-tab isolation, and completions", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mpi-session-sync-"));
+  const harness = createHarness();
+  try {
+    // In-memory session refuses auto-sync.
+    const memTab = harness.openSession(SessionManager.inMemory());
+    memTab.fire("session_start");
+    await memTab.runSync("auto on");
+    assert.equal(memTab.notifications.at(-1)?.level, "warning");
+    assert.match(memTab.notifications.at(-1)?.message ?? "", /not persisted/i);
+
+    const first = createPersistedSession(dir);
+    const second = createPersistedSession(dir);
+    const tabA = harness.openSession(first.session);
+    const tabB = harness.openSession(second.session);
+    tabA.fire("session_start");
+    tabB.fire("session_start");
+
+    // Toggle on uses default interval; only tab A gets auto-sync.
+    await tabA.runSync("auto");
+    assert.equal(tabA.latestStatus(), formatAutoSyncStatus(DEFAULT_AUTO_SYNC_INTERVAL_MS, false));
+    assert.equal(tabB.latestStatus(), undefined);
+
+    // Change interval, toggle off, toggle back on -> remembers previous interval.
+    await tabA.runSync("auto 20s");
+    await tabA.runSync("auto");
+    assert.equal(tabA.latestStatus(), undefined);
+    await tabA.runSync("auto status");
+    assert.match(tabA.notifications.at(-1)?.message ?? "", /off \(last interval: 20s\)/);
+
+    await tabA.runSync("auto");
+    assert.equal(tabA.latestStatus(), formatAutoSyncStatus(20_000, false));
+    await tabA.runSync("auto status");
+    assert.match(tabA.notifications.at(-1)?.message ?? "", /on \(every 20s\)/);
+
+    // Help and explicit validation errors.
+    await tabA.runSync("auto --help");
+    assert.equal(tabA.notifications.at(-1)?.level, "info");
+    assert.match(tabA.notifications.at(-1)?.message ?? "", /Usage: \/session-sync/);
+
+    await tabA.runSync("auto 500ms");
+    assert.equal(tabA.notifications.at(-1)?.level, "error");
+    assert.match(tabA.notifications.at(-1)?.message ?? "", /at least 1s/i);
+
+    await tabA.runSync("auto bogus");
+    assert.equal(tabA.notifications.at(-1)?.level, "error");
+    assert.match(tabA.notifications.at(-1)?.message ?? "", /Unknown auto-sync argument/);
+
+    await tabA.runSync("auto off extra");
+    assert.equal(tabA.notifications.at(-1)?.level, "error");
+
+    // Tab completions.
+    assert.deepEqual(
+      tabA.completions("")?.map((item) => item.label),
+      ["auto", "help"],
+    );
+    assert.ok(tabA.completions("auto ")?.some((item) => item.value === "auto on "));
+    assert.ok(tabA.completions("auto on ")?.some((item) => item.value === "auto on 10s"));
   } finally {
     harness.dispose();
     rmSync(dir, { recursive: true, force: true });

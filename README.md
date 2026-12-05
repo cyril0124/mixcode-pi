@@ -15,7 +15,7 @@ MixCode runs the [Pi fork](vendor/pi) as its CLI and interactive host. This repo
 - **Nested tool transcript.** `/transcript chatlog` shows recorded calls made inside `codemode` and other tools. [Details](pi-packages/mpi-transcript/README.md#nested-tool-calls).
 - **Loop protection.** Normal read pagination stays quiet; repeated call sequences receive advisory reminders. [Details](pi-packages/mpi-stuck-guard/README.md#doom-loop).
 - **Assistant response timing.** The footer shows elapsed run time and a live average response time per assistant message in the current run. [Details](pi-packages/mpi-working-timer/README.md).
-- **External session sync.** Polls the active session file for external writes and reloads it on demand with `/session-sync`. [Details](pi-packages/mpi-session-sync/README.md).
+- **External session sync.** Polls the active session file for external writes and reloads it on demand or on a per-session auto-sync timer with `/session-sync`. [Details](pi-packages/mpi-session-sync/README.md).
 - **System prompt & tool inspection.** Inspect the effective system prompt and active tool definitions with token breakdowns via `/system-prompt` and `/system-tools`. [Details](pi-packages/mpi-system-inspect/README.md).
 
 ## Install
