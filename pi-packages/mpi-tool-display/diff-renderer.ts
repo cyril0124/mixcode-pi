@@ -2383,7 +2383,6 @@ export function renderEditDiffResult(
   const palette = resolveDiffPalette(theme);
   const containerBgAnsi = resolveContainerBackgroundAnsi(theme);
   const language = resolveLanguageFromPath(options.filePath);
-  const highlightLine = createCodeLineHighlighter(language);
   const wordWrap = config.diffWordWrap;
   const indicatorMode = config.diffIndicatorMode;
 
@@ -2417,6 +2416,8 @@ export function renderEditDiffResult(
 
       const headerRows = renderHeaderRows(parsed.stats, mode, safeWidth, theme);
       const inlineHighlights = buildInlineHighlightMap(splitRows);
+      // Keep the per-line highlight cache scoped to one cache-miss render pass.
+      const highlightLine = createCodeLineHighlighter(language);
       const bodyRows =
         mode === "split"
           ? renderSplit(
@@ -2737,39 +2738,78 @@ export function renderWriteDiffResult(
     return new Text(theme.fg("toolOutput", fallbackText), 0, 0);
   }
 
+  // Extract scalar options up front so the returned component closure never pins previousContent.
+  const { expanded, fileExistedBeforeWrite, headerLabel, expandHint } = options;
+  const wasOverwrite = fileExistedBeforeWrite === true;
   const filePath = options.filePath?.trim() || "(unknown path)";
   const lines = splitWriteContentLines(content);
   const previousLines =
     typeof options.previousContent === "string"
       ? splitWriteContentLines(options.previousContent)
       : [];
-  const hasComparablePrevious =
-    options.fileExistedBeforeWrite === true && typeof options.previousContent === "string";
+  const hasComparablePrevious = wasOverwrite && typeof options.previousContent === "string";
+  const overwriteGuard = hasComparablePrevious
+    ? resolveWriteOverwriteGuard(previousLines, lines)
+    : undefined;
+  const cache = createDiffRenderCache();
+
+  if (overwriteGuard) {
+    return {
+      render(width: number): string[] {
+        const safeWidth = normalizeDiffRenderWidth(width);
+        const mode = resolveDiffPresentationMode(
+          config,
+          safeWidth,
+          canRenderSplitLayout(safeWidth),
+        );
+        const cached = cache.get(safeWidth, expanded, mode);
+        if (cached) {
+          return cached;
+        }
+        const header = renderWriteHeader(wasOverwrite, safeWidth, theme, headerLabel);
+        return cache.set(
+          safeWidth,
+          expanded,
+          mode,
+          clampDiffLinesToWidth(
+            [header, ...renderWriteOverwriteGuardRows(overwriteGuard, safeWidth, theme)],
+            safeWidth,
+          ),
+        );
+      },
+      invalidate: cache.invalidate,
+    };
+  }
+
   const approximateStats = buildApproximateWriteStats(
     lines.length,
     previousLines.length,
     hasComparablePrevious,
   );
-  const overwriteGuard = hasComparablePrevious
-    ? resolveWriteOverwriteGuard(previousLines, lines)
-    : undefined;
   const palette = resolveDiffPalette(theme);
   const containerBgAnsi = resolveContainerBackgroundAnsi(theme);
   const language = resolveLanguageFromPath(filePath);
-  const highlightLine = createCodeLineHighlighter(language);
   const wordWrap = config.diffWordWrap;
   const indicatorMode = config.diffIndicatorMode;
 
+  let pendingLines: string[] | undefined = lines;
+  let pendingPreviousLines: string[] | undefined = hasComparablePrevious
+    ? previousLines
+    : undefined;
   let detailedData: WriteDiffData | undefined;
-  const cache = createDiffRenderCache();
 
   function getDetailedData(): WriteDiffData {
     if (detailedData) {
       return detailedData;
     }
-    const entries = hasComparablePrevious
-      ? buildWriteOverwriteEntries(previousLines, lines)
-      : buildWriteEntries(lines);
+    const nextLines = pendingLines ?? [];
+    const prevLines = pendingPreviousLines;
+    // Release raw split line arrays as soon as diff entries are constructed.
+    pendingLines = undefined;
+    pendingPreviousLines = undefined;
+    const entries = prevLines
+      ? buildWriteOverwriteEntries(prevLines, nextLines)
+      : buildWriteEntries(nextLines);
     detailedData = buildWriteDiffData(entries);
     return detailedData;
   }
@@ -2787,28 +2827,12 @@ export function renderWriteDiffResult(
         : resolvedMode === "split"
           ? "unified"
           : resolvedMode;
-      const cached = cache.get(safeWidth, options.expanded, mode);
+      const cached = cache.get(safeWidth, expanded, mode);
       if (cached) {
         return cached;
       }
 
-      const header = renderWriteHeader(
-        options.fileExistedBeforeWrite === true,
-        safeWidth,
-        theme,
-        options.headerLabel,
-      );
-      if (overwriteGuard) {
-        return cache.set(
-          safeWidth,
-          options.expanded,
-          mode,
-          clampDiffLinesToWidth(
-            [header, ...renderWriteOverwriteGuardRows(overwriteGuard, safeWidth, theme)],
-            safeWidth,
-          ),
-        );
-      }
+      const header = renderWriteHeader(wasOverwrite, safeWidth, theme, headerLabel);
 
       if (mode === "summary") {
         const summaryRows =
@@ -2823,15 +2847,12 @@ export function renderWriteDiffResult(
                   theme,
                 ),
               ];
-        return cache.set(
-          safeWidth,
-          options.expanded,
-          mode,
-          clampDiffLinesToWidth(summaryRows, safeWidth),
-        );
+        return cache.set(safeWidth, expanded, mode, clampDiffLinesToWidth(summaryRows, safeWidth));
       }
 
       const data = getDetailedData();
+      // Keep the per-line highlight cache scoped to one cache-miss render pass.
+      const highlightLine = createCodeLineHighlighter(language);
       const renderCtx: DiffRenderContext = {
         width: safeWidth,
         theme,
@@ -2855,18 +2876,18 @@ export function renderWriteDiffResult(
       const bodyWithLimit = applyLineLimit(
         bodyRows,
         safeWidth,
-        options.expanded,
+        expanded,
         config.diffCollapsedLines,
         config.expandedPreviewMaxLines,
         data.hunkCount,
         theme,
-        options.expandHint,
+        expandHint,
       );
       const frame = renderDiffFrameLine(safeWidth, theme);
       const renderedLines =
         mode === "unified" ? [header, frame, ...bodyWithLimit, frame] : [header, ...bodyWithLimit];
       const finalLines = clampDiffLinesToWidth(renderedLines, safeWidth);
-      return cache.set(safeWidth, options.expanded, mode, finalLines);
+      return cache.set(safeWidth, expanded, mode, finalLines);
     },
     invalidate: cache.invalidate,
   };

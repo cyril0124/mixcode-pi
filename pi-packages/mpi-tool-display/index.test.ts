@@ -807,3 +807,213 @@ test("config controls every tool category on the next agent turn", async () => {
     fs.rmSync(agentDir, { recursive: true, force: true });
   }
 });
+
+test("edit and write clear pending diff preview state once execution settles", () => {
+  const { edit, write } = createToolDisplayRenderers();
+  const targetPath = path.join(workDir, "pending-preview.txt");
+  fs.writeFileSync(targetPath, "before-line\n");
+
+  const editState: Record<string, unknown> = {};
+  const editArgs = { path: "pending-preview.txt", oldText: "before-line", newText: "after-line" };
+  const editPartial = renderLines(
+    edit.renderCall(
+      editArgs as never,
+      theme,
+      renderContext({ state: editState, cwd: workDir, argsComplete: true, isPartial: true }),
+    ),
+    120,
+  ).join("\n");
+  assert.match(editPartial, /before-line/);
+  assert.match(editPartial, /after-line/);
+  assert.ok("mpiToolDisplayEditPendingPreview" in editState);
+
+  edit.renderCall(
+    editArgs as never,
+    theme,
+    renderContext({ state: editState, cwd: workDir, argsComplete: true, isPartial: false }),
+  );
+  assert.equal("mpiToolDisplayEditPendingPreview" in editState, false);
+
+  // Also cleared by renderResult alone when renderCall is not re-invoked after completion.
+  edit.renderCall(
+    editArgs as never,
+    theme,
+    renderContext({ state: editState, cwd: workDir, argsComplete: true, isPartial: true }),
+  );
+  assert.ok("mpiToolDisplayEditPendingPreview" in editState);
+  edit.renderResult(
+    textResult("ok", { diff: "@@ -1 +1 @@\n-before-line\n+after-line", patch: "" }),
+    collapsed,
+    theme,
+    renderContext({ state: editState, args: editArgs }),
+  );
+  assert.equal("mpiToolDisplayEditPendingPreview" in editState, false);
+
+  const writeState: Record<string, unknown> = {};
+  const writeArgs = { path: "pending-preview.txt", content: "rewritten-line\n" };
+  const writePartial = renderLines(
+    write.renderCall(
+      writeArgs as never,
+      theme,
+      renderContext({ state: writeState, cwd: workDir, argsComplete: true, isPartial: true }),
+    ),
+    120,
+  ).join("\n");
+  assert.match(writePartial, /before-line/);
+  assert.match(writePartial, /rewritten-line/);
+  assert.ok("mpiToolDisplayWritePendingPreview" in writeState);
+
+  write.renderResult(
+    textResult("write failed"),
+    collapsed,
+    theme,
+    renderContext({ state: writeState, isError: true, args: writeArgs }),
+  );
+  assert.equal("mpiToolDisplayWritePendingPreview" in writeState, false);
+});
+
+test("write renderer keeps previousContent out of row state, bounds LRU bytes, and drops failed writes", () => {
+  const handlers = new Map<string, Array<(event: unknown, ctx: unknown) => unknown>>();
+  let rendererResolver: ToolRendererResolver | undefined;
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = workDir;
+  const pi = {
+    registerTool: () => undefined,
+    registerCommand: () => undefined,
+    registerToolRenderer: (resolver: ToolRendererResolver) => {
+      rendererResolver = resolver;
+    },
+    on: (event: string, handler: (event: unknown, ctx: unknown) => unknown) => {
+      const current = handlers.get(event) ?? [];
+      current.push(handler);
+      handlers.set(event, current);
+    },
+  } as unknown as ExtensionAPI;
+
+  const emit = (event: string, payload: unknown, ctx: unknown) => {
+    for (const handler of handlers.get(event) ?? []) {
+      void handler(payload, ctx);
+    }
+  };
+
+  try {
+    toolDisplayExtension(pi);
+    const writeRenderer = rendererResolver?.("write", () => undefined)?.renderResult;
+    assert.ok(writeRenderer);
+
+    // 1. Recent overwrite renders diff across collapsed -> expanded without copying previousContent to row state.
+    const smallPath = path.join(workDir, "small-overwrite.txt");
+    fs.writeFileSync(smallPath, "old-small-marker\n");
+    emit(
+      "tool_call",
+      { toolName: "write", toolCallId: "write-small", input: { path: "small-overwrite.txt" } },
+      { cwd: workDir },
+    );
+    const smallState: Record<string, unknown> = {};
+    const smallArgs = { path: "small-overwrite.txt", content: "new-small-marker\n" };
+    const collapsedText = renderLines(
+      writeRenderer(
+        textResult("ok"),
+        collapsed,
+        theme,
+        renderContext({ toolCallId: "write-small", state: smallState, args: smallArgs }),
+      ),
+      120,
+    ).join("\n");
+    assert.match(collapsedText, /overwritten/);
+    assert.match(collapsedText, /old-small-marker/);
+    assert.match(collapsedText, /new-small-marker/);
+    assert.deepEqual(smallState.mpiToolDisplayWriteExecutionMeta, { fileExistedBeforeWrite: true });
+
+    const expandedText = renderLines(
+      writeRenderer(
+        textResult("ok"),
+        expanded,
+        theme,
+        renderContext({ toolCallId: "write-small", state: smallState, args: smallArgs }),
+      ),
+      120,
+    ).join("\n");
+    assert.match(expandedText, /old-small-marker/);
+    assert.match(expandedText, /new-small-marker/);
+
+    // 2. Pushing > 4 MiB of large pre-captured files evicts write-small from the LRU while preserving its overwritten header.
+    const largePayload = `${"x".repeat(900)}\n`.repeat(950); // ~856 KB each (< 1 MB preview limit)
+    for (let index = 0; index < 6; index++) {
+      const name = `large-${index}.txt`;
+      fs.writeFileSync(path.join(workDir, name), `marker-prev-${index}\n${largePayload}`);
+      emit(
+        "tool_call",
+        { toolName: "write", toolCallId: `write-large-${index}`, input: { path: name } },
+        { cwd: workDir },
+      );
+    }
+
+    const evictedText = renderLines(
+      writeRenderer(
+        textResult("ok"),
+        collapsed,
+        theme,
+        renderContext({ toolCallId: "write-small", state: smallState, args: smallArgs }),
+      ),
+      120,
+    ).join("\n");
+    assert.match(evictedText, /overwritten/);
+    assert.doesNotMatch(evictedText, /old-small-marker/);
+    assert.match(evictedText, /new-small-marker/);
+
+    const latestLargeText = renderLines(
+      writeRenderer(
+        textResult("ok"),
+        collapsed,
+        theme,
+        renderContext({
+          toolCallId: "write-large-5",
+          state: {},
+          args: { path: "large-5.txt", content: "marker-next-5\n" },
+        }),
+      ),
+      120,
+    ).join("\n");
+    assert.match(latestLargeText, /marker-prev-5/);
+    assert.match(latestLargeText, /marker-next-5/);
+
+    // 3. Failed writes drop their pre-captured previousContent immediately.
+    const failPath = path.join(workDir, "failed-write.txt");
+    fs.writeFileSync(failPath, "failed-previous-marker\n");
+    emit(
+      "tool_call",
+      { toolName: "write", toolCallId: "write-fail", input: { path: "failed-write.txt" } },
+      { cwd: workDir },
+    );
+    writeRenderer(
+      textResult("permission denied"),
+      collapsed,
+      theme,
+      renderContext({
+        toolCallId: "write-fail",
+        isError: true,
+        state: {},
+        args: { path: "failed-write.txt", content: "attempted\n" },
+      }),
+    );
+    const afterFailText = renderLines(
+      writeRenderer(
+        textResult("ok"),
+        collapsed,
+        theme,
+        renderContext({
+          toolCallId: "write-fail",
+          state: {},
+          args: { path: "failed-write.txt", content: "attempted\n" },
+        }),
+      ),
+      120,
+    ).join("\n");
+    assert.doesNotMatch(afterFailText, /failed-previous-marker/);
+  } finally {
+    emit("session_shutdown", { reason: "reload" }, {});
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+  }
+});

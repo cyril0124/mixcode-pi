@@ -63,8 +63,9 @@ import { DEFAULT_TOOL_DISPLAY_CONFIG, type ToolDisplayConfig } from "./types.js"
 /** Frozen display knobs. Values define the fixed package display profile. */
 const CONFIG: ToolDisplayConfig = DEFAULT_TOOL_DISPLAY_CONFIG;
 const CONFIG_SUBCOMMAND = "config";
-/** Bound for the write previous-content cache; entries drain on render. */
+/** Bounds for the write previous-content LRU cache (entry count and total UTF-8 bytes). */
 const WRITE_EXECUTION_META_LIMIT = 64;
+const WRITE_EXECUTION_META_MAX_BYTES = 4 * 1024 * 1024;
 
 type RenderTheme = Parameters<NonNullable<ToolDefinition["renderResult"]>>[2];
 type ResultRenderer = NonNullable<ToolDefinition["renderResult"]>;
@@ -76,6 +77,11 @@ interface WriteExecutionMeta {
   previousContent?: string;
 }
 
+/** Slim metadata kept on per-row renderer state; raw previousContent stays in the bounded LRU. */
+interface StoredWriteExecutionState {
+  fileExistedBeforeWrite: boolean;
+}
+
 interface PendingDiffPreviewState {
   key?: string;
   data?: PendingDiffPreviewData;
@@ -85,16 +91,28 @@ const EDIT_PENDING_PREVIEW_STATE_KEY = "mpiToolDisplayEditPendingPreview";
 const WRITE_PENDING_PREVIEW_STATE_KEY = "mpiToolDisplayWritePendingPreview";
 const WRITE_EXECUTION_META_STATE_KEY = "mpiToolDisplayWriteExecutionMeta";
 
+function getStateCarrier(
+  context: ToolRenderContext | undefined,
+): Record<string, unknown> | undefined {
+  return context?.state && typeof context.state === "object"
+    ? (context.state as Record<string, unknown>)
+    : undefined;
+}
+
+function clearPendingDiffPreview(context: ToolRenderContext | undefined, stateKey: string): void {
+  const carrier = getStateCarrier(context);
+  if (carrier && stateKey in carrier) {
+    delete carrier[stateKey];
+  }
+}
+
 function resolvePendingDiffPreview(
   context: ToolRenderContext | undefined,
   stateKey: string,
   previewKey: string,
   compute: () => PendingDiffPreviewData | undefined,
 ): PendingDiffPreviewData | undefined {
-  const carrier =
-    context?.state && typeof context.state === "object"
-      ? (context.state as Record<string, unknown>)
-      : undefined;
+  const carrier = getStateCarrier(context);
   if (!carrier) return compute();
   const current = carrier[stateKey];
   const state: PendingDiffPreviewState =
@@ -142,6 +160,20 @@ function buildPendingDiffCallComponent(
   return container;
 }
 
+function previousContentBytes(meta: WriteExecutionMeta): number {
+  return typeof meta.previousContent === "string"
+    ? Buffer.byteLength(meta.previousContent, "utf8")
+    : 0;
+}
+
+function totalPreviousContentBytes(metaByToolCallId: Map<string, WriteExecutionMeta>): number {
+  let total = 0;
+  for (const meta of metaByToolCallId.values()) {
+    total += previousContentBytes(meta);
+  }
+  return total;
+}
+
 function recordWriteExecutionMeta(
   metaByToolCallId: Map<string, WriteExecutionMeta>,
   toolCallId: string,
@@ -149,10 +181,16 @@ function recordWriteExecutionMeta(
 ): void {
   metaByToolCallId.delete(toolCallId);
   metaByToolCallId.set(toolCallId, meta);
-  while (metaByToolCallId.size > WRITE_EXECUTION_META_LIMIT) {
+  let totalBytes = totalPreviousContentBytes(metaByToolCallId);
+  while (
+    metaByToolCallId.size > WRITE_EXECUTION_META_LIMIT ||
+    (metaByToolCallId.size > 1 && totalBytes > WRITE_EXECUTION_META_MAX_BYTES)
+  ) {
     const oldest = metaByToolCallId.keys().next().value as string | undefined;
     if (oldest === undefined) return;
+    const evicted = metaByToolCallId.get(oldest);
     metaByToolCallId.delete(oldest);
+    if (evicted) totalBytes -= previousContentBytes(evicted);
   }
 }
 
@@ -161,19 +199,29 @@ function getWriteExecutionMeta(
   metaByToolCallId: Map<string, WriteExecutionMeta>,
 ): WriteExecutionMeta | undefined {
   if (!context) return undefined;
-  const carrier =
-    context.state && typeof context.state === "object"
-      ? (context.state as Record<string, unknown>)
-      : undefined;
-  const stored = carrier ? carrier[WRITE_EXECUTION_META_STATE_KEY] : undefined;
-  if (stored && typeof stored === "object") return stored as WriteExecutionMeta;
-  const pending = context.toolCallId ? metaByToolCallId.get(context.toolCallId) : undefined;
-  if (!pending) return undefined;
-  if (carrier) {
-    carrier[WRITE_EXECUTION_META_STATE_KEY] = { ...pending };
-    metaByToolCallId.delete(context.toolCallId);
+  const carrier = getStateCarrier(context);
+  const toolCallId = context.toolCallId;
+  const cached = toolCallId ? metaByToolCallId.get(toolCallId) : undefined;
+  if (cached) {
+    // Refresh LRU recency without duplicating raw previousContent onto per-row state.
+    if (toolCallId) {
+      metaByToolCallId.delete(toolCallId);
+      metaByToolCallId.set(toolCallId, cached);
+    }
+    if (carrier) {
+      const summary: StoredWriteExecutionState = {
+        fileExistedBeforeWrite: cached.fileExistedBeforeWrite,
+      };
+      carrier[WRITE_EXECUTION_META_STATE_KEY] = summary;
+    }
+    return cached;
   }
-  return pending;
+  const stored = carrier ? carrier[WRITE_EXECUTION_META_STATE_KEY] : undefined;
+  if (stored && typeof stored === "object") {
+    const { fileExistedBeforeWrite } = stored as StoredWriteExecutionState;
+    return { fileExistedBeforeWrite: fileExistedBeforeWrite === true };
+  }
+  return undefined;
 }
 
 interface ToolDisplayRenderer {
@@ -249,7 +297,11 @@ export function createToolDisplayRenderers(
   const edit: ToolDisplayRenderer = {
     renderCall: (args, theme, context) => {
       const summary = textResult(buildEditCallSummaryText(args, theme));
-      if (!context?.argsComplete || !context.isPartial) return summary;
+      if (!context?.isPartial) {
+        clearPendingDiffPreview(context, EDIT_PENDING_PREVIEW_STATE_KEY);
+        return summary;
+      }
+      if (!context.argsComplete) return summary;
       const previewKey = JSON.stringify({
         path: getToolPathArg(args) ?? null,
         edits: toRecord(args).edits ?? null,
@@ -265,6 +317,9 @@ export function createToolDisplayRenderers(
       return buildPendingDiffCallComponent(summary, previewData, context, theme);
     },
     renderResult: (result, options, theme, context) => {
+      if (!options.isPartial) {
+        clearPendingDiffPreview(context, EDIT_PENDING_PREVIEW_STATE_KEY);
+      }
       const lineCount = getEditLineCount(context?.args);
       const { fallbackText, earlyResult } = handleEditOrWriteResult(
         result as never,
@@ -292,7 +347,11 @@ export function createToolDisplayRenderers(
   const write: ToolDisplayRenderer = {
     renderCall: (args, theme, context) => {
       const summary = textResult(buildWriteCallSummaryText(args, theme, formatSize));
-      if (!context?.argsComplete || !context.isPartial) return summary;
+      if (!context?.isPartial) {
+        clearPendingDiffPreview(context, WRITE_PENDING_PREVIEW_STATE_KEY);
+        return summary;
+      }
+      if (!context.argsComplete) return summary;
       const previewKey = JSON.stringify({
         path: getToolPathArg(args) ?? null,
         content: getToolContentArg(args) ?? null,
@@ -306,6 +365,9 @@ export function createToolDisplayRenderers(
       return buildPendingDiffCallComponent(summary, previewData, context, theme);
     },
     renderResult: (result, options, theme, context) => {
+      if (!options.isPartial) {
+        clearPendingDiffPreview(context, WRITE_PENDING_PREVIEW_STATE_KEY);
+      }
       const content = getToolContentArg(context?.args);
       const lineCount = countWriteContentLines(content);
       const { fallbackText, earlyResult } = handleEditOrWriteResult(
@@ -317,7 +379,12 @@ export function createToolDisplayRenderers(
         "writing",
         "Write failed.",
       );
-      if (earlyResult) return earlyResult;
+      if (earlyResult) {
+        if (!options.isPartial && context?.toolCallId) {
+          writeExecutionMetaByToolCallId.delete(context.toolCallId);
+        }
+        return earlyResult;
+      }
       const meta = getWriteExecutionMeta(context, writeExecutionMetaByToolCallId);
       return renderWriteDiffResult(
         content,
