@@ -49,12 +49,12 @@ At `before_agent_start`, the execution policy is assigned to `systemPromptOption
 While at least one command runs in the background, a widget above the editor lists them as a tree, oldest first:
 
 ```text
- ○ Jobs · 2 running · /bash-jobs to inspect
+ ○ Jobs · 2 running · click or /bash-jobs to inspect
  ├ ⠋ 1m12s bun run check · #111
  └ ⠹ 5s printf "FOREGROUND-OUTPUT"; sleep 12; printf 'done' · #222
 ```
 
-The header shows how many jobs are running and that `/bash-jobs` opens their logs. Each run is a `warning` spinner, bold `accent` elapsed time, a `dim` command, and its pid. A command too wide for the terminal is elided so every run costs exactly one line. The widget disappears when the last run finishes.
+The header shows how many jobs are running and that clicking a row or running `/bash-jobs` opens their logs. Each run is a `warning` spinner, bold `accent` elapsed time, a `dim` command, and its pid. Hovering a job row highlights it, and clicking it opens the `/bash-jobs` overlay directly on that job. A command too wide for the terminal is elided so every run costs exactly one line. The widget disappears when the last run finishes.
 
 Every detach, completion, and stall notice includes `Still running: N jobs · PIDs: ... · at notification time`. This is a snapshot of this session's detached commands, oldest first; foreground commands and other sessions are excluded. A newly detached command is included, and a command removed from the running list after exit/stdio drain is excluded even while its log is flushing. With no remaining jobs the footer reads `Still running: 0 jobs · at notification time`, without a PID list.
 
@@ -227,7 +227,7 @@ The foreground part is replayed from memory, which is capped at 4 MB. A command 
 ╰───────────────────────────────────────────────────────────────────╯
 ```
 
-The overlay is read-only except `x`, which kills a still-running job. Line numbers come from the log. A long line wraps onto the next row with an empty gutter.
+The overlay is read-only except `x`, which kills a still-running job. Line numbers come from the log. A long line wraps onto the next row with an empty gutter. Clicking a row in the job list selects that job; scrolling the mouse wheel over the list or preview moves selection or scrolls the log.
 
 | Keys | Action |
 | --- | --- |

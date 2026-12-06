@@ -85,7 +85,68 @@ function withRequiredDescription<T extends ToolDefinition<any, any, any>>(defini
 }
 
 const bashExtension: ExtensionFactory = (pi) => {
-  const backgroundStatus = new BackgroundStatus();
+  let jobsOverlayOpen = false;
+  const openBashJobs = async (ctx: ExtensionContext, initialSelectedId?: number): Promise<void> => {
+    const runs = backgroundStatus.list();
+    if (runs.length === 0) return;
+    if (ctx.hasUI === false || typeof ctx.ui.custom !== "function") return;
+    const requested =
+      initialSelectedId === undefined
+        ? undefined
+        : runs.find((run) => run.id === initialSelectedId);
+    const initialRun = requested ?? runs[0]!;
+    jobsOverlayOpen = true;
+    try {
+      let initialText = "";
+      try {
+        initialText = await readLogForView(initialRun.logPath);
+      } catch (error) {
+        initialText = `Cannot read ${initialRun.logPath}: ${(error as Error).message}`;
+      }
+      await ctx.ui.custom<void>(
+        (tui, theme, _keybindings, done) =>
+          new BashLogs({
+            theme,
+            list: () => backgroundStatus.list(),
+            requestRender: () => tui.requestRender(),
+            done: () => {
+              // Clear synchronously so a click right after close is not dropped before the promise settles.
+              jobsOverlayOpen = false;
+              done(undefined);
+            },
+            terminalRows: () => tui.terminal.rows,
+            initialSelectedId: initialRun.id,
+            initialText,
+            openExternal: (logPath) => {
+              void openInExternalEditor(tui as unknown as SuspendableTui, logPath).then((error) => {
+                if (error) ctx.ui.notify(error, "error");
+              });
+            },
+            kill: (run) => {
+              if (hasEnded(run) || !backgroundStatus.running().some((live) => live.id === run.id)) {
+                ctx.ui.notify(`Job #${run.id} has already finished.`, "info");
+                return;
+              }
+              stopBashJob(run.id);
+              ctx.ui.notify(`Stopping job #${run.id} and its children.`, "info");
+            },
+          }),
+        {
+          overlay: true,
+          overlayOptions: { anchor: "center", width: "78%", maxHeight: "80%", margin: 1 },
+        },
+      );
+    } finally {
+      jobsOverlayOpen = false;
+    }
+  };
+
+  const backgroundStatus = new BackgroundStatus({
+    onSelect: (runId, ctx) => {
+      if (jobsOverlayOpen) return;
+      void openBashJobs(ctx, runId).catch(() => {});
+    },
+  });
 
   const stallMs = resolveStallSeconds() * 1000;
   // One timer per live session, paired with backgroundStatus.bind/dispose. The
@@ -204,51 +265,18 @@ const bashExtension: ExtensionFactory = (pi) => {
   pi.registerCommand("bash-jobs", {
     description: "Inspect background bash jobs and their logs",
     handler: async (_args, ctx) => {
-      const runs = backgroundStatus.list();
-      if (runs.length === 0) {
+      if (backgroundStatus.list().length === 0) {
         ctx.ui.notify("No command has been sent to the background in this session.", "info");
         return;
       }
-      let initialText = "";
-      try {
-        initialText = await readLogForView(runs[0]!.logPath);
-      } catch (error) {
-        initialText = `Cannot read ${runs[0]!.logPath}: ${(error as Error).message}`;
-      }
-      await ctx.ui.custom<void>(
-        (tui, theme, _keybindings, done) =>
-          new BashLogs({
-            theme,
-            list: () => backgroundStatus.list(),
-            requestRender: () => tui.requestRender(),
-            done: () => done(undefined),
-            terminalRows: () => tui.terminal.rows,
-            initialText,
-            openExternal: (logPath) => {
-              void openInExternalEditor(tui as unknown as SuspendableTui, logPath).then((error) => {
-                if (error) ctx.ui.notify(error, "error");
-              });
-            },
-            kill: (run) => {
-              if (hasEnded(run) || !backgroundStatus.running().some((live) => live.id === run.id)) {
-                ctx.ui.notify(`Job #${run.id} has already finished.`, "info");
-                return;
-              }
-              stopBashJob(run.id);
-              ctx.ui.notify(`Stopping job #${run.id} and its children.`, "info");
-            },
-          }),
-        {
-          overlay: true,
-          overlayOptions: { anchor: "center", width: "78%", maxHeight: "80%", margin: 1 },
-        },
-      );
+      await openBashJobs(ctx);
     },
   });
 
   // The bash tool must be rebuilt per session: cwd and shell settings are
   // session-scoped, and pi lets a registered tool override the builtin by name.
   pi.on("session_shutdown", () => {
+    jobsOverlayOpen = false;
     backgroundStatus.dispose();
     stopStallTimer();
   });

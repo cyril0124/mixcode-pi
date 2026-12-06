@@ -1,6 +1,15 @@
 import * as fs from "node:fs";
 import type { ExtensionContext, Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
-import { Container, Text, type TUI, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import {
+  type Component,
+  Container,
+  Text,
+  type TUI,
+  type TuiMouseEvent,
+  type TuiMouseEventResult,
+  truncateToWidth,
+  visibleWidth,
+} from "@earendil-works/pi-tui";
 import { type DetachedRun, type DetachedStart, formatElapsed, formatRunningJobs } from "./exec.js";
 
 /**
@@ -20,13 +29,22 @@ export function renderBackgroundWidget(
   theme: Theme,
   width: number,
   now = Date.now(),
+  hoveredId?: number,
 ): string[] {
   if (runs.length === 0) return [];
 
   const container = new Container();
   const inner = Math.max(24, width - 3);
   const sorted = [...runs].sort((a, b) => a.startedAt - b.startedAt);
-  const rows = sorted.map((run, index) => {
+  const count = sorted.length === 1 ? "1 running" : `${sorted.length} running`;
+  const header = truncateToWidth(
+    `${theme.fg("dim", "○")} ${theme.fg("muted", "Jobs")} ${theme.fg("dim", `· ${count} · click or /bash-jobs to inspect`)}`,
+    inner,
+    "…",
+  );
+  container.addChild(new Text(header, 1, 0));
+
+  for (const [index, run] of sorted.entries()) {
     const time = formatElapsed(now - run.startedAt);
     const spin =
       SPINNER_FRAMES[
@@ -40,16 +58,13 @@ export function renderBackgroundWidget(
       Math.max(4, inner - 6 - time.length - suffix.length),
       "…",
     );
-    return `${theme.fg("dim", branch)} ${theme.fg("warning", spin)} ${theme.bold(theme.fg("accent", time))} ${theme.fg("dim", text)}${theme.fg("dim", suffix)}`;
-  });
-  const count = sorted.length === 1 ? "1 running" : `${sorted.length} running`;
-  const header = truncateToWidth(
-    `${theme.fg("dim", "○")} ${theme.fg("muted", "Jobs")} ${theme.fg("dim", `· ${count} · /bash-jobs to inspect`)}`,
-    inner,
-    "…",
-  );
-  const body = [header, ...rows].join("\n");
-  container.addChild(new Text(body, 1, 0));
+    const row = `${theme.fg("dim", branch)} ${theme.fg("warning", spin)} ${theme.bold(theme.fg("accent", time))} ${theme.fg("dim", text)}${theme.fg("dim", suffix)}`;
+    const bg =
+      hoveredId !== undefined && run.id === hoveredId && typeof theme.bg === "function"
+        ? (line: string) => theme.bg("selectedBg", line)
+        : undefined;
+    container.addChild(new Text(row, 1, 0, bg));
+  }
 
   return container.render(width).map((line) => truncateToWidth(line, Math.max(1, width)));
 }
@@ -307,6 +322,88 @@ export async function reloadLogIfChanged(
 const BACKGROUND_WIDGET_KEY = "mpi-bash-background";
 /** Widget refresh cadence; matches the spinner interval so the glyph moves. */
 const STATUS_REFRESH_MS = SPINNER_INTERVAL_MS;
+/** Rows above the first job entry in the background widget. */
+const WIDGET_HEADER_ROWS = 1;
+
+/** Options for `BackgroundStatus`. */
+export interface BackgroundStatusOptions {
+  /** Called when the user clicks a running job row in the background widget. */
+  onSelect?: (runId: number, ctx: ExtensionContext) => void;
+}
+
+/** Running-jobs tree above the editor with per-row hover and click handling. */
+class BackgroundWidgetComponent implements Component {
+  private renderedRunIds: number[] = [];
+  private hoveredRunId: number | undefined;
+  private pressedRunId: number | undefined;
+
+  constructor(
+    private readonly getRuns: () => DetachedStart[],
+    private readonly theme: Theme,
+    private readonly onSelect: (runId: number) => void,
+    private readonly onDispose: () => void,
+  ) {}
+
+  render(width: number): string[] {
+    const sorted = this.getRuns();
+    this.renderedRunIds = sorted.map((run) => run.id);
+    if (this.hoveredRunId !== undefined && !this.renderedRunIds.includes(this.hoveredRunId)) {
+      this.hoveredRunId = undefined;
+    }
+    return renderBackgroundWidget(sorted, this.theme, width, Date.now(), this.hoveredRunId);
+  }
+
+  handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+    const x = Math.floor(event.x);
+    const y = Math.floor(event.y);
+    const insideX = x >= 0 && x < event.width;
+    const runIndex = y - WIDGET_HEADER_ROWS;
+    const rowRunId =
+      insideX && runIndex >= 0 && runIndex < this.renderedRunIds.length
+        ? this.renderedRunIds[runIndex]
+        : undefined;
+
+    const isPassiveMove = event.type === "move" && event.button === "none";
+    if (isPassiveMove) {
+      this.pressedRunId = undefined;
+      const changed = rowRunId !== this.hoveredRunId;
+      this.hoveredRunId = rowRunId;
+      if (rowRunId !== undefined) return { handled: true, render: changed };
+      return changed ? { handled: true, render: true } : undefined;
+    }
+
+    if (event.type === "drag") {
+      this.pressedRunId = undefined;
+      return undefined;
+    }
+
+    const isPrimaryPressOrClick =
+      event.button === "left" && (event.type === "press" || event.type === "click");
+    if (!isPrimaryPressOrClick) return undefined;
+
+    if (event.type === "press") {
+      if (rowRunId === undefined) return undefined;
+      // Handle press so non-selection dock surfaces still synthesize a click on release.
+      this.pressedRunId = rowRunId;
+      this.hoveredRunId = undefined;
+      return { handled: true, render: false };
+    }
+
+    const runId = this.pressedRunId ?? rowRunId;
+    this.pressedRunId = undefined;
+    if (runId === undefined) return undefined;
+    this.onSelect(runId);
+    return { handled: true };
+  }
+
+  invalidate(): void {}
+
+  dispose(): void {
+    this.hoveredRunId = undefined;
+    this.pressedRunId = undefined;
+    this.onDispose();
+  }
+}
 
 /**
  * Footer entry listing the commands this session left running in the background.
@@ -322,24 +419,48 @@ export class BackgroundStatus {
   private ctx: ExtensionContext | undefined;
   /** Set by `dispose`, cleared by `bind`; guards a dead session's registry. */
   private disposed = false;
-  /** Widget rows are rendered from this live map, so the factory is stable. */
-  private readonly widget = (_tui: TUI, theme: Theme) => ({
-    render: (width: number) => renderBackgroundWidget([...this.runs.values()], theme, width),
-    invalidate: () => {},
-  });
+  private mounted = false;
+  private mountedTui: TUI | undefined;
+  private activeComponent: BackgroundWidgetComponent | undefined;
+  private readonly onSelect: BackgroundStatusOptions["onSelect"];
+
+  constructor(options: BackgroundStatusOptions = {}) {
+    this.onSelect = options.onSelect;
+  }
+
+  /** Mounted once while runs are active; ticks repaint via `tui.requestRender()` so hover and click state survive repaints. */
+  private readonly widget = (tui: TUI, theme: Theme): BackgroundWidgetComponent => {
+    const component = new BackgroundWidgetComponent(
+      () => this.running(),
+      theme,
+      (runId) => {
+        if (this.disposed || !this.ctx) return;
+        this.onSelect?.(runId, this.ctx);
+      },
+      () => {
+        if (this.activeComponent !== component) return;
+        this.resetMount();
+      },
+    );
+    this.activeComponent = component;
+    this.mountedTui = tui;
+    return component;
+  };
 
   bind(ctx: ExtensionContext): void {
     this.disposed = false;
     this.ctx = ctx;
-    this.render();
+    this.resetMount();
+    if (this.runs.size === 0) this.clearWidget();
+    else this.syncWidget();
   }
 
   add(start: DetachedStart): void {
     if (this.disposed) return;
     this.runs.set(start.id, start);
-    this.ticker ??= setInterval(() => this.render(), STATUS_REFRESH_MS);
+    this.ticker ??= setInterval(() => this.tick(), STATUS_REFRESH_MS);
     this.ticker.unref?.();
-    this.render();
+    this.syncWidget();
   }
 
   finish(run: DetachedRun): void {
@@ -361,7 +482,7 @@ export class BackgroundStatus {
     });
     // Bounded so a long session cannot grow the history without limit.
     if (this.history.length > HISTORY_LIMIT) this.history.shift();
-    this.render();
+    this.syncWidget();
   }
 
   /** Stop log following after flush, without reviving an evicted or closed job. */
@@ -385,8 +506,14 @@ export class BackgroundStatus {
     this.runs.clear();
     this.history.length = 0;
     this.stopTicker();
-    this.render();
+    this.clearWidget();
     this.ctx = undefined;
+  }
+
+  private resetMount(): void {
+    this.mounted = false;
+    this.mountedTui = undefined;
+    this.activeComponent = undefined;
   }
 
   private stopTicker(): void {
@@ -395,20 +522,49 @@ export class BackgroundStatus {
     this.ticker = undefined;
   }
 
-  private render(): void {
+  private tick(): void {
+    if (this.runs.size === 0) {
+      this.stopTicker();
+      return;
+    }
+    this.syncWidget();
+  }
+
+  private clearWidget(): void {
     const ctx = this.ctx;
+    this.resetMount();
     if (!ctx) return;
     try {
-      // Re-setting the widget is how mpi-loop repaints too: the factory reads
-      // the live map, so this call is what advances the clock.
-      ctx.ui.setWidget(BACKGROUND_WIDGET_KEY, this.runs.size === 0 ? undefined : this.widget, {
-        placement: "aboveEditor",
-      });
+      ctx.ui.setWidget(BACKGROUND_WIDGET_KEY, undefined, { placement: "aboveEditor" });
     } catch {
-      // The captured context died with its session (replace/reload); stop
-      // painting into it and let the next session_start rebind.
-      this.ctx = undefined;
-      this.stopTicker();
+      this.handleDeadContext();
     }
+  }
+
+  private syncWidget(): void {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    if (this.runs.size === 0) {
+      if (this.mounted) this.clearWidget();
+      return;
+    }
+    try {
+      if (!this.mounted) {
+        this.mounted = true;
+        ctx.ui.setWidget(BACKGROUND_WIDGET_KEY, this.widget, { placement: "aboveEditor" });
+        return;
+      }
+      this.mountedTui?.requestRender();
+    } catch {
+      this.handleDeadContext();
+    }
+  }
+
+  private handleDeadContext(): void {
+    // The captured context died with its session (replace/reload); stop
+    // painting into it and let the next session_start rebind.
+    this.ctx = undefined;
+    this.resetMount();
+    this.stopTicker();
   }
 }

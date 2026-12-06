@@ -3,9 +3,27 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
+import type { TuiMouseEvent } from "@earendil-works/pi-tui";
 import { BashLogs } from "./bash-logs.js";
 import type { DetachedStart } from "./exec.js";
 import type { FinishedRun } from "./widget.js";
+
+function mouse(overrides: Partial<TuiMouseEvent>): TuiMouseEvent {
+  return {
+    type: "click",
+    button: "left",
+    x: 2,
+    y: 1,
+    screenX: 2,
+    screenY: 1,
+    width: 80,
+    height: 24,
+    shift: false,
+    alt: false,
+    ctrl: false,
+    ...overrides,
+  };
+}
 
 const theme = { fg: (_color: string, value: string) => value };
 
@@ -36,6 +54,7 @@ function finished(id: number, command: string, logPath: string): FinishedRun {
 function overlay(
   runs: Array<DetachedStart | FinishedRun>,
   options: {
+    initialSelectedId?: number;
     initialText?: string;
     kill?: (run: DetachedStart | FinishedRun) => void;
     terminalRows?: number;
@@ -51,6 +70,7 @@ function overlay(
     },
     openExternal: () => {},
     kill: options.kill ?? (() => {}),
+    initialSelectedId: options.initialSelectedId,
     initialText: options.initialText,
     followMs: 0,
     terminalRows: () => options.terminalRows ?? 40,
@@ -225,5 +245,52 @@ test("q closes the overlay", () => {
     assert.equal(isClosed(), true);
   } finally {
     fs.rmSync(logPath, { force: true });
+  }
+});
+
+test("initialSelectedId selects a deep job and mouse clicks switch jobs or scroll logs", async () => {
+  const paths = Array.from({ length: 8 }, (_, index) =>
+    writeLog(
+      `mpi-bash-overlay-${process.pid}-sel-${index}.log`,
+      Array.from({ length: 30 }, (_, line) => `job-${index + 1} line ${line + 1}`).join("\n"),
+    ),
+  );
+  const runs = paths.map((logPath, index) => running(100 + index, `cmd-${index + 1}`, logPath));
+  try {
+    // 8th job is past LIST_MAX (6), so listOffset must scroll to reveal it.
+    const { view, screen } = overlay(runs, {
+      initialSelectedId: 107,
+      initialText: fs.readFileSync(paths[7]!, "utf8"),
+    });
+    const initial = screen();
+    assert.match(initial, /> ● running.*#107.*cmd-8/);
+    assert.match(initial, /job-8 line 30/);
+
+    // Row 1 holds job #102 because listOffset shifted by 2.
+    assert.deepEqual(view.handleMouse(mouse({ type: "press", y: 1 })), {
+      handled: true,
+      render: false,
+    });
+    assert.deepEqual(view.handleMouse(mouse({ type: "click", y: 1 })), { handled: true });
+    await view.pending();
+    const afterClick = screen();
+    assert.match(afterClick, /> ● running.*#102.*cmd-3/);
+    assert.match(afterClick, /job-3 line 30/);
+
+    // Wheel up over the preview area (row 1..6 list, row 7 divider, row 8+ preview).
+    assert.deepEqual(
+      view.handleMouse(mouse({ type: "wheel", button: "none", y: 10, wheelDelta: -5 })),
+      { handled: true },
+    );
+    const afterWheel = screen();
+    assert.doesNotMatch(afterWheel, /job-3 line 30/);
+    assert.match(afterWheel, /job-3 line 25/);
+
+    // While confirming kill, mouse clicks on list rows are ignored.
+    view.handleInput("x");
+    assert.equal(view.handleMouse(mouse({ type: "click", y: 2 })), undefined);
+    assert.match(screen(), /> ● running.*#102.*cmd-3/);
+  } finally {
+    for (const logPath of paths) fs.rmSync(logPath, { force: true });
   }
 });

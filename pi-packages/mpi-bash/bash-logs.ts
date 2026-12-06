@@ -1,5 +1,5 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
-import type { Component } from "@earendil-works/pi-tui";
+import type { Component, TuiMouseEvent, TuiMouseEventResult } from "@earendil-works/pi-tui";
 import { matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { type DetachedStart, formatElapsed } from "./exec.js";
 import { LogView, type LogViewTheme, padToWidth } from "./log-view.js";
@@ -7,6 +7,10 @@ import { type FinishedRun, hasEnded, readLogForView, reloadLogIfChanged } from "
 
 /** Visible job rows; extra jobs scroll with j/k. */
 const LIST_MAX = 6;
+/** Top frame border row above the job list. */
+const LIST_START_ROW = 1;
+/** Horizontal rule row separating the job list from the log preview. */
+const LIST_DIVIDER_ROWS = 1;
 /** Overlay body as a fraction of the terminal height. */
 const OVERLAY_RATIO = 0.6;
 /** Floor so a short terminal still shows a usable preview. */
@@ -23,6 +27,8 @@ interface BashLogsOptions {
   done: () => void;
   openExternal: (logPath: string) => void;
   kill: (run: DetachedStart | FinishedRun) => void;
+  /** Job PID to select initially; falls back to the first job. */
+  initialSelectedId?: number;
   /** First selected log, already read so the first paint is not empty. */
   initialText?: string;
   /** 0 disables the follow timer. */
@@ -41,6 +47,10 @@ interface BashLogsOptions {
 export class BashLogs implements Component {
   private selectedId: number | undefined;
   private listOffset = 0;
+  private renderedListIds: number[] = [];
+  private renderedListCount = 0;
+  private renderedPreviewHeight = 0;
+  private pressedRunId: number | undefined;
   private log: LogView | undefined;
   private logKillable = false;
   private logPending = false;
@@ -52,10 +62,16 @@ export class BashLogs implements Component {
 
   constructor(private readonly opts: BashLogsOptions) {
     const runs = opts.list();
-    this.selectedId = runs[0]?.id;
-    if (runs[0]) {
-      this.attachLog(runs[0], opts.initialText ?? "");
-      if (opts.initialText === undefined) this.queueLoad(runs[0]);
+    const requested =
+      opts.initialSelectedId === undefined
+        ? undefined
+        : runs.find((run) => run.id === opts.initialSelectedId);
+    const initial = requested ?? runs[0];
+    this.selectedId = initial?.id;
+    if (initial) {
+      this.clampListOffset(runs.length, Math.min(LIST_MAX, runs.length));
+      this.attachLog(initial, opts.initialText ?? "");
+      if (opts.initialText === undefined) this.queueLoad(initial);
     }
     const followMs = opts.followMs ?? FOLLOW_MS;
     if (followMs > 0) {
@@ -109,6 +125,56 @@ export class BashLogs implements Component {
     this.log.handleInput(data);
   }
 
+  handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+    if (!this.log || this.log.isConfirmingKill()) return undefined;
+    const row = Math.floor(event.y);
+    const listEndRow = LIST_START_ROW + this.renderedListCount;
+
+    if (event.type === "wheel" && event.wheelDelta) {
+      const delta = event.wheelDelta;
+      if (row >= LIST_START_ROW && row < listEndRow) {
+        this.moveSelection(delta > 0 ? 1 : -1);
+        return { handled: true };
+      }
+      const previewStartRow = listEndRow + LIST_DIVIDER_ROWS;
+      if (row >= previewStartRow && row < previewStartRow + this.renderedPreviewHeight) {
+        this.log.scrollBy(delta, delta > 0);
+        this.opts.requestRender();
+        return { handled: true };
+      }
+      return undefined;
+    }
+
+    const isPassiveMove = event.type === "move" && event.button === "none";
+    if (event.type === "drag" || isPassiveMove) {
+      this.pressedRunId = undefined;
+      return undefined;
+    }
+
+    const isPrimaryPressOrClick =
+      event.button === "left" && (event.type === "press" || event.type === "click");
+    if (!isPrimaryPressOrClick) return undefined;
+
+    const listIndex = row - LIST_START_ROW;
+    const hitId =
+      listIndex >= 0 && listIndex < this.renderedListIds.length
+        ? this.renderedListIds[listIndex]
+        : undefined;
+    if (event.type === "press") {
+      if (hitId === undefined) return undefined;
+      this.pressedRunId = hitId;
+      return { handled: true, render: false };
+    }
+
+    const targetId = this.pressedRunId ?? hitId;
+    this.pressedRunId = undefined;
+    if (targetId === undefined) return undefined;
+    const runs = this.opts.list();
+    const target = runs.find((item) => item.id === targetId);
+    if (target) this.selectRun(target, runs.length);
+    return { handled: true };
+  }
+
   render(width: number): string[] {
     const runs = this.opts.list();
     this.syncSelection(runs);
@@ -131,6 +197,9 @@ export class BashLogs implements Component {
     };
 
     const visible = runs.slice(this.listOffset, this.listOffset + listCount);
+    this.renderedListIds = visible.map((run) => run.id);
+    this.renderedListCount = listCount;
+    this.renderedPreviewHeight = previewHeight;
     const listRows = Array.from({ length: listCount }, (_, offset) => {
       const run = visible[offset];
       if (!run) return row("");
@@ -181,10 +250,15 @@ export class BashLogs implements Component {
     const current = runs.findIndex((run) => run.id === this.selectedId);
     const next = (Math.max(0, current) + delta + runs.length) % runs.length;
     const run = runs[next];
-    if (!run || run.id === this.selectedId) return;
+    if (!run) return;
+    this.selectRun(run, runs.length);
+  }
+
+  private selectRun(run: DetachedStart | FinishedRun, totalRuns: number): void {
+    if (run.id === this.selectedId) return;
     this.selectedId = run.id;
-    const listCount = Math.min(LIST_MAX, runs.length);
-    this.clampListOffset(runs.length, listCount);
+    const listCount = Math.min(LIST_MAX, totalRuns);
+    this.clampListOffset(totalRuns, listCount);
     this.attachLog(run, "");
     this.queueLoad(run);
     this.opts.requestRender();

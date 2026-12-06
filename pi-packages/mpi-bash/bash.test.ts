@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
-import { visibleWidth } from "@earendil-works/pi-tui";
+import { type Component, type TuiMouseEvent, visibleWidth } from "@earendil-works/pi-tui";
 import { createBashToolDefinition } from "@earendil-works/pi-coding-agent";
 import bashExtension from "./index.js";
 import {
@@ -358,7 +358,7 @@ test("the widget spends one line per run at any width", () => {
 
   const [header] = renderBackgroundWidget(runs, theme, 80, now);
   const [, first, second] = renderBackgroundWidget(runs, theme, 40, now);
-  assert.match(header ?? "", /○ Jobs · 2 running · \/bash-jobs to inspect/);
+  assert.match(header ?? "", /○ Jobs · 2 running · click or \/bash-jobs to inspect/);
   assert.match(first ?? "", /├ ⠋ 1m12s bun run check/);
   assert.match(first ?? "", /#2/);
   assert.match(second ?? "", /└ ⠹ 5s printf "x+/);
@@ -1074,5 +1074,188 @@ test("session_start replaces any prior stall timer so the old ctx is no longer p
     handlers.session_shutdown?.[0]?.({}, {});
     globalThis.setInterval = realSetInterval;
     globalThis.clearInterval = realClearInterval;
+  }
+});
+
+test("clicking a background widget row opens BashLogs on that job and preserves hover across ticks", async () => {
+  const handlers: Record<string, Array<(event: unknown, ctx: unknown) => unknown>> = {};
+  const exits: Array<{ logPath?: string }> = [];
+  type WidgetComponent = Component & { dispose?(): void };
+  type WidgetFactory = (tui: unknown, theme: unknown) => WidgetComponent;
+
+  const hoverTheme = {
+    fg: (_color: string, text: string) => text,
+    bg: (color: string, text: string) => `<${color}>${text}</${color}>`,
+    bold: (text: string) => text,
+  };
+  let renderRequests = 0;
+  const fakeTui = {
+    requestRender: () => {
+      renderRequests++;
+    },
+    terminal: { rows: 36, columns: 100 },
+  };
+  let mounted: WidgetComponent | undefined;
+  let mountCount = 0;
+  let activeOverlay: { view: Component; close: () => void; screen: string } | undefined;
+  let overlayOpens = 0;
+  let bash: BashTool | undefined;
+
+  const makeMouse = (overrides: Partial<TuiMouseEvent>): TuiMouseEvent => ({
+    type: "click",
+    button: "left",
+    x: 4,
+    y: 1,
+    screenX: 4,
+    screenY: 1,
+    width: 80,
+    height: 3,
+    shift: false,
+    alt: false,
+    ctrl: false,
+    ...overrides,
+  });
+
+  const previousWindow = process.env.MPI_BASH_FOREGROUND_SECONDS;
+  process.env.MPI_BASH_FOREGROUND_SECONDS = "0.2";
+  try {
+    bashExtension({
+      on: (event: string, handler: (event: unknown, ctx: unknown) => unknown) => {
+        handlers[event] ??= [];
+        handlers[event].push(handler);
+      },
+      registerCommand: () => {},
+      registerTool: (tool: BashTool) => {
+        bash = tool;
+      },
+      registerMessageRenderer: () => {},
+      sendMessage: (message: { customType: string; details?: { logPath?: string } }) => {
+        if (message.customType === "bash-detached-exit") exits.push(message.details ?? {});
+      },
+    } as never);
+
+    await handlers.session_start?.[0]?.(
+      {},
+      {
+        cwd: process.cwd(),
+        hasUI: true,
+        ui: {
+          notify: () => {},
+          setWidget: (_key: string, factory: WidgetFactory | undefined) => {
+            mounted?.dispose?.();
+            if (!factory) {
+              mounted = undefined;
+              return;
+            }
+            mountCount++;
+            mounted = factory(fakeTui, hoverTheme);
+          },
+          custom: (
+            factory: (
+              tui: unknown,
+              theme: unknown,
+              keybindings: unknown,
+              done: (value: unknown) => void,
+            ) => Component,
+          ) =>
+            new Promise<void>((resolve) => {
+              overlayOpens++;
+              const view = factory(fakeTui, hoverTheme, {}, () => {
+                activeOverlay = undefined;
+                resolve();
+              });
+              activeOverlay = {
+                view,
+                close: () => view.handleInput?.("q"),
+                screen: view.render(80).join("\n"),
+              };
+            }),
+        },
+      },
+    );
+
+    const first = await bash?.execute("call-1", {
+      command: 'printf "FIRST-LOG\\n"; sleep 1.5',
+      timeout: 30,
+    });
+    assert.match(first?.content[0]?.text ?? "", /detached to the background/);
+
+    const second = await bash?.execute("call-2", {
+      command: 'printf "SECOND-LOG\\n"; sleep 1.5',
+      timeout: 30,
+    });
+    assert.match(second?.content[0]?.text ?? "", /detached to the background/);
+
+    assert.ok(mounted, "widget must be mounted while jobs run");
+    assert.equal(mountCount, 1, "adding a second run must reuse the mounted widget component");
+
+    const lines = mounted.render(80);
+    assert.equal(lines.length, 3);
+    assert.match(lines[1] ?? "", /FIRST-LOG/);
+    assert.match(lines[2] ?? "", /SECOND-LOG/);
+
+    // Hover highlights row 2 and survives spinner ticks.
+    assert.deepEqual(mounted.handleMouse?.(makeMouse({ type: "move", button: "none", y: 2 })), {
+      handled: true,
+      render: true,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 140));
+    assert.equal(mountCount, 1, "spinner ticks must repaint without replacing the widget");
+    assert.ok(renderRequests > 0, "spinner ticks must request a TUI render");
+
+    const hoveredLines = mounted.render(80);
+    assert.doesNotMatch(hoveredLines[1] ?? "", /<selectedBg>/);
+    assert.match(hoveredLines[2] ?? "", /<selectedBg>/);
+
+    // Moving onto the header (row 0) drops hover; clicking row 0 does not open details.
+    assert.deepEqual(mounted.handleMouse?.(makeMouse({ type: "move", button: "none", y: 0 })), {
+      handled: true,
+      render: true,
+    });
+    assert.equal(mounted.handleMouse?.(makeMouse({ type: "press", y: 0 })), undefined);
+    assert.equal(mounted.handleMouse?.(makeMouse({ type: "click", y: 0 })), undefined);
+    assert.equal(overlayOpens, 0);
+
+    // Press, release, and click on row 2 open BashLogs directly on job 2.
+    assert.deepEqual(mounted.handleMouse?.(makeMouse({ type: "press", y: 2 })), {
+      handled: true,
+      render: false,
+    });
+    assert.equal(mounted.handleMouse?.(makeMouse({ type: "release", y: 2 })), undefined);
+    assert.deepEqual(mounted.handleMouse?.(makeMouse({ type: "click", y: 2 })), {
+      handled: true,
+    });
+
+    const openedSecond = await waitFor(() => activeOverlay);
+    assert.equal(overlayOpens, 1);
+    assert.match(openedSecond.screen, /> ● running.*SECOND-LOG/);
+    assert.match(openedSecond.screen, /SECOND-LOG/);
+    assert.doesNotMatch(openedSecond.screen, /1 │ FIRST-LOG/);
+
+    // Clicking while the overlay is already open does not stack another overlay.
+    mounted.handleMouse?.(makeMouse({ type: "press", y: 1 }));
+    mounted.handleMouse?.(makeMouse({ type: "click", y: 1 }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(overlayOpens, 1);
+
+    // Closing the overlay re-enables widget clicks immediately.
+    openedSecond.close();
+    assert.equal(activeOverlay, undefined);
+    mounted.handleMouse?.(makeMouse({ type: "press", y: 1 }));
+    mounted.handleMouse?.(makeMouse({ type: "click", y: 1 }));
+    const openedFirst = await waitFor(() => activeOverlay);
+    assert.equal(overlayOpens, 2);
+    assert.match(openedFirst.screen, /> ● running.*FIRST-LOG/);
+    openedFirst.close();
+
+    await waitFor(() => (exits.length >= 2 ? exits : undefined));
+    assert.equal(mounted, undefined, "widget must unmount when the last run finishes");
+    for (const exit of exits) {
+      if (exit.logPath) fs.rmSync(exit.logPath, { force: true });
+    }
+  } finally {
+    await handlers.session_shutdown?.[0]?.({}, {});
+    if (previousWindow === undefined) delete process.env.MPI_BASH_FOREGROUND_SECONDS;
+    else process.env.MPI_BASH_FOREGROUND_SECONDS = previousWindow;
   }
 });
