@@ -399,3 +399,22 @@ test("a non-TUI shutdown cannot clear a running TUI session", async () => {
     }
   });
 });
+
+test("steady-state idle skips redundant 2s socket publications", async () => {
+  await withReporter(async (reports, cwd) => {
+    const session = await createSession(cwd, "steady-idle");
+    try {
+      await session.emit("session_start");
+      await waitFor(() => latestState(reports) === "idle");
+      const before = reports.filter((report) => report.method === "pane.report_agent").length;
+      await new Promise((resolve) => setTimeout(resolve, 2300));
+      assert.equal(
+        reports.filter((report) => report.method === "pane.report_agent").length,
+        before,
+        "steady-state idle must not republish every 2s before the idle repair window",
+      );
+    } finally {
+      await session.emit("session_shutdown");
+    }
+  });
+});

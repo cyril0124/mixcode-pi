@@ -25,7 +25,7 @@ import type {
   ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { formatSize, getAgentDir, type ToolRenderers } from "@earendil-works/pi-coding-agent";
-import { renderBashCall } from "./bash-display.js";
+import { renderBashCall, stopBashSpinner } from "./bash-display.js";
 import {
   DEFAULT_TOOL_DISPLAY_RUNTIME_CONFIG,
   loadToolDisplayRuntimeConfig,
@@ -515,6 +515,13 @@ export default function toolDisplayExtension(pi: ExtensionAPI): void {
   const agentDir = getAgentDir();
   let runtimeConfig = loadRuntimeConfigOrThrow(agentDir);
   const writeExecutionMetaByToolCallId = new Map<string, WriteExecutionMeta>();
+  const activeBashToolCallIds = new Set<string>();
+  const clearActiveBashSpinners = (): void => {
+    for (const toolCallId of activeBashToolCallIds) {
+      stopBashSpinner(toolCallId);
+    }
+    activeBashToolCallIds.clear();
+  };
   const catalog = createToolDisplayRenderers(writeExecutionMetaByToolCallId, () => runtimeConfig);
   pi.registerToolRenderer((toolName, next): ToolRenderers => {
     const native = next();
@@ -567,6 +574,10 @@ export default function toolDisplayExtension(pi: ExtensionAPI): void {
   pi.on("session_start", (_event, ctx) => refreshRuntimeConfig(ctx));
   pi.on("before_agent_start", (_event, ctx) => refreshRuntimeConfig(ctx));
   pi.on("tool_call", (event, ctx) => {
+    if (event.toolName === "bash") {
+      activeBashToolCallIds.add(event.toolCallId);
+      return;
+    }
     if (event.toolName === "write") {
       captureWritePreviousContent(
         writeExecutionMetaByToolCallId,
@@ -576,7 +587,15 @@ export default function toolDisplayExtension(pi: ExtensionAPI): void {
       );
     }
   });
+  pi.on("tool_execution_end", (event) => {
+    if (event.toolName === "bash") {
+      activeBashToolCallIds.delete(event.toolCallId);
+      stopBashSpinner(event.toolCallId);
+    }
+  });
+  pi.on("agent_settled", clearActiveBashSpinners);
   pi.on("session_shutdown", (event) => {
+    clearActiveBashSpinners();
     writeExecutionMetaByToolCallId.clear();
     if (event.reason === "reload") disposeAll(epoch);
   });

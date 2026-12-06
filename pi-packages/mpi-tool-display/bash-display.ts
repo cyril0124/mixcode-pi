@@ -116,6 +116,11 @@ function stopSpinner(toolCallId: string | undefined, state: BashSpinnerState | u
   state.unregisterCleanup = undefined;
 }
 
+export function stopBashSpinner(toolCallId: string | undefined): void {
+  if (!toolCallId) return;
+  stopSpinner(toolCallId, spinnerStatesByToolCallId.get(toolCallId));
+}
+
 function formatElapsed(elapsedMs: number): string {
   const totalSeconds = Math.max(0, Math.floor(elapsedMs / 1000));
   if (totalSeconds < 60) {
@@ -486,6 +491,7 @@ export function renderBashCall(
         );
         context.invalidate?.();
       }, BASH_SPINNER_INTERVAL_MS);
+      timer.unref?.();
       spinnerState.timer = timer;
       const unregisterTimer = registerTimer(timer);
       const unregisterGuard = registerCleanup(() => {

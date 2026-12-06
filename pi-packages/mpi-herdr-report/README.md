@@ -26,10 +26,12 @@ from `mpi:waiting-for-input` means `blocked`. Otherwise, any busy runtime means
 `working`; all idle means `idle`. `agent_settled` clears a runtime's busy flag
 only when `ctx.isIdle()` returns true.
 
-Every 2 seconds, the extension checks each live context's `ctx.isIdle()` and
-resends the pane state. This covers activity without Agent lifecycle events,
-such as manual compaction, and restores reports lost during a Herdr restart.
-Stale contexts retain their last known activity until shutdown or replacement.
+Every 2 seconds, the extension checks each live context's `ctx.isIdle()`. It
+publishes any state change and resends `working` or `blocked` every 2 seconds,
+while steady-state `idle` resends back off to every 30 seconds. This covers
+activity without Agent lifecycle events, such as manual compaction, and restores
+reports lost during a Herdr restart. Refresh drops stale contexts and clears
+their busy flag.
 Tracking and delivery state are process-wide and survive module reloads.
 Closing the last tracked session stops the timer, clears activity and waiting
 counts, and waits for the final idle report's delivery attempts to finish.

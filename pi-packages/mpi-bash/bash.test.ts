@@ -1017,3 +1017,62 @@ test("turning the compact row off leaves Pi's own schema alone", async () => {
   );
   assert.deepEqual(parameters.required, ["command"]);
 });
+
+test("session_start replaces any prior stall timer so the old ctx is no longer polled", async () => {
+  const realSetInterval = globalThis.setInterval;
+  const realClearInterval = globalThis.clearInterval;
+  const timers = new Map<number, () => void>();
+  let nextId = 1;
+  globalThis.setInterval = ((fn: () => void) => {
+    const id = nextId++;
+    timers.set(id, fn);
+    return id as unknown as ReturnType<typeof setInterval>;
+  }) as typeof setInterval;
+  globalThis.clearInterval = ((id: unknown) => {
+    timers.delete(id as number);
+  }) as typeof clearInterval;
+
+  const handlers: Record<string, Array<(event: unknown, ctx: unknown) => void>> = {};
+  let firstPolls = 0;
+  let secondPolls = 0;
+  try {
+    bashExtension({
+      on: (event: string, handler: (event: unknown, ctx: unknown) => void) => {
+        handlers[event] ??= [];
+        handlers[event].push(handler);
+      },
+      registerCommand: () => {},
+      registerMessageRenderer: () => {},
+      registerTool: () => {},
+      sendMessage: () => {},
+    } as never);
+
+    const makeCtx = (onPoll: () => void) => ({
+      cwd: process.cwd(),
+      isIdle: () => {
+        onPoll();
+        return true;
+      },
+      ui: {
+        setWidget: () => {},
+        notify: () => {},
+      },
+    });
+
+    handlers.session_start?.[0]?.({}, makeCtx(() => firstPolls++));
+    assert.equal(timers.size, 1);
+
+    // A second session_start without a prior shutdown must replace the timer and drop the old ctx.
+    handlers.session_start?.[0]?.({}, makeCtx(() => secondPolls++));
+    assert.equal(timers.size, 1);
+
+    for (const fn of [...timers.values()]) fn();
+    await Promise.resolve();
+    assert.equal(firstPolls, 0);
+    assert.ok(secondPolls > 0);
+  } finally {
+    handlers.session_shutdown?.[0]?.({}, {});
+    globalThis.setInterval = realSetInterval;
+    globalThis.clearInterval = realClearInterval;
+  }
+});

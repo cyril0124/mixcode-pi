@@ -146,7 +146,8 @@ const bashExtension: ExtensionFactory = (pi) => {
     }
   };
   const startStallTimer = (ctx: ExtensionContext) => {
-    if (stallMs <= 0 || stallTimer) return;
+    stopStallTimer();
+    if (stallMs <= 0) return;
     const state = { ctx, monitor: new StallMonitor(stallMs), checking: false, pending: false };
     stallSession = state;
     stallTimer = setInterval(() => {

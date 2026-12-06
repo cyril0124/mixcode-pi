@@ -2,9 +2,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { visibleWidth } from "@earendil-works/pi-tui";
+import { renderBashCall, stopBashSpinner } from "./bash-display.js";
 import { DEFAULT_TOOL_DISPLAY_RUNTIME_CONFIG } from "./config.js";
 import { createToolDisplayRenderers } from "./index.js";
-import { disposeAll } from "./disposable.js";
+import { disposeAll, resetDisposed } from "./disposable.js";
 import { BASH_CALL_OUTCOME_STATE_KEY, type BashCallOutcome } from "./types.js";
 
 /** SGR codes for the theme colors these tests check, so a span can be located in the row. */
@@ -494,4 +495,42 @@ test("row rendering cost does not grow with the command length", () => {
   const small = render("ls -la");
   const huge = render(`ls -la\n${"x".repeat(2_000_000)}`);
   assert.ok(huge < Math.max(small * 4 + 50, 250), `huge ${huge}ms vs small ${small}ms`);
+});
+
+test("stopBashSpinner clears an active spinner timer even without a final non-partial render", () => {
+  const realSetInterval = globalThis.setInterval;
+  const realClearInterval = globalThis.clearInterval;
+  const timers = new Map<number, () => void>();
+  let nextId = 1;
+  globalThis.setInterval = ((fn: () => void) => {
+    const id = nextId++;
+    timers.set(id, fn);
+    return id as unknown as ReturnType<typeof setInterval>;
+  }) as typeof setInterval;
+  globalThis.clearInterval = ((id: unknown) => {
+    timers.delete(id as number);
+  }) as typeof clearInterval;
+
+  try {
+    resetDisposed();
+    renderBashCall(
+      { description: "Wait", command: "sleep 10" },
+      theme,
+      {
+        toolCallId: "bash-spinner-stop",
+        executionStarted: true,
+        isPartial: true,
+        invalidate: () => {},
+      },
+      true,
+    );
+    assert.equal(timers.size, 1);
+
+    stopBashSpinner("bash-spinner-stop");
+    assert.equal(timers.size, 0);
+  } finally {
+    stopBashSpinner("bash-spinner-stop");
+    globalThis.setInterval = realSetInterval;
+    globalThis.clearInterval = realClearInterval;
+  }
 });

@@ -21,6 +21,7 @@ const MIXCODE_ENV = "MIXCODE" as const;
 export const WAITING_FOR_INPUT_EVENT = "mpi:waiting-for-input" as const;
 export const MARK_DONE_EVENT = "mpi:mark-done" as const;
 const STATE_REFRESH_INTERVAL_MS = 2000;
+const IDLE_REPAIR_INTERVAL_MS = 30000;
 
 interface WaitingForInputEventPayload {
   count: number;
@@ -248,6 +249,7 @@ interface ProcessReporter {
   sendInFlight: boolean;
   queuedState?: QueuedState;
   lastMarkDoneAt: number;
+  lastPublishedAt: number;
   lastState?: HerdrReportState;
   lastMessage?: string;
   lastStateSeq?: number;
@@ -265,6 +267,7 @@ registry[REPORTER_KEY] ??= {
   seq: Date.now() * 1000,
   sendInFlight: false,
   lastMarkDoneAt: 0,
+  lastPublishedAt: 0,
   contexts: new Map(),
   ledger: createHerdrLedger(),
 };
@@ -453,6 +456,7 @@ function forgetFailedState(seq: number): void {
   reporter.lastState = undefined;
   reporter.lastMessage = undefined;
   reporter.lastStateSeq = undefined;
+  reporter.lastPublishedAt = 0;
 }
 
 async function drainStateQueue(): Promise<void> {
@@ -463,7 +467,13 @@ async function drainStateQueue(): Promise<void> {
       const next = reporter.queuedState;
       reporter.queuedState = undefined;
       const delivered = await sendState(next.state, next.message, next.seq, next.extra ?? {});
-      if (!delivered) forgetFailedState(next.seq);
+      if (!delivered) {
+        forgetFailedState(next.seq);
+        continue;
+      }
+      if (reporter.lastStateSeq === next.seq) {
+        reporter.lastPublishedAt = Date.now();
+      }
     }
   } finally {
     reporter.sendInFlight = false;
@@ -493,12 +503,24 @@ function publishState(force = false, extra: Record<string, unknown> = {}): void 
 
 function startStateRefresh(): void {
   if (reporter.refreshTimer) return;
-  // Compaction can change isIdle without agent_start. Refresh also repairs state lost by Herdr.
+  // Compaction can change isIdle without agent_start. Refresh also repairs state lost by Herdr,
+  // backing off steady-state idle publications to IDLE_REPAIR_INTERVAL_MS.
   reporter.refreshTimer = setInterval(() => {
     for (const [key, ctx] of reporter.contexts) {
-      applySessionStart(processLedger.busy, key, readCtxIdle(ctx));
+      const idle = readCtxIdle(ctx);
+      if (idle === undefined) {
+        reporter.contexts.delete(key);
+        processLedger.busy.delete(key);
+        continue;
+      }
+      applySessionStart(processLedger.busy, key, idle);
     }
-    publishState(true);
+
+    const state = ledgerState(processLedger);
+    const idleRepairDue = Date.now() - reporter.lastPublishedAt >= IDLE_REPAIR_INTERVAL_MS;
+    const shouldForceRepair =
+      state !== "idle" || reporter.lastState !== "idle" || idleRepairDue;
+    publishState(shouldForceRepair);
   }, STATE_REFRESH_INTERVAL_MS);
   reporter.refreshTimer.unref();
 }
