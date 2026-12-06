@@ -8,7 +8,7 @@
  */
 
 import type { Theme } from "@earendil-works/pi-coding-agent";
-import type { Component } from "@earendil-works/pi-tui";
+import type { Component, TuiMouseEvent, TuiMouseEventResult } from "@earendil-works/pi-tui";
 import {
   fuzzyFilter,
   Input,
@@ -29,6 +29,9 @@ import { sortJobs, statusGlyph } from "./cron-widget.js";
 import type { CronJob, CronJobInput } from "./types.js";
 
 type CronTheme = Pick<Theme, "fg" | "bg">;
+
+/** Top frame border row above the list search header and rows. */
+const TOP_BORDER_ROWS = 1;
 
 export interface CronViewActions {
   /** Current job list; re-read on every refresh so the view never goes stale. */
@@ -72,6 +75,8 @@ export class CronManagementView implements Component {
   private adding: AddState | null = null;
   private status: string | null = null;
   private busy = false;
+  private renderedRowJobIndex: Array<number | undefined> = [];
+  private pressedListIndex: number | undefined;
 
   constructor(
     private theme: CronTheme,
@@ -80,8 +85,17 @@ export class CronManagementView implements Component {
     /** Total panel rows available, including borders and footer. */
     private getMaxHeight: () => number,
     private actions: CronViewActions,
+    initialJobId?: string,
   ) {
     this.jobs = sortJobs(actions.getJobs());
+    if (initialJobId !== undefined) {
+      const index = this.jobs.findIndex((job) => job.id === initialJobId);
+      if (index >= 0) {
+        this.selectedIndex = index;
+        this.mode = "detail";
+        this.detailJobId = initialJobId;
+      }
+    }
   }
 
   invalidate(): void {}
@@ -147,6 +161,65 @@ export class CronManagementView implements Component {
       return;
     }
     this.handleListInput(data);
+  }
+
+  handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+    if (this.adding || this.confirm) return undefined;
+
+    if (event.type === "wheel" && event.wheelDelta) {
+      if (this.mode === "detail") {
+        this.scrollPrompt(event.wheelDelta);
+        return { handled: true };
+      }
+      this.moveSelection(event.wheelDelta > 0 ? 1 : -1);
+      return { handled: true };
+    }
+
+    if (this.mode !== "list") return undefined;
+
+    const isPassiveMove = event.type === "move" && event.button === "none";
+    if (event.type === "drag" || isPassiveMove) {
+      this.pressedListIndex = undefined;
+      return undefined;
+    }
+
+    const isPrimaryPressOrClick =
+      event.button === "left" && (event.type === "press" || event.type === "click");
+    if (!isPrimaryPressOrClick) return undefined;
+
+    const row = Math.floor(event.y);
+    const hitIndex =
+      row >= 0 && row < this.renderedRowJobIndex.length ? this.renderedRowJobIndex[row] : undefined;
+
+    if (event.type === "press") {
+      if (hitIndex === undefined) return undefined;
+      // Handle press so click fires on release without shifting selection early.
+      this.pressedListIndex = hitIndex;
+      return { handled: true, render: false };
+    }
+
+    const targetIndex = this.pressedListIndex ?? hitIndex;
+    this.pressedListIndex = undefined;
+    if (targetIndex === undefined) return undefined;
+
+    const job = this.filteredJobs()[targetIndex];
+    if (!job) return undefined;
+
+    if (targetIndex === this.selectedIndex) {
+      this.openDetail(job.id);
+    } else {
+      this.selectedIndex = targetIndex;
+      this.requestRender();
+    }
+    return { handled: true };
+  }
+
+  private openDetail(jobId: string): void {
+    this.mode = "detail";
+    this.detailJobId = jobId;
+    this.promptScrollOffset = 0;
+    this.status = null;
+    this.requestRender();
   }
 
   private beginAdd(): void {
@@ -280,13 +353,7 @@ export class CronManagementView implements Component {
     }
     if (matchesKey(data, "enter")) {
       const job = this.selectedJob();
-      if (job) {
-        this.mode = "detail";
-        this.detailJobId = job.id;
-        this.promptScrollOffset = 0;
-        this.status = null;
-        this.requestRender();
-      }
+      if (job) this.openDetail(job.id);
       return;
     }
     if (matchesKey(data, "space")) {
@@ -404,6 +471,7 @@ export class CronManagementView implements Component {
   }
 
   render(width: number): string[] {
+    this.renderedRowJobIndex = [];
     if (this.adding) return this.renderAdd(width);
     if (this.mode === "detail") return this.renderDetail(width);
     // Every inner helper pads to the panel's inner width: padding to the outer
@@ -412,7 +480,8 @@ export class CronManagementView implements Component {
     const footer = this.renderFooter(innerWidth, false);
     const bodyRows = this.availableBodyRows(footer.length);
     const header = bodyRows >= 4 ? this.renderSearch(innerWidth) : [];
-    const body = this.renderRows(innerWidth, Math.max(0, bodyRows - header.length));
+    const bodyStartRow = TOP_BORDER_ROWS + header.length;
+    const body = this.renderRows(innerWidth, Math.max(0, bodyRows - header.length), bodyStartRow);
     return this.renderPanel([...header, ...body], footer, width, `Cron jobs (${this.jobs.length})`);
   }
 
@@ -483,7 +552,7 @@ export class CronManagementView implements Component {
     );
   }
 
-  private renderRows(width: number, rowBudget: number): string[] {
+  private renderRows(width: number, rowBudget: number, bodyStartRow: number): string[] {
     const jobs = this.filteredJobs();
     if (jobs.length === 0) {
       return [
@@ -502,7 +571,8 @@ export class CronManagementView implements Component {
     const selectedBg = (line: string) => this.theme.bg("selectedBg", line);
     const rows: string[] = [];
     for (const [index, job] of jobs.slice(start, start + maxVisible).entries()) {
-      const selected = start + index === this.selectedIndex;
+      const itemIndex = start + index;
+      const selected = itemIndex === this.selectedIndex;
       const { glyph, tone } = statusGlyph(job);
       const label = `${selected ? "›" : " "} ${glyph} ${job.name}`;
       const right =
@@ -518,12 +588,14 @@ export class CronManagementView implements Component {
       const rightWidth = Math.max(0, width - labelWidth - 1);
       const rightText = this.theme.fg(job.enabled ? "accent" : "dim", this.pad(right, rightWidth));
       const top = `${nameText} ${rightText}`;
+      this.renderedRowJobIndex[bodyStartRow + rows.length] = itemIndex;
       rows.push(selected ? selectedBg(this.pad(top, width)) : this.pad(top, width));
       if (perItem === 2) {
         const last =
           job.lastRun !== undefined ? `last ${formatSince(job.lastRun, Date.now())}` : "never run";
         const meta = `    ${describeSchedule(job.schedule)}  ${formatRunCount(job.runCount)}  ${last}`;
         const line = this.theme.fg("dim", meta);
+        this.renderedRowJobIndex[bodyStartRow + rows.length] = itemIndex;
         rows.push(selected ? selectedBg(this.pad(line, width)) : this.pad(line, width));
         // Blank separator between jobs when there is enough vertical space.
         rows.push("");

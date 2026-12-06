@@ -8,10 +8,12 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { DynamicBorder } from "@earendil-works/pi-coding-agent";
 import {
-  Container,
+  type Component,
   Spacer,
   Text,
   type TUI,
+  type TuiMouseEvent,
+  type TuiMouseEventResult,
   truncateToWidth,
   visibleWidth,
 } from "@earendil-works/pi-tui";
@@ -27,6 +29,20 @@ export const WIDGET_REFRESH_MS = 30_000;
 
 /** Width of the run-count column, sized for `999999 runs`. */
 const RUNS_WIDTH = 11;
+/** Sentinel key for the `… N more` overflow row; its `jobId` is `undefined` so clicking opens the list. */
+const MORE_ROW_KEY = "__more__";
+
+interface WidgetHitRow {
+  start: number;
+  height: number;
+  key: string;
+  jobId: string | undefined;
+}
+
+interface RenderedCronWidget {
+  lines: string[];
+  hits: WidgetHitRow[];
+}
 
 /** Glyph and tone for a job's run state, shared by the widget and the job list. */
 export function statusGlyph(job: CronJob): {
@@ -50,31 +66,39 @@ function leftPad(text: string, width: number): string {
   return " ".repeat(Math.max(0, width - visibleWidth(clipped))) + clipped;
 }
 
-/** Rows the widget wants to show for these jobs, or an empty list when hidden. */
-export function renderCronWidgetRows(
+function buildCronWidget(
   jobs: CronJob[],
   width: number,
   theme: Theme,
   now: number,
-): string[] {
-  if (jobs.length === 0) return [];
+  hoveredKey?: string,
+): RenderedCronWidget {
+  if (jobs.length === 0) return { lines: [], hits: [] };
   const sorted = sortJobs(jobs);
   const shown = sorted.slice(0, MAX_ROWS);
   const hidden = sorted.length - shown.length;
 
   const borderColor = (text: string) => theme.fg("accent", text);
-  const container = new Container();
-  container.addChild(new DynamicBorder(borderColor));
-  container.addChild(
+  const output: string[] = [];
+  const hits: WidgetHitRow[] = [];
+  const append = (component: Component) => {
+    const start = output.length;
+    const rendered = component.render(width);
+    output.push(...rendered);
+    return { start, height: rendered.length };
+  };
+
+  append(new DynamicBorder(borderColor));
+  append(
     new Text(
       theme.fg("accent", theme.bold("Cron")) +
         theme.fg("dim", ` (${jobs.length})`) +
-        theme.fg("dim", "  ·  /cron to manage"),
+        theme.fg("dim", "  ·  click or /cron to manage"),
       1,
       0,
     ),
   );
-  container.addChild(new Spacer(1));
+  append(new Spacer(1));
 
   // Column budget: status(1) + name + schedule + next + runs. Name and schedule
   // share the flexible space; the numeric columns keep fixed widths so CJK
@@ -85,7 +109,11 @@ export function renderCronWidgetRows(
   const nameWidth = Math.min(24, Math.max(8, Math.floor(flexible * 0.45)));
   const scheduleWidth = Math.max(8, flexible - nameWidth);
 
-  const lines: string[] = [];
+  const bgFor = (key: string) =>
+    hoveredKey === key && typeof theme.bg === "function"
+      ? (line: string) => theme.bg("selectedBg", line)
+      : undefined;
+
   for (const job of shown) {
     const { glyph, tone } = statusGlyph(job);
     const status = theme.fg(tone, pad(glyph, 1));
@@ -107,14 +135,105 @@ export function renderCronWidgetRows(
       pad(next, 11),
     );
     const runs = theme.fg("dim", leftPad(formatRunCount(job.runCount), RUNS_WIDTH));
-    lines.push(` ${status} ${name} ${schedule} ${nextCell} ${runs}`.trimEnd());
+    const rowLine = ` ${status} ${name} ${schedule} ${nextCell} ${runs}`.trimEnd();
+    const { start, height } = append(new Text(rowLine, 1, 0, bgFor(job.id)));
+    hits.push({ start, height, key: job.id, jobId: job.id });
   }
   if (hidden > 0) {
-    lines.push(theme.fg("dim", ` … ${hidden} more`));
+    const moreLine = theme.fg("dim", ` … ${hidden} more`);
+    const { start, height } = append(new Text(moreLine, 1, 0, bgFor(MORE_ROW_KEY)));
+    hits.push({ start, height, key: MORE_ROW_KEY, jobId: undefined });
   }
-  container.addChild(new Text(lines.join("\n"), 1, 0));
-  container.addChild(new DynamicBorder(borderColor));
-  return [...container.render(width)];
+
+  append(new DynamicBorder(borderColor));
+  return { lines: output, hits };
+}
+
+/** Rows the widget wants to show for these jobs, or an empty list when hidden. */
+export function renderCronWidgetRows(
+  jobs: CronJob[],
+  width: number,
+  theme: Theme,
+  now: number,
+): string[] {
+  return buildCronWidget(jobs, width, theme, now).lines;
+}
+
+/** Interactive widget component with per-row hover highlight and click-to-open details. */
+export class CronWidgetComponent implements Component {
+  private hits: WidgetHitRow[] = [];
+  private hoveredKey: string | undefined;
+  private pressedHit: WidgetHitRow | undefined;
+
+  constructor(
+    private readonly getJobs: () => CronJob[],
+    private readonly theme: Theme,
+    private readonly onSelect: (jobId: string | undefined) => void,
+    private readonly onDispose?: () => void,
+  ) {}
+
+  render(width: number): string[] {
+    const jobs = this.getJobs();
+    const rendered = buildCronWidget(jobs, width, this.theme, Date.now(), this.hoveredKey);
+    this.hits = rendered.hits;
+    if (
+      this.hoveredKey !== undefined &&
+      !this.hits.some((entry) => entry.key === this.hoveredKey)
+    ) {
+      this.hoveredKey = undefined;
+    }
+    return rendered.lines;
+  }
+
+  handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+    const x = Math.floor(event.x);
+    const y = Math.floor(event.y);
+    const insideX = x >= 0 && x < event.width;
+    const hit = insideX
+      ? this.hits.find((entry) => y >= entry.start && y < entry.start + entry.height)
+      : undefined;
+
+    const isPassiveMove = event.type === "move" && event.button === "none";
+    if (isPassiveMove) {
+      this.pressedHit = undefined;
+      const nextKey = hit?.key;
+      const changed = nextKey !== this.hoveredKey;
+      this.hoveredKey = nextKey;
+      if (nextKey !== undefined) return { handled: true, render: changed };
+      return changed ? { handled: true, render: true } : undefined;
+    }
+
+    if (event.type === "drag") {
+      this.pressedHit = undefined;
+      return undefined;
+    }
+
+    const isPrimaryPressOrClick =
+      event.button === "left" && (event.type === "press" || event.type === "click");
+    if (!isPrimaryPressOrClick) return undefined;
+
+    if (event.type === "press") {
+      if (!hit) return undefined;
+      // Handle press so non-selection dock surfaces still synthesize a click on release.
+      this.pressedHit = hit;
+      this.hoveredKey = undefined;
+      return { handled: true, render: false };
+    }
+
+    const target = this.pressedHit ?? hit;
+    this.pressedHit = undefined;
+    if (!target) return undefined;
+    this.onSelect(target.jobId);
+    return { handled: true };
+  }
+
+  invalidate(): void {}
+
+  dispose(): void {
+    this.hoveredKey = undefined;
+    this.pressedHit = undefined;
+    this.onDispose?.();
+  }
 }
 
 /** Enabled jobs first, then by soonest next run. */

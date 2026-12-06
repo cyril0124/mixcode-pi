@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { visibleWidth } from "@earendil-works/pi-tui";
+import { type TuiMouseEvent, visibleWidth } from "@earendil-works/pi-tui";
 import { LoopManagementView, type LoopViewEntry } from "./loop-management-view.js";
 
 const ESCAPE = "\x1b";
@@ -553,4 +553,72 @@ test("Esc on remove confirm cancels back to the list instead of closing", () => 
   assert.doesNotMatch(list, /Remove loop/);
   assert.match(list, /┌ Loops \(2\)/);
   assert.match(list, /First line/);
+});
+
+test("initialLoopId opens directly in detail mode and supports mouse click and wheel", () => {
+  const mouse = (overrides: Partial<TuiMouseEvent>): TuiMouseEvent => ({
+    type: "click",
+    button: "left",
+    x: 4,
+    y: 3,
+    screenX: 4,
+    screenY: 3,
+    width: 80,
+    height: 18,
+    shift: false,
+    alt: false,
+    ctrl: false,
+    ...overrides,
+  });
+  const longPrompt = Array.from({ length: 20 }, (_, i) => `loop line ${i + 1}`).join("\n");
+  const entries = [
+    loop({ id: "1", name: "alpha", prompt: "alpha prompt" }),
+    loop({ id: "2", name: "beta", prompt: longPrompt }),
+  ];
+  const view = new LoopManagementView(
+    theme,
+    () => {},
+    () => {},
+    () => 14,
+    {
+      getLoops: () => entries,
+      fire: () => {},
+      setMode: () => {},
+      setMaxFireCount: () => {},
+      remove: () => {},
+      clear: () => {},
+    },
+    "2",
+  );
+
+  const detail = view.render(60).join("\n");
+  assert.match(detail, /┌ Loop 2 /);
+  assert.match(detail, /loop line 1\b/);
+
+  // Wheel scrolls prompt in detail mode.
+  assert.deepEqual(view.handleMouse(mouse({ type: "wheel", button: "none", wheelDelta: 5 })), {
+    handled: true,
+  });
+  assert.match(view.render(60).join("\n"), /loop line 6\b/);
+
+  // Escape returns to list; clicking loop 1 selects it, clicking again opens detail.
+  view.handleInput(ESCAPE);
+  const listLines = view.render(60);
+  const alphaRow = listLines.findIndex((line) => line.includes("#1 alpha"));
+  assert.ok(alphaRow > 0);
+
+  assert.deepEqual(view.handleMouse(mouse({ type: "press", y: alphaRow })), {
+    handled: true,
+    render: false,
+  });
+  assert.deepEqual(view.handleMouse(mouse({ type: "click", y: alphaRow })), { handled: true });
+  assert.match(view.render(60)[alphaRow] ?? "", /› #1/);
+
+  assert.deepEqual(view.handleMouse(mouse({ type: "press", y: alphaRow })), {
+    handled: true,
+    render: false,
+  });
+  assert.deepEqual(view.handleMouse(mouse({ type: "click", y: alphaRow })), { handled: true });
+  assert.match(view.render(60).join("\n"), /┌ Loop 1 /);
+  assert.match(view.render(60).join("\n"), /alpha prompt/);
 });

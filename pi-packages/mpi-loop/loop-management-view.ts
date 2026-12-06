@@ -1,5 +1,5 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
-import type { Component } from "@earendil-works/pi-tui";
+import type { Component, TuiMouseEvent, TuiMouseEventResult } from "@earendil-works/pi-tui";
 import {
   fuzzyFilter,
   Input,
@@ -17,6 +17,9 @@ import {
 
 /** Theme surface used by the loop management overlay. */
 type LoopTheme = Pick<Theme, "fg" | "bg">;
+
+/** Top frame border row above the list search header and rows. */
+const TOP_BORDER_ROWS = 1;
 
 export interface LoopViewEntry {
   id: string;
@@ -53,6 +56,8 @@ export class LoopManagementView implements Component {
   private countInput: Input | null = null;
   private countInputError: string | null = null;
   private confirm: ConfirmState | null = null;
+  private renderedRowLoopIndex: Array<number | undefined> = [];
+  private pressedListIndex: number | undefined;
 
   constructor(
     private theme: LoopTheme,
@@ -61,8 +66,17 @@ export class LoopManagementView implements Component {
     /** Total panel rows, including borders, metadata and footer. */
     private getMaxHeight: () => number,
     private actions: LoopManagementActions,
+    initialLoopId?: string,
   ) {
     this.loops = actions.getLoops();
+    if (initialLoopId !== undefined) {
+      const index = this.loops.findIndex((loop) => loop.id === initialLoopId);
+      if (index >= 0) {
+        this.selectedIndex = index;
+        this.mode = "detail";
+        this.detailLoopId = initialLoopId;
+      }
+    }
   }
 
   invalidate(): void {}
@@ -102,6 +116,61 @@ export class LoopManagementView implements Component {
       return;
     }
     this.handleNormalInput(data);
+  }
+
+  handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+    if (this.confirm || this.countInput) return undefined;
+
+    if (event.type === "wheel" && event.wheelDelta) {
+      if (this.mode === "detail") {
+        this.scrollPrompt(event.wheelDelta);
+        return { handled: true };
+      }
+      this.moveSelection(event.wheelDelta > 0 ? 1 : -1);
+      return { handled: true };
+    }
+
+    if (this.mode !== "list") return undefined;
+
+    const isPassiveMove = event.type === "move" && event.button === "none";
+    if (event.type === "drag" || isPassiveMove) {
+      this.pressedListIndex = undefined;
+      return undefined;
+    }
+
+    const isPrimaryPressOrClick =
+      event.button === "left" && (event.type === "press" || event.type === "click");
+    if (!isPrimaryPressOrClick) return undefined;
+
+    const row = Math.floor(event.y);
+    const hitIndex =
+      row >= 0 && row < this.renderedRowLoopIndex.length
+        ? this.renderedRowLoopIndex[row]
+        : undefined;
+
+    if (event.type === "press") {
+      if (hitIndex === undefined) return undefined;
+      // Handle press so click fires on release without shifting selection early.
+      this.pressedListIndex = hitIndex;
+      return { handled: true, render: false };
+    }
+
+    const targetIndex = this.pressedListIndex ?? hitIndex;
+    this.pressedListIndex = undefined;
+    if (targetIndex === undefined) return undefined;
+
+    const loop = this.filteredLoops()[targetIndex];
+    if (!loop) return undefined;
+
+    if (targetIndex === this.selectedIndex) {
+      this.mode = "detail";
+      this.detailLoopId = loop.id;
+      this.promptScrollOffset = 0;
+    } else {
+      this.selectedIndex = targetIndex;
+    }
+    this.requestRender();
+    return { handled: true };
   }
 
   private handleConfirmInput(data: string): void {
@@ -296,6 +365,7 @@ export class LoopManagementView implements Component {
   }
 
   render(width: number): string[] {
+    this.renderedRowLoopIndex = [];
     const innerWidth = Math.max(0, width - 2);
     if (this.mode === "detail") return this.renderDetail(innerWidth, width);
     const footer = this.renderFooter(innerWidth, false);
@@ -304,8 +374,9 @@ export class LoopManagementView implements Component {
       bodyRows >= 4
         ? [this.theme.fg("dim", ` Search: ${this.query || "_"}`), this.separator(innerWidth)]
         : [];
+    const bodyStartRow = TOP_BORDER_ROWS + header.length;
     return this.renderPanel(
-      [...header, ...this.renderRows(innerWidth, bodyRows - header.length)],
+      [...header, ...this.renderRows(innerWidth, bodyRows - header.length, bodyStartRow)],
       footer,
       width,
       `Loops (${this.loops.length})`,
@@ -379,7 +450,7 @@ export class LoopManagementView implements Component {
     );
   }
 
-  private renderRows(width: number, rowBudget: number): string[] {
+  private renderRows(width: number, rowBudget: number, bodyStartRow: number): string[] {
     const loops = this.filteredLoops();
     if (loops.length === 0) return [this.theme.fg("dim", " No matching loops")];
     // Each selection is one complete two-line item; never clip its second row.
@@ -389,8 +460,10 @@ export class LoopManagementView implements Component {
       Math.max(0, this.selectedIndex - maxVisible + 1),
       Math.max(0, loops.length - maxVisible),
     );
-    return loops.slice(start, start + maxVisible).flatMap((loop, index) => {
-      const selected = start + index === this.selectedIndex;
+    const rows: string[] = [];
+    for (const [index, loop] of loops.slice(start, start + maxVisible).entries()) {
+      const itemIndex = start + index;
+      const selected = itemIndex === this.selectedIndex;
       const nextLabel = this.nextLabel(loop);
       const rowWidth = Math.max(0, width - 1);
       const nextWidth = Math.min(visibleWidth(nextLabel), rowWidth);
@@ -412,14 +485,16 @@ export class LoopManagementView implements Component {
         metadata = loop.maxFireCount === null ? `${loop.fireCount} runs` : this.runCount(loop);
       }
       const bottom = this.theme.fg("dim", `    ${metadata}`);
-      const renderedRows = [top, bottom].map((line) => {
+      for (const line of [top, bottom]) {
         const padded = this.pad(line, width);
-        return selected ? this.theme.bg("selectedBg", padded) : padded;
-      });
-      if (index < maxVisible - 1 && rowBudget >= maxVisible * 3)
-        renderedRows.push(this.pad("", width));
-      return renderedRows;
-    });
+        this.renderedRowLoopIndex[bodyStartRow + rows.length] = itemIndex;
+        rows.push(selected ? this.theme.bg("selectedBg", padded) : padded);
+      }
+      if (index < maxVisible - 1 && rowBudget >= maxVisible * 3) {
+        rows.push(this.pad("", width));
+      }
+    }
+    return rows;
   }
 
   private nextLabel(loop: LoopViewEntry): string {

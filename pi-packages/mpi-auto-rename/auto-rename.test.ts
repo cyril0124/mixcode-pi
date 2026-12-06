@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { test } from "node:test";
 import type { AssistantMessage, Model } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import type { Component, TuiMouseEvent } from "@earendil-works/pi-tui";
 import {
   loadAutoRenameConfig,
   parseAutoRenameConfig,
@@ -1285,4 +1286,103 @@ test("tryAutoRenameOnFirstMessage skips off, history, named, and empty prompts",
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }
+});
+
+test("clicking the progress widget highlights on hover and cancels the in-flight run", async () => {
+  const names: string[] = [];
+  const notices: Array<{ message: string; type?: string }> = [];
+  const abortSlot: AutoRenameAbortSlot = {};
+  const { promise: entered, resolve: markEntered } = Promise.withResolvers<void>();
+  let mounted: (Component & { dispose?: () => void }) | undefined;
+
+  const hoverTheme = {
+    fg: (_color: string, text: string) => text,
+    bg: (color: string, text: string) => `<${color}>${text}</${color}>`,
+    bold: (text: string) => text,
+  };
+  const makeMouse = (overrides: Partial<TuiMouseEvent>): TuiMouseEvent => ({
+    type: "click",
+    button: "left",
+    x: 4,
+    y: 0,
+    screenX: 4,
+    screenY: 0,
+    width: 80,
+    height: 1,
+    shift: false,
+    alt: false,
+    ctrl: false,
+    ...overrides,
+  });
+
+  const runPromise = runAutoRename({
+    setSessionName: (name) => names.push(name),
+    getThinkingLevel: () => "off",
+    agentDir: ABSENT_AGENT_DIR,
+    abortSlot,
+    complete: async (_model, _context, options) => {
+      markEntered();
+      await new Promise<void>((resolve) => {
+        if (options?.signal?.aborted) {
+          resolve();
+          return;
+        }
+        options?.signal?.addEventListener("abort", () => resolve(), { once: true });
+      });
+      throw new Error("aborted");
+    },
+    ctx: {
+      model: { provider: "test", id: "model", api: "openai-completions" },
+      sessionManager: {
+        buildContextEntries: () => [messageEntry("user", "rename this auth task")],
+        getSessionName: () => undefined,
+      },
+      ui: {
+        notify: (message: string, type?: string) => notices.push({ message, type }),
+        confirm: async () => true,
+        setWidget: (
+          _key: string,
+          factory:
+            | undefined
+            | ((
+                tui: { requestRender: () => void },
+                theme: typeof hoverTheme,
+              ) => Component & { dispose?: () => void }),
+        ) => {
+          mounted?.dispose?.();
+          mounted = factory ? factory({ requestRender: () => {} }, hoverTheme) : undefined;
+        },
+      },
+      hasUI: true,
+    } as unknown as ExtensionCommandContext,
+  });
+
+  await entered;
+  assert.ok(mounted, "progress widget must mount while title generation runs");
+
+  // Hover highlights the single progress row and leaving clears it.
+  assert.deepEqual(mounted.handleMouse?.(makeMouse({ type: "move", button: "none", y: 0 })), {
+    handled: true,
+    render: true,
+  });
+  assert.match(mounted.render(80)[0] ?? "", /<selectedBg>/);
+  assert.deepEqual(
+    mounted.handleMouse?.(makeMouse({ type: "move", button: "none", x: -1, y: -1 })),
+    { handled: true, render: true },
+  );
+  assert.doesNotMatch(mounted.render(80)[0] ?? "", /<selectedBg>/);
+
+  // Press, release, and click cancel the in-flight run.
+  assert.deepEqual(mounted.handleMouse?.(makeMouse({ type: "press", y: 0 })), {
+    handled: true,
+    render: false,
+  });
+  assert.equal(mounted.handleMouse?.(makeMouse({ type: "release", y: 0 })), undefined);
+  assert.deepEqual(mounted.handleMouse?.(makeMouse({ type: "click", y: 0 })), { handled: true });
+
+  const result = await runPromise;
+  assert.deepEqual(result, { ok: false, reason: "cancelled" });
+  assert.deepEqual(names, []);
+  assert.equal(mounted, undefined);
+  assert.ok(notices.some((entry) => entry.message === "Cancelled"));
 });

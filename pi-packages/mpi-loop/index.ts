@@ -16,10 +16,12 @@
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { DynamicBorder } from "@earendil-works/pi-coding-agent";
 import {
-  Container,
+  type Component,
   Spacer,
   Text,
   type TUI,
+  type TuiMouseEvent,
+  type TuiMouseEventResult,
   truncateToWidth,
   visibleWidth,
 } from "@earendil-works/pi-tui";
@@ -95,18 +97,165 @@ interface LoopEntry {
 
 const WIDGET_ID = "loop-widget";
 
+interface LoopHitRow {
+  start: number;
+  height: number;
+  id: string;
+}
+
+/** Interactive below-editor table for active loops with per-row hover and click. */
+class LoopWidgetComponent implements Component {
+  private hits: LoopHitRow[] = [];
+  private hoveredId: string | undefined;
+  private pressedId: string | undefined;
+
+  constructor(
+    private readonly listLoops: () => LoopEntry[],
+    private readonly theme: Theme,
+    private readonly onSelect: (loopId: string) => void,
+    private readonly onDispose: () => void,
+  ) {}
+
+  render(width: number): string[] {
+    const loops = this.listLoops();
+    if (loops.length === 0) {
+      this.hits = [];
+      this.hoveredId = undefined;
+      return [];
+    }
+    if (this.hoveredId !== undefined && !loops.some((loop) => loop.id === this.hoveredId)) {
+      this.hoveredId = undefined;
+    }
+
+    const theme = this.theme;
+    const borderColor = (s: string) => theme.fg("accent", s);
+    const output: string[] = [];
+    const hits: LoopHitRow[] = [];
+    const append = (component: Component) => {
+      const start = output.length;
+      const rendered = component.render(width);
+      output.push(...rendered);
+      return { start, height: rendered.length };
+    };
+
+    append(new DynamicBorder(borderColor));
+    append(
+      new Text(
+        theme.fg("accent", theme.bold("Active Loops")) +
+          theme.fg("dim", ` (${loops.length})`) +
+          theme.fg("dim", "  ·  click or /loop to manage"),
+        1,
+        0,
+      ),
+    );
+    append(new Spacer(1));
+
+    const fitCell = (value: string, cellWidth: number): string => {
+      const clipped = truncateToWidth(value.replace(/[\r\n]+/g, " "), cellWidth, "...");
+      return clipped + " ".repeat(Math.max(0, cellWidth - visibleWidth(clipped)));
+    };
+    const tableWidth = Math.max(58, width - 6);
+    const flexibleWidth = Math.max(20, tableWidth - 38);
+    const nameWidth = Math.min(15, Math.max(8, Math.floor(flexibleWidth / 3)));
+    const promptWidth = Math.min(28, Math.max(12, flexibleWidth - nameWidth));
+    const header = ` ${fitCell("ON", 2)} ${fitCell("ID", 3)} ${fitCell("M", 1)} ${fitCell("NAME", nameWidth)} ${fitCell("INTERVAL", 8)} ${fitCell("PROMPT", promptWidth)} ${fitCell("NEXT", 9)} ${fitCell("RUNS", 9)}`;
+    append(new Text(theme.fg("dim", header), 1, 0));
+
+    for (const loop of loops) {
+      const statusIcon = theme.fg("success", fitCell("✓", 2));
+      const idText = theme.fg("accent", fitCell(loop.id, 3));
+      const modeText = theme.fg("dim", fitCell(loop.mode === "defer" ? "D" : "S", 1));
+      const nameText = theme.fg("text", fitCell(loop.name, nameWidth));
+      const intervalText = theme.fg("dim", fitCell(loop.intervalLabel, 8));
+      const promptText = theme.fg("dim", fitCell(loop.prompt, promptWidth));
+      const nextLabel = loop.pending ? "waiting" : formatRelativeTime(loop.nextRunAt);
+      const nextText = fitCell(nextLabel, 9);
+      const fireCount =
+        loop.maxFireCount === null
+          ? String(loop.fireCount)
+          : `${loop.fireCount}/${loop.maxFireCount}`;
+      const countText = theme.fg("accent", fitCell(fireCount, 9));
+      const rowLine = ` ${statusIcon} ${idText} ${modeText} ${nameText} ${intervalText} ${promptText} ${nextText} ${countText}`;
+      const bg =
+        this.hoveredId === loop.id && typeof theme.bg === "function"
+          ? (line: string) => theme.bg("selectedBg", line)
+          : undefined;
+      const { start, height } = append(new Text(rowLine, 1, 0, bg));
+      hits.push({ start, height, id: loop.id });
+    }
+
+    append(new DynamicBorder(borderColor));
+    this.hits = hits;
+    return output;
+  }
+
+  handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+    const x = Math.floor(event.x);
+    const y = Math.floor(event.y);
+    const insideX = x >= 0 && x < event.width;
+    const hit = insideX
+      ? this.hits.find((entry) => y >= entry.start && y < entry.start + entry.height)
+      : undefined;
+
+    const isPassiveMove = event.type === "move" && event.button === "none";
+    if (isPassiveMove) {
+      this.pressedId = undefined;
+      const nextId = hit?.id;
+      const changed = nextId !== this.hoveredId;
+      this.hoveredId = nextId;
+      if (nextId !== undefined) return { handled: true, render: changed };
+      return changed ? { handled: true, render: true } : undefined;
+    }
+
+    if (event.type === "drag") {
+      this.pressedId = undefined;
+      return undefined;
+    }
+
+    const isPrimaryPressOrClick =
+      event.button === "left" && (event.type === "press" || event.type === "click");
+    if (!isPrimaryPressOrClick) return undefined;
+
+    if (event.type === "press") {
+      if (!hit) return undefined;
+      // Handle press so non-selection dock surfaces still synthesize a click on release.
+      this.pressedId = hit.id;
+      this.hoveredId = undefined;
+      return { handled: true, render: false };
+    }
+
+    const targetId = this.pressedId ?? hit?.id;
+    this.pressedId = undefined;
+    if (targetId === undefined) return undefined;
+    this.onSelect(targetId);
+    return { handled: true };
+  }
+
+  invalidate(): void {}
+
+  dispose(): void {
+    this.hoveredId = undefined;
+    this.pressedId = undefined;
+    this.onDispose();
+  }
+}
+
 class LoopWidget {
   private refreshInterval?: NodeJS.Timeout;
   private ctx?: ExtensionContext;
   private unsubscribe?: () => void;
+  private mountedComponent?: LoopWidgetComponent;
+  private mountedTui?: TUI;
 
   constructor(
     private pi: ExtensionAPI,
     /** Loops for THIS tab/extension instance only (factory-scoped map). */
     private listLoops: () => LoopEntry[],
+    private onSelect: (loopId: string, ctx: ExtensionContext) => void,
   ) {}
 
   show(ctx: ExtensionContext): void {
+    const ctxChanged = this.ctx !== ctx;
     this.ctx = ctx;
 
     try {
@@ -115,14 +264,36 @@ class LoopWidget {
         return;
       }
 
-      ctx.ui.setWidget(
-        WIDGET_ID,
-        (_tui: TUI, theme: Theme) => ({
-          render: (width: number) => this.renderWidget(width, theme),
-          invalidate: () => {},
-        }),
-        { placement: "belowEditor" },
-      );
+      const canRepaintInPlace =
+        !ctxChanged &&
+        this.mountedComponent !== undefined &&
+        typeof this.mountedTui?.requestRender === "function";
+      if (canRepaintInPlace) {
+        this.mountedTui!.requestRender();
+      } else {
+        this.resetMount();
+        ctx.ui.setWidget(
+          WIDGET_ID,
+          (tui: TUI, theme: Theme) => {
+            const component = new LoopWidgetComponent(
+              this.listLoops,
+              theme,
+              (loopId) => {
+                if (!this.ctx) return;
+                this.onSelect(loopId, this.ctx);
+              },
+              () => {
+                if (this.mountedComponent !== component) return;
+                this.resetMount();
+              },
+            );
+            this.mountedComponent = component;
+            this.mountedTui = tui;
+            return component;
+          },
+          { placement: "belowEditor" },
+        );
+      }
 
       if (!this.refreshInterval) {
         this.refreshInterval = setInterval(() => this.refresh(), 30000);
@@ -140,6 +311,7 @@ class LoopWidget {
   }
 
   hide(ctx?: ExtensionContext): void {
+    this.resetMount();
     const target = ctx ?? this.ctx;
     if (target) {
       try {
@@ -154,57 +326,13 @@ class LoopWidget {
     }
   }
 
-  private refresh(): void {
-    if (this.ctx) this.show(this.ctx);
+  private resetMount(): void {
+    this.mountedComponent = undefined;
+    this.mountedTui = undefined;
   }
 
-  private renderWidget(width: number, theme: Theme): string[] {
-    const loops = this.listLoops();
-    const container = new Container();
-    const borderColor = (s: string) => theme.fg("accent", s);
-
-    container.addChild(new DynamicBorder(borderColor));
-    container.addChild(
-      new Text(
-        theme.fg("accent", theme.bold("Active Loops")) + theme.fg("dim", ` (${loops.length})`),
-        1,
-        0,
-      ),
-    );
-    container.addChild(new Spacer(1));
-
-    const fitCell = (value: string, cellWidth: number): string => {
-      const clipped = truncateToWidth(value.replace(/[\r\n]+/g, " "), cellWidth, "...");
-      return clipped + " ".repeat(Math.max(0, cellWidth - visibleWidth(clipped)));
-    };
-    const tableWidth = Math.max(58, width - 6);
-    const flexibleWidth = Math.max(20, tableWidth - 38);
-    const nameWidth = Math.min(15, Math.max(8, Math.floor(flexibleWidth / 3)));
-    const promptWidth = Math.min(28, Math.max(12, flexibleWidth - nameWidth));
-    const header = ` ${fitCell("ON", 2)} ${fitCell("ID", 3)} ${fitCell("M", 1)} ${fitCell("NAME", nameWidth)} ${fitCell("INTERVAL", 8)} ${fitCell("PROMPT", promptWidth)} ${fitCell("NEXT", 9)} ${fitCell("RUNS", 9)}`;
-    const lines: string[] = [theme.fg("dim", header)];
-    for (const loop of loops) {
-      const statusIcon = theme.fg("success", fitCell("✓", 2));
-      const idText = theme.fg("accent", fitCell(loop.id, 3));
-      const modeText = theme.fg("dim", fitCell(loop.mode === "defer" ? "D" : "S", 1));
-      const nameText = theme.fg("text", fitCell(loop.name, nameWidth));
-      const intervalText = theme.fg("dim", fitCell(loop.intervalLabel, 8));
-      const promptText = theme.fg("dim", fitCell(loop.prompt, promptWidth));
-      const nextLabel = loop.pending ? "waiting" : formatRelativeTime(loop.nextRunAt);
-      const nextText = fitCell(nextLabel, 9);
-      const fireCount =
-        loop.maxFireCount === null
-          ? String(loop.fireCount)
-          : `${loop.fireCount}/${loop.maxFireCount}`;
-      const countText = theme.fg("accent", fitCell(fireCount, 9));
-      lines.push(
-        ` ${statusIcon} ${idText} ${modeText} ${nameText} ${intervalText} ${promptText} ${nextText} ${countText}`,
-      );
-    }
-
-    container.addChild(new Text(lines.join("\n"), 1, 0));
-    container.addChild(new DynamicBorder(borderColor));
-    return container.render(width);
+  private refresh(): void {
+    if (this.ctx) this.show(this.ctx);
   }
 
   destroy(): void {
@@ -226,8 +354,70 @@ export default function (pi: ExtensionAPI) {
   const activeLoops = new Map<string, LoopEntry>();
   let nextLoopId = 1;
   let widget: LoopWidget | undefined;
+  let managementOverlayOpen = false;
 
   const listLoops = () => Array.from(activeLoops.values());
+
+  const openLoopManagement = async (
+    ctx: ExtensionContext,
+    initialLoopId?: string,
+  ): Promise<void> => {
+    if (ctx.hasUI === false || typeof ctx.ui.custom !== "function") return;
+    managementOverlayOpen = true;
+    try {
+      await ctx.ui.custom<void>(
+        (tui, theme, _kb, done) =>
+          new LoopManagementView(
+            theme,
+            () => tui.requestRender(),
+            () => {
+              // Clear synchronously so a click right after close is not dropped before the promise settles.
+              managementOverlayOpen = false;
+              done(undefined);
+            },
+            () => Math.floor(tui.terminal.rows * 0.8),
+            {
+              getLoops: listLoops,
+              fire: (prompt) => {
+                deliverPrompt(prompt, ctx.isIdle());
+              },
+              setMode: (id, mode) => {
+                const entry = activeLoops.get(id);
+                if (!entry) return;
+                entry.mode = mode;
+                if (mode === "skip") entry.pending = false;
+                pi.events.emit("loop:change", {});
+              },
+              setMaxFireCount: (id, maxFireCount) => {
+                const entry = activeLoops.get(id);
+                if (entry) setMaxFireCount(entry, maxFireCount);
+              },
+              remove: (id) => {
+                const entry = activeLoops.get(id);
+                if (entry) cancelLoop(entry);
+                pi.events.emit("loop:change", {});
+              },
+              clear: () => {
+                cancelAllLoops();
+                pi.events.emit("loop:change", {});
+              },
+            },
+            initialLoopId,
+          ),
+        {
+          overlay: true,
+          overlayOptions: {
+            anchor: "center",
+            width: "78%",
+            maxHeight: "80%",
+            margin: 1,
+          },
+        },
+      );
+    } finally {
+      managementOverlayOpen = false;
+    }
+  };
 
   const generateId = () => String(nextLoopId++);
 
@@ -315,7 +505,10 @@ export default function (pi: ExtensionAPI) {
   pi.on("session_start", async (_event, ctx) => {
     // Replace widget without leaking the previous interval/subscription.
     widget?.destroy();
-    widget = new LoopWidget(pi, listLoops);
+    widget = new LoopWidget(pi, listLoops, (loopId, targetCtx) => {
+      if (managementOverlayOpen) return;
+      void openLoopManagement(targetCtx, loopId).catch(() => {});
+    });
     if (activeLoops.size > 0) {
       widget.show(ctx);
     }
@@ -328,6 +521,7 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.on("session_shutdown", () => {
+    managementOverlayOpen = false;
     cancelAllLoops();
     if (widget) {
       widget.destroy();
@@ -518,9 +712,6 @@ export default function (pi: ExtensionAPI) {
     },
     handler: async (args, ctx) => {
       const trimmed = args.trim();
-      const firePrompt = (prompt: string) => {
-        deliverPrompt(prompt, ctx.isIdle());
-      };
       // Command ctx is captured at schedule/reschedule time — dies on session replacement.
       const makeOnTimerTick = (loopId: string) => () => {
         const entry = activeLoops.get(loopId);
@@ -546,48 +737,7 @@ export default function (pi: ExtensionAPI) {
 
       // ── No args: open management overlay ──────────────────────────
       if (!trimmed || trimmed === "help") {
-        await ctx.ui.custom<void>(
-          (tui, theme, _kb, done) =>
-            new LoopManagementView(
-              theme,
-              () => tui.requestRender(),
-              () => done(undefined),
-              () => Math.floor(tui.terminal.rows * 0.8),
-              {
-                getLoops: listLoops,
-                fire: firePrompt,
-                setMode: (id, mode) => {
-                  const entry = activeLoops.get(id);
-                  if (!entry) return;
-                  entry.mode = mode;
-                  if (mode === "skip") entry.pending = false;
-                  pi.events.emit("loop:change", {});
-                },
-                setMaxFireCount: (id, maxFireCount) => {
-                  const entry = activeLoops.get(id);
-                  if (entry) setMaxFireCount(entry, maxFireCount);
-                },
-                remove: (id) => {
-                  const entry = activeLoops.get(id);
-                  if (entry) cancelLoop(entry);
-                  pi.events.emit("loop:change", {});
-                },
-                clear: () => {
-                  cancelAllLoops();
-                  pi.events.emit("loop:change", {});
-                },
-              },
-            ),
-          {
-            overlay: true,
-            overlayOptions: {
-              anchor: "center",
-              width: "78%",
-              maxHeight: "80%",
-              margin: 1,
-            },
-          },
-        );
+        await openLoopManagement(ctx);
         return;
       }
 

@@ -17,7 +17,7 @@ If the session already has a title, `/auto-rename` asks: **Yes** to overwrite, *
 
 Pi's model registry sends each request through the selected model's configured provider. It resolves authentication on every attempt, including title-format retries, and applies OAuth refresh, base URLs, headers, and environment settings. Local providers can run without API keys.
 
-Request or authentication errors appear as `Auto-rename failed: ...` and leave the title unchanged. Cancelling clears progress immediately. A late response cannot rename the session or clear another request's progress widget.
+Request or authentication errors appear as `Auto-rename failed: ...` and leave the title unchanged. While title generation is running, an `aboveEditor` progress widget shows elapsed time and model info; hovering highlights the row and clicking it cancels the run (equivalent to `/auto-rename-cancel`). Cancelling clears progress immediately. A late response cannot rename the session or clear another request's progress widget.
 
 ## Config (`<agentDir>/mpi-auto-rename.json`)
 

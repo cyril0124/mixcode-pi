@@ -49,9 +49,9 @@ Without `--`, the default-interval form can use a trailing interval clause, such
 
 ## Management layout
 
-The bottom widget uses the original table layout with `ON`, `ID`, `M`, `NAME`, `INTERVAL`, `PROMPT`, `NEXT`, and `RUNS` columns. The header, active check mark and mode marker make it clear which fields belong to each task. The `NEXT` column shows the more precise countdown, such as `in 1h59m`, and finite totals appear as `1/3`.
+The bottom widget uses the original table layout with `ON`, `ID`, `M`, `NAME`, `INTERVAL`, `PROMPT`, `NEXT`, and `RUNS` columns. The header, active check mark and mode marker make it clear which fields belong to each task. The `NEXT` column shows the more precise countdown, such as `in 1h59m`, and finite totals appear as `1/3`. Hovering a loop row highlights it, and clicking it opens the `/loop` overlay directly on that loop's detail view.
 
-The management list uses two rows per task. The first row shows its ID, prompt summary, and right-aligned next run time. The second shows the interval, run count, and conflict mode. Narrow panels omit the mode first, then the interval; the countdown and count take priority over the summary. Both rows of the selected task share the selection background. `waiting` uses the warning color and means the loop is waiting for the agent to become idle.
+The management list uses two rows per task. The first row shows its ID, prompt summary, and right-aligned next run time. The second shows the interval, run count, and conflict mode. Narrow panels omit the mode first, then the interval; the countdown and count take priority over the summary. Both rows of the selected task share the selection background. `waiting` uses the warning color and means the loop is waiting for the agent to become idle. Clicking a task selects it, clicking the selected task opens its detail view, and scrolling the mouse wheel moves selection or scrolls the prompt in detail view.
 
 Details show the next run time and total count above the full, scrollable prompt. Short panels omit secondary metadata before reducing the prompt area. The panel height includes borders and hints, so scrolling keeps complete items and the footer visible. Width pressure removes secondary key hints; the keys still work when their hints are hidden.
 

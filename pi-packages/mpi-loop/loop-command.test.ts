@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { Component, TuiMouseEvent } from "@earendil-works/pi-tui";
 import loopExtension from "./index.js";
 
 test("mpi-loop stops after the configured total fire count", async () => {
@@ -856,6 +857,150 @@ test("mpi-loop refresh and timer tolerate stale ctx after session replacement", 
   } finally {
     stale = false;
     await shutdownHandler?.({}, makeCtx());
+    globalThis.setInterval = realSetInterval;
+    globalThis.clearInterval = realClearInterval;
+    globalThis.setTimeout = realSetTimeout;
+    globalThis.clearTimeout = realClearTimeout;
+  }
+});
+
+test("clicking a loop widget row highlights on hover and opens details on that loop", async () => {
+  const realSetInterval = globalThis.setInterval;
+  const realClearInterval = globalThis.clearInterval;
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
+  globalThis.setInterval = (() => 1) as unknown as typeof setInterval;
+  globalThis.clearInterval = (() => {}) as typeof clearInterval;
+  globalThis.setTimeout = (() => 1) as unknown as typeof setTimeout;
+  globalThis.clearTimeout = (() => {}) as typeof clearTimeout;
+
+  let commandHandler: ((args: string, ctx: TestCommandContext) => Promise<void>) | undefined;
+  let sessionStartHandler: ((event: unknown, ctx: TestCommandContext) => unknown) | undefined;
+  let shutdownHandler: ((event: unknown, ctx: unknown) => unknown) | undefined;
+  const changeListeners: Array<() => void> = [];
+  let mountedWidget: (Component & { dispose?(): void }) | undefined;
+  let mountCount = 0;
+  let renderRequests = 0;
+  let openedOverlay: { screen: string; close: () => void } | undefined;
+
+  const hoverTheme = {
+    fg: (_color: string, text: string) => text,
+    bg: (color: string, text: string) => `<${color}>${text}</${color}>`,
+    bold: (text: string) => text,
+  };
+  const fakeTui = {
+    terminal: { rows: 30 },
+    requestRender: () => {
+      renderRequests++;
+    },
+  };
+
+  const ctx = {
+    hasUI: true,
+    isIdle: () => true,
+    ui: {
+      notify: () => {},
+      setWidget: (
+        _key: string,
+        factory:
+          | ((tui: typeof fakeTui, theme: typeof hoverTheme) => Component & { dispose?(): void })
+          | undefined,
+      ) => {
+        mountedWidget?.dispose?.();
+        if (!factory) {
+          mountedWidget = undefined;
+          return;
+        }
+        mountCount++;
+        mountedWidget = factory(fakeTui, hoverTheme);
+      },
+      custom: (factory: TestOverlayFactory) =>
+        new Promise<void>((resolve) => {
+          const view = factory(fakeTui, hoverTheme, {}, () => {
+            openedOverlay = undefined;
+            resolve();
+          });
+          openedOverlay = {
+            screen: view.render(80).join("\n"),
+            close: () => view.handleInput("q"),
+          };
+        }),
+    },
+  } as unknown as TestCommandContext;
+
+  const pi = {
+    registerCommand: (_name: string, options: { handler: typeof commandHandler }) => {
+      commandHandler = options.handler;
+    },
+    on: (event: string, handler: (event: unknown, ctx: unknown) => unknown) => {
+      if (event === "session_start") sessionStartHandler = handler as typeof sessionStartHandler;
+      if (event === "session_shutdown") shutdownHandler = handler;
+    },
+    events: {
+      emit: (event: string) => {
+        if (event === "loop:change") for (const listener of [...changeListeners]) listener();
+      },
+      on: (_event: string, listener: () => void) => {
+        changeListeners.push(listener);
+        return () => {
+          const i = changeListeners.indexOf(listener);
+          if (i >= 0) changeListeners.splice(i, 1);
+        };
+      },
+    },
+    sendUserMessage: () => {},
+  } as unknown as ExtensionAPI;
+
+  try {
+    loopExtension(pi);
+    await sessionStartHandler?.({ type: "session_start" }, ctx);
+    await commandHandler?.("5m first loop prompt", ctx);
+    await commandHandler?.("10m second loop prompt", ctx);
+
+    assert.ok(mountedWidget, "loop widget must mount");
+    assert.equal(mountCount, 1, "adding a second loop must reuse the mounted widget");
+    assert.ok(renderRequests > 0, "subsequent loop updates must repaint via requestRender");
+
+    const lines = mountedWidget.render(100);
+    const secondRow = lines.findIndex((line) => line.includes("second loop prompt"));
+    assert.ok(secondRow > 0);
+
+    const mouse = (overrides: Partial<TuiMouseEvent>): TuiMouseEvent => ({
+      type: "click",
+      button: "left",
+      x: 5,
+      y: secondRow,
+      screenX: 5,
+      screenY: secondRow,
+      width: 100,
+      height: lines.length,
+      shift: false,
+      alt: false,
+      ctrl: false,
+      ...overrides,
+    });
+
+    assert.deepEqual(
+      mountedWidget.handleMouse?.(mouse({ type: "move", button: "none", y: secondRow })),
+      { handled: true, render: true },
+    );
+    assert.match(mountedWidget.render(100)[secondRow] ?? "", /<selectedBg>/);
+
+    assert.deepEqual(mountedWidget.handleMouse?.(mouse({ type: "press", y: secondRow })), {
+      handled: true,
+      render: false,
+    });
+    assert.deepEqual(mountedWidget.handleMouse?.(mouse({ type: "click", y: secondRow })), {
+      handled: true,
+    });
+
+    assert.ok(openedOverlay, "clicking loop row must open LoopManagementView");
+    assert.match(openedOverlay.screen, /┌ Loop 2 /);
+    assert.match(openedOverlay.screen, /second loop prompt/);
+    openedOverlay.close();
+    assert.equal(openedOverlay, undefined);
+  } finally {
+    await shutdownHandler?.({}, ctx);
     globalThis.setInterval = realSetInterval;
     globalThis.clearInterval = realClearInterval;
     globalThis.setTimeout = realSetTimeout;

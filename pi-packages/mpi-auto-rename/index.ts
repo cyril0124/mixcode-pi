@@ -23,6 +23,12 @@ import {
   type SessionEntry,
 } from "@earendil-works/pi-coding-agent";
 import {
+  type TuiMouseEvent,
+  type TuiMouseEventResult,
+  truncateToWidth,
+  visibleWidth,
+} from "@earendil-works/pi-tui";
+import {
   AUTO_RENAME_INHERIT,
   DEFAULT_MAX_CONTEXT_CHARS,
   loadAutoRenameConfig,
@@ -248,7 +254,11 @@ function formatElapsed(ms: number): string {
 }
 
 function renderAutoRenameProgressLines(
-  theme: { fg(color: string, text: string): string; bold?(text: string): string },
+  theme: {
+    fg(color: string, text: string): string;
+    bg?(color: string, text: string): string;
+    bold?(text: string): string;
+  },
   state: {
     frame: number;
     startedAt: number;
@@ -256,6 +266,8 @@ function renderAutoRenameProgressLines(
     thinkingLabel: string;
     sourceChars: number;
   },
+  width?: number,
+  hovered = false,
 ): string[] {
   const spinner = SPINNER_FRAMES[state.frame % SPINNER_FRAMES.length]!;
   const elapsed = formatElapsed(Date.now() - state.startedAt);
@@ -266,17 +278,30 @@ function renderAutoRenameProgressLines(
     theme.fg("warning", state.modelLabel),
     theme.fg("accent", `think:${state.thinkingLabel}`),
     theme.fg("success", `${state.sourceChars} chars`),
-    theme.fg("warning", "/auto-rename-cancel"),
+    theme.fg("warning", "click or /auto-rename-cancel"),
   ].join(theme.fg("border", " · "));
-  return [` ${title}  ${meta}`];
+  let line = ` ${title}  ${meta}`;
+  if (width !== undefined) {
+    const targetWidth = Math.max(1, width);
+    const clipped =
+      visibleWidth(line) <= targetWidth ? line : truncateToWidth(line, targetWidth, "…");
+    line = clipped + " ".repeat(Math.max(0, targetWidth - visibleWidth(clipped)));
+  }
+  if (hovered && typeof theme.bg === "function") {
+    line = theme.bg("selectedBg", line);
+  }
+  return [line];
 }
 
 function startAutoRenameProgressWidget(
   ctx: ExtensionContext,
   info: { modelLabel: string; thinkingLabel: string; sourceChars: number },
+  onCancel: () => void,
 ): () => void {
   const startedAt = Date.now();
   let frame = 0;
+  let hovered = false;
+  let pressed = false;
   let timer: ReturnType<typeof setInterval> | undefined;
 
   ctx.ui.setWidget(
@@ -287,16 +312,61 @@ function startAutoRenameProgressWidget(
         tui.requestRender();
       }, 120);
       return {
-        render: () =>
-          renderAutoRenameProgressLines(theme, {
-            frame,
-            startedAt,
-            modelLabel: info.modelLabel,
-            thinkingLabel: info.thinkingLabel,
-            sourceChars: info.sourceChars,
-          }),
+        render: (width?: number) =>
+          renderAutoRenameProgressLines(
+            theme,
+            {
+              frame,
+              startedAt,
+              modelLabel: info.modelLabel,
+              thinkingLabel: info.thinkingLabel,
+              sourceChars: info.sourceChars,
+            },
+            width,
+            hovered,
+          ),
+        handleMouse: (event: TuiMouseEvent): TuiMouseEventResult | undefined => {
+          const PROGRESS_ROW = 0;
+          const x = Math.floor(event.x);
+          const y = Math.floor(event.y);
+          const inside = y === PROGRESS_ROW && x >= 0 && x < event.width;
+
+          const isPassiveMove = event.type === "move" && event.button === "none";
+          if (isPassiveMove) {
+            pressed = false;
+            const changed = inside !== hovered;
+            hovered = inside;
+            if (inside) return { handled: true, render: changed };
+            return changed ? { handled: true, render: true } : undefined;
+          }
+
+          if (event.type === "drag") {
+            pressed = false;
+            return undefined;
+          }
+
+          const isPrimaryPressOrClick =
+            event.button === "left" && (event.type === "press" || event.type === "click");
+          if (!isPrimaryPressOrClick) return undefined;
+
+          if (event.type === "press") {
+            if (!inside) return undefined;
+            // Handle press so non-selection dock surfaces still synthesize a click on release.
+            pressed = true;
+            hovered = false;
+            return { handled: true, render: false };
+          }
+
+          const shouldCancel = pressed || inside;
+          pressed = false;
+          if (!shouldCancel) return undefined;
+          onCancel();
+          return { handled: true };
+        },
         invalidate: () => {},
         dispose: () => {
+          hovered = false;
+          pressed = false;
           if (timer) {
             clearInterval(timer);
             timer = undefined;
@@ -548,11 +618,15 @@ export async function runAutoRename(options: {
     const thinkingLevel = target.thinkingLevel;
     const generateTitle = async (previous?: TitleFailure): Promise<AutoRenameResult> => {
       const stopProgress = ctx.hasUI
-        ? startAutoRenameProgressWidget(ctx, {
-            modelLabel: `${target.provider}/${target.modelId}`,
-            thinkingLabel: thinkingLevel,
-            sourceChars: conversationContext.length,
-          })
+        ? startAutoRenameProgressWidget(
+            ctx,
+            {
+              modelLabel: `${target.provider}/${target.modelId}`,
+              thinkingLabel: thinkingLevel,
+              sourceChars: conversationContext.length,
+            },
+            () => notifyAutoRenameCancel(ctx, abortSlot),
+          )
         : () => {};
       abortSlot.stopProgress = stopProgress;
       try {

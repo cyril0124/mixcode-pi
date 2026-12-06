@@ -7,9 +7,9 @@
 
 import { describe, expect, test } from "bun:test";
 import type { Theme } from "@earendil-works/pi-coding-agent";
-import { visibleWidth } from "@earendil-works/pi-tui";
+import { type TuiMouseEvent, visibleWidth } from "@earendil-works/pi-tui";
 import { CronManagementView } from "./cron-management-view.js";
-import { renderCronWidgetRows, sortJobs } from "./cron-widget.js";
+import { CronWidgetComponent, renderCronWidgetRows, sortJobs } from "./cron-widget.js";
 import type { CronJob } from "./types.js";
 
 /** Pass-through theme: every styling call returns its input unchanged. */
@@ -120,7 +120,7 @@ describe("renderCronWidgetRows", () => {
 });
 
 /** Harness for the management view: a mutable job list plus recorded actions. */
-function makeView(initial: CronJob[], maxHeight = 24) {
+function makeView(initial: CronJob[], maxHeight = 24, initialJobId?: string) {
   const state = { jobs: initial };
   const calls: string[] = [];
   const view = new CronManagementView(
@@ -155,6 +155,7 @@ function makeView(initial: CronJob[], maxHeight = 24) {
         return 0;
       },
     },
+    initialJobId,
   );
   return { view, calls, state };
 }
@@ -272,5 +273,132 @@ describe("CronManagementView", () => {
       expect(labeled.filter(([, line]) => line.includes("…"))).toEqual([]);
       expect(labeled.filter(([, line]) => visibleWidth(line) !== width)).toEqual([]);
     }
+  });
+
+  test("opens directly in detail mode for initialJobId and supports mouse click and wheel", () => {
+    const mouse = (overrides: Partial<TuiMouseEvent>): TuiMouseEvent => ({
+      type: "click",
+      button: "left",
+      x: 4,
+      y: 3,
+      screenX: 4,
+      screenY: 3,
+      width: 80,
+      height: 20,
+      shift: false,
+      alt: false,
+      ctrl: false,
+      ...overrides,
+    });
+    const longPrompt = Array.from({ length: 20 }, (_, i) => `prompt line ${i + 1}`).join("\n");
+    const { view } = makeView(
+      [
+        job({ id: "first", name: "alpha-job", prompt: "alpha prompt", nextRun: Date.now() + 1000 }),
+        job({ id: "second", name: "beta-job", prompt: longPrompt, nextRun: Date.now() + 2000 }),
+      ],
+      16,
+      "second",
+    );
+
+    const detail = view.render(80).join("\n");
+    expect(detail).toContain("beta-job");
+    expect(detail).toContain("prompt line 1");
+
+    // Wheel scrolls prompt in detail mode.
+    expect(view.handleMouse(mouse({ type: "wheel", button: "none", wheelDelta: 5 }))).toEqual({
+      handled: true,
+    });
+    expect(view.render(80).join("\n")).toContain("prompt line 6");
+
+    // Escape returns to list with beta-job still selected; clicking alpha-job selects it,
+    // and clicking it again opens its detail.
+    view.handleInput("\u001b");
+    const listLines = view.render(80);
+    const alphaRow = listLines.findIndex((line) => line.includes("alpha-job"));
+    expect(alphaRow).toBeGreaterThan(0);
+
+    expect(view.handleMouse(mouse({ type: "press", y: alphaRow }))).toEqual({
+      handled: true,
+      render: false,
+    });
+    expect(view.handleMouse(mouse({ type: "click", y: alphaRow }))).toEqual({ handled: true });
+    expect(view.render(80)[alphaRow]).toContain("›");
+
+    expect(view.handleMouse(mouse({ type: "press", y: alphaRow }))).toEqual({
+      handled: true,
+      render: false,
+    });
+    expect(view.handleMouse(mouse({ type: "click", y: alphaRow }))).toEqual({ handled: true });
+    expect(view.render(80).join("\n")).toContain("alpha prompt");
+  });
+});
+
+describe("CronWidgetComponent", () => {
+  test("highlights hovered rows and reports clicked job or overflow row", () => {
+    const hoverTheme = {
+      fg: (_color: string, text: string) => text,
+      bg: (color: string, text: string) => `<${color}>${text}</${color}>`,
+      bold: (text: string) => text,
+    } as unknown as Theme;
+    const now = Date.now();
+    const jobs = Array.from({ length: 8 }, (_, index) =>
+      job({ id: `j${index}`, name: `job-${index}`, nextRun: now + 1_000 * (index + 1) }),
+    );
+    const selected: Array<string | undefined> = [];
+    const widget = new CronWidgetComponent(
+      () => jobs,
+      hoverTheme,
+      (jobId) => selected.push(jobId),
+    );
+    const mouse = (overrides: Partial<TuiMouseEvent>): TuiMouseEvent => ({
+      type: "click",
+      button: "left",
+      x: 5,
+      y: 3,
+      screenX: 5,
+      screenY: 3,
+      width: 80,
+      height: 12,
+      shift: false,
+      alt: false,
+      ctrl: false,
+      ...overrides,
+    });
+
+    const lines = widget.render(80);
+    const row2 = lines.findIndex((line) => line.includes("job-1"));
+    const moreRow = lines.findIndex((line) => line.includes("2 more"));
+    expect(row2).toBeGreaterThan(0);
+    expect(moreRow).toBeGreaterThan(row2);
+
+    // Hover highlights job-1 and leaving clears it.
+    expect(widget.handleMouse(mouse({ type: "move", button: "none", y: row2 }))).toEqual({
+      handled: true,
+      render: true,
+    });
+    expect(widget.render(80)[row2]).toContain("<selectedBg>");
+    expect(widget.handleMouse(mouse({ type: "move", button: "none", y: 1 }))).toEqual({
+      handled: true,
+      render: true,
+    });
+    expect(widget.render(80)[row2]).not.toContain("<selectedBg>");
+
+    // Clicking header does nothing.
+    expect(widget.handleMouse(mouse({ type: "press", y: 1 }))).toBeUndefined();
+    expect(widget.handleMouse(mouse({ type: "click", y: 1 }))).toBeUndefined();
+
+    // Clicking job-1 selects "j1"; clicking "… 2 more" opens list (undefined).
+    expect(widget.handleMouse(mouse({ type: "press", y: row2 }))).toEqual({
+      handled: true,
+      render: false,
+    });
+    expect(widget.handleMouse(mouse({ type: "click", y: row2 }))).toEqual({ handled: true });
+    expect(widget.handleMouse(mouse({ type: "press", y: moreRow }))).toEqual({
+      handled: true,
+      render: false,
+    });
+    expect(widget.handleMouse(mouse({ type: "click", y: moreRow }))).toEqual({ handled: true });
+
+    expect(selected).toEqual(["j1", undefined]);
   });
 });

@@ -18,9 +18,9 @@ import type {
   ExtensionContext,
   Theme,
 } from "@earendil-works/pi-coding-agent";
-import { Container, Text } from "@earendil-works/pi-tui";
+import { Container, Text, type TUI } from "@earendil-works/pi-tui";
 import { CronManagementView } from "./cron-management-view.js";
-import { CRON_WIDGET_ID, renderCronWidgetRows, WIDGET_REFRESH_MS } from "./cron-widget.js";
+import { CRON_WIDGET_ID, CronWidgetComponent, WIDGET_REFRESH_MS } from "./cron-widget.js";
 import { type CronHub, getCronHub, isJobVisibleToSession } from "./hub.js";
 import { CronStore } from "./storage.js";
 import { createCronTool, findJob, SCHEDULED_PROMPT_TYPE } from "./tool.js";
@@ -79,6 +79,10 @@ interface TabState {
   /** Latest job snapshot, so a repaint needs no await. */
   jobs: CronJob[];
   timer?: ReturnType<typeof setInterval>;
+  mountedWidget?: CronWidgetComponent;
+  mountedTui?: TUI;
+  overlayOpen?: boolean;
+  onSelectJob: (jobId: string | undefined) => void;
 }
 
 /** Per-session transcript writer for run markers. */
@@ -132,12 +136,78 @@ export default function mpiCron(pi: ExtensionAPI) {
 
   const teardownSession = (sessionId: string): void => {
     const tab = tabs.get(sessionId);
+    if (tab) tab.overlayOpen = false;
     stopWidget(tab);
     tabs.delete(sessionId);
     markerWriters().delete(sessionId);
     // A subagent never registered, and unregister is a no-op for unknown ids.
     tab?.hub.unregister(sessionId);
     if (currentSessionId === sessionId) currentSessionId = undefined;
+  };
+
+  const openCronManagement = async (
+    ctx: ExtensionContext,
+    initialJobId?: string,
+  ): Promise<void> => {
+    if (ctx.hasUI === false || typeof ctx.ui.custom !== "function") return;
+    const cronHub = ensureHub(ctx.cwd);
+    const sessionId = ctx.sessionManager.getSessionId();
+    const ownerId = isSubagentSession(ctx) ? undefined : sessionId;
+    const tab = tabs.get(sessionId);
+    if (tab) tab.overlayOpen = true;
+    try {
+      if (tab) tab.jobs = await cronHub.refresh();
+      await ctx.ui.custom<void>(
+        (tui, theme, _keybindings, done) =>
+          new CronManagementView(
+            theme,
+            () => tui.requestRender(),
+            () => {
+              // Clear synchronously so a click right after close is not dropped before the promise settles.
+              if (tab) tab.overlayOpen = false;
+              done(undefined);
+            },
+            () => Math.floor(tui.terminal.rows * 0.8),
+            {
+              getJobs: () =>
+                (tab?.jobs ?? cronHub.cachedJobs()).filter((job) =>
+                  isJobVisibleToSession(job, ownerId),
+                ),
+              add: async (input) => {
+                const job = await cronHub.add({ ...input, createdBy: ownerId });
+                if (tab) tab.jobs = cronHub.cachedJobs();
+                return job;
+              },
+              setEnabled: async (id, enabled) => {
+                await cronHub.update(id, { enabled });
+              },
+              fireNow: async (id) => {
+                await cronHub.fireNow(id);
+              },
+              remove: async (id) => {
+                await cronHub.remove(id);
+              },
+              cleanup: async () => {
+                const jobs = (await cronHub.refresh()).filter((job) =>
+                  isJobVisibleToSession(job, ownerId),
+                );
+                const paused = jobs.filter((job) => !job.enabled);
+                for (const job of paused) await cronHub.remove(job.id);
+                return paused.length;
+              },
+            },
+            initialJobId,
+          ),
+        {
+          overlay: true,
+          overlayOptions: { anchor: "center", width: "80%", maxHeight: "80%", margin: 1 },
+        },
+      );
+      // The overlay mutated the store; republish a fresh snapshot for the widget.
+      await refreshTabs(cronHub);
+    } finally {
+      if (tab) tab.overlayOpen = false;
+    }
   };
 
   pi.registerTool(
@@ -203,51 +273,7 @@ export default function mpiCron(pi: ExtensionAPI) {
         return;
       }
 
-      const tab = tabs.get(sessionId);
-      if (tab) tab.jobs = await cronHub.refresh();
-      await ctx.ui.custom<void>(
-        (tui, theme, _keybindings, done) =>
-          new CronManagementView(
-            theme,
-            () => tui.requestRender(),
-            () => done(undefined),
-            () => Math.floor(tui.terminal.rows * 0.8),
-            {
-              getJobs: () =>
-                (tab?.jobs ?? cronHub.cachedJobs()).filter((job) =>
-                  isJobVisibleToSession(job, ownerId),
-                ),
-              add: async (input) => {
-                const job = await cronHub.add({ ...input, createdBy: ownerId });
-                if (tab) tab.jobs = cronHub.cachedJobs();
-                return job;
-              },
-              setEnabled: async (id, enabled) => {
-                await cronHub.update(id, { enabled });
-              },
-              fireNow: async (id) => {
-                await cronHub.fireNow(id);
-              },
-              remove: async (id) => {
-                await cronHub.remove(id);
-              },
-              cleanup: async () => {
-                const jobs = (await cronHub.refresh()).filter((job) =>
-                  isJobVisibleToSession(job, ownerId),
-                );
-                const paused = jobs.filter((job) => !job.enabled);
-                for (const job of paused) await cronHub.remove(job.id);
-                return paused.length;
-              },
-            },
-          ),
-        {
-          overlay: true,
-          overlayOptions: { anchor: "center", width: "80%", maxHeight: "80%", margin: 1 },
-        },
-      );
-      // The overlay mutated the store; republish a fresh snapshot for the widget.
-      await refreshTabs(cronHub);
+      await openCronManagement(ctx);
     },
   });
 
@@ -275,6 +301,10 @@ export default function mpiCron(pi: ExtensionAPI) {
       hub: cronHub,
       context: ctx,
       jobs: [],
+      onSelectJob: (jobId) => {
+        if (tab.overlayOpen) return;
+        void openCronManagement(ctx, jobId).catch(() => {});
+      },
       instance: {
         sessionId,
         sessionFile: ctx.sessionManager.getSessionFile(),
@@ -339,21 +369,36 @@ function renderWidget(tab: TabState): void {
   // Show the jobs this tab created, so the widget does not appear in unrelated
   // tabs. A job with no createdBy (stored before the field existed, or created by
   // a subagent session, which hosts no widget) is shown in every tab.
-  const jobs = tab.jobs.filter((j) => isJobVisibleToSession(j, tab.instance.sessionId));
+  const visibleJobs = () =>
+    tab.jobs.filter((j) => isJobVisibleToSession(j, tab.instance.sessionId));
+  const jobs = visibleJobs();
   try {
     if (jobs.length === 0) {
+      resetWidgetMount(tab);
       context.ui.setWidget(CRON_WIDGET_ID, undefined);
       stopWidget(tab);
       return;
     }
-    context.ui.setWidget(
-      CRON_WIDGET_ID,
-      (_tui, theme: Theme) => ({
-        render: (width: number) => renderCronWidgetRows(jobs, width, theme, Date.now()),
-        invalidate: () => {},
-      }),
-      { placement: "belowEditor" },
+    const canRepaintInPlace = Boolean(
+      tab.mountedWidget && typeof tab.mountedTui?.requestRender === "function",
     );
+    if (canRepaintInPlace) {
+      tab.mountedTui!.requestRender();
+    } else {
+      context.ui.setWidget(
+        CRON_WIDGET_ID,
+        (tui: TUI, theme: Theme) => {
+          const component = new CronWidgetComponent(visibleJobs, theme, tab.onSelectJob, () => {
+            if (tab.mountedWidget !== component) return;
+            resetWidgetMount(tab);
+          });
+          tab.mountedWidget = component;
+          tab.mountedTui = tui;
+          return component;
+        },
+        { placement: "belowEditor" },
+      );
+    }
     // The relative-time column has to advance while the session sits quiet.
     tab.timer ??= setInterval(() => {
       try {
@@ -366,8 +411,14 @@ function renderWidget(tab: TabState): void {
   } catch {
     // A replaced session leaves a stale context behind; stop repainting and let
     // the next session_start register a fresh widget.
+    resetWidgetMount(tab);
     stopWidget(tab);
   }
+}
+
+function resetWidgetMount(tab: TabState): void {
+  tab.mountedWidget = undefined;
+  tab.mountedTui = undefined;
 }
 
 function stopWidget(tab: TabState | undefined): void {

@@ -17,6 +17,7 @@ import type {
   Theme,
   ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
+import type { Component, TuiMouseEvent } from "@earendil-works/pi-tui";
 import { CRON_WIDGET_ID } from "./cron-widget.js";
 import { resetCronHubForTests } from "./hub.js";
 import mpiCron from "./index.js";
@@ -233,5 +234,142 @@ describe("mpiCron multi-tab isolation", () => {
 
     await tabA.shutdown();
     await tabB.shutdown();
+  });
+
+  test("clicking a cron widget row opens CronManagementView directly on that job", async () => {
+    const handlers = new Map<string, Array<(event: unknown, ctx: ExtensionContext) => unknown>>();
+    let cronTool: ToolDefinition | undefined;
+    let mountedWidget: (Component & { dispose?(): void }) | undefined;
+    let mountCount = 0;
+    let openedOverlay: { screen: string; close: () => void } | undefined;
+
+    const pi = {
+      on(event: string, handler: (event: unknown, ctx: ExtensionContext) => unknown) {
+        const list = handlers.get(event) ?? [];
+        list.push(handler);
+        handlers.set(event, list);
+      },
+      registerTool(tool: ToolDefinition) {
+        if (tool.name === "cron") cronTool = tool;
+      },
+      registerCommand() {},
+      registerEntryRenderer() {},
+      sendUserMessage() {},
+      appendEntry() {},
+    } as unknown as ExtensionAPI;
+
+    mpiCron(pi);
+
+    const fakeTui = { requestRender: () => {}, terminal: { rows: 30, columns: 100 } };
+    const ctx = {
+      cwd: dirA,
+      hasUI: true,
+      isIdle: () => true,
+      sessionManager: {
+        getSessionId: () => "session-click",
+        getSessionFile: () => undefined,
+        getHeader: () => undefined,
+        getSessionName: () => "session-click",
+        getEntries: () => [],
+      },
+      ui: {
+        setWidget(
+          key: string,
+          content: ((tui: unknown, theme: Theme) => Component & { dispose?(): void }) | undefined,
+        ) {
+          if (key !== CRON_WIDGET_ID) return;
+          mountedWidget?.dispose?.();
+          if (!content) {
+            mountedWidget = undefined;
+            return;
+          }
+          mountCount++;
+          mountedWidget = content(fakeTui, plainTheme);
+        },
+        custom(
+          factory: (
+            tui: unknown,
+            theme: Theme,
+            kb: unknown,
+            done: (value: undefined) => void,
+          ) => Component,
+        ) {
+          return new Promise<void>((resolve) => {
+            const view = factory(fakeTui, plainTheme, {}, () => {
+              openedOverlay = undefined;
+              resolve();
+            });
+            openedOverlay = {
+              screen: view.render(80).join("\n"),
+              close: () => view.handleInput?.("q"),
+            };
+          });
+        },
+        notify() {},
+      },
+      tools: [],
+      async executeTool() {
+        throw new Error("Unexpected nested tool call");
+      },
+    } as unknown as ExtensionContext & ExtensionToolContext & ExtensionCommandContext;
+
+    for (const handler of handlers.get("session_start") ?? []) {
+      await handler({ type: "session_start", reason: "startup" }, ctx);
+    }
+
+    await cronTool?.execute(
+      "c1",
+      { action: "add", name: "first-cron", schedule: "5m", prompt: "FIRST CRON PROMPT" } as never,
+      undefined,
+      undefined,
+      ctx,
+    );
+    await cronTool?.execute(
+      "c2",
+      {
+        action: "add",
+        name: "second-cron",
+        schedule: "10m",
+        prompt: "SECOND CRON PROMPT",
+      } as never,
+      undefined,
+      undefined,
+      ctx,
+    );
+
+    expect(mountedWidget).toBeDefined();
+    expect(mountCount).toBe(1);
+
+    const lines = mountedWidget!.render(80);
+    const secondRow = lines.findIndex((line) => line.includes("second-cron"));
+    expect(secondRow).toBeGreaterThan(0);
+
+    const mouse = (type: TuiMouseEvent["type"]): TuiMouseEvent => ({
+      type,
+      button: "left",
+      x: 6,
+      y: secondRow,
+      screenX: 6,
+      screenY: secondRow,
+      width: 80,
+      height: lines.length,
+      shift: false,
+      alt: false,
+      ctrl: false,
+    });
+    expect(mountedWidget!.handleMouse?.(mouse("press"))).toEqual({ handled: true, render: false });
+    expect(mountedWidget!.handleMouse?.(mouse("click"))).toEqual({ handled: true });
+
+    for (let i = 0; i < 40 && !openedOverlay; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(openedOverlay).toBeDefined();
+    expect(openedOverlay!.screen).toContain("second-cron");
+    expect(openedOverlay!.screen).toContain("SECOND CRON PROMPT");
+    openedOverlay!.close();
+
+    for (const handler of handlers.get("session_shutdown") ?? []) {
+      await handler({ type: "session_shutdown" }, ctx);
+    }
   });
 });

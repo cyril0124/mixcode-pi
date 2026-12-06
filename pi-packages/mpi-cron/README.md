@@ -12,7 +12,7 @@ Schedule prompts per MixCode tab. Jobs are persisted under `<cwd>/.pi/cron/jobs.
 | `cron` tool | Agents create, list, update, remove, enable/disable, fire, and clean up jobs for the current tab (plus unowned jobs). |
 | `/cron` | Management overlay for the current tab's jobs (plus unowned jobs): filtered job list with schedule, run count, and last-run age; an inline create wizard; job detail with the prompt, pause/resume, fire now, remove, cleanup. |
 | `/cron stop <id\|name>` | Remove a job owned by the current tab by id or name without opening the overlay. Tab-completion lists this tab's active jobs. |
-| Widget | `belowEditor` dock showing this tab's own jobs and subagent-created jobs, with status, schedule, time to next run, and run count. Hidden while it has none to show. |
+| Widget | `belowEditor` dock showing this tab's own jobs and subagent-created jobs, with status, schedule, time to next run, and run count. Hovering a job row highlights it; clicking opens `/cron` directly on that job's detail view, and clicking `… N more` opens the full list. Hidden while it has none to show. |
 | Transcript marker | Every finished run appends a `scheduled_prompt` entry to the session that received the prompt, with the run outcome. |
 
 The widget and the list share one set of run-state glyphs: `~` running, `!` the last run failed, `*` enabled, `x` paused.
@@ -89,7 +89,7 @@ Every action returns the same data as `details` and `structuredContent`, with a 
 | printable characters | Filter; `Ctrl+U` clears the filter |
 | `q`, `Esc`, `Ctrl+C` | Close (in the detail view `Esc` returns to the list) |
 
-Inside the create wizard, `Enter` confirms the field and `Esc` returns to the previous field.
+Inside the create wizard, `Enter` confirms the field and `Esc` returns to the previous field. In the list view, clicking a row selects it, clicking the selected row opens its detail view, and scrolling the mouse wheel moves selection or scrolls the prompt in detail view.
 
 ## Related
 
