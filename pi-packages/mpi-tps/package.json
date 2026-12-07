@@ -1,0 +1,11 @@
+{
+  "name": "mpi-tps",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Statusline entry showing configurable per-turn inference metrics such as tok/s and TTFT (Pi and MixCode)",
+  "pi": {
+    "extensions": [
+      "./index.ts"
+    ]
+  }
+}

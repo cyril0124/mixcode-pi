@@ -499,6 +499,11 @@ import systemInspectTokenEstimate from "../pi-packages/mpi-system-inspect/token-
 import systemInspectPackageJson from "../pi-packages/mpi-system-inspect/package.json" with {
   type: "text",
 };
+import tpsIndex from "../pi-packages/mpi-tps/index.ts" with { type: "text" };
+import tpsConfig from "../pi-packages/mpi-tps/config.ts" with { type: "text" };
+import tpsConfigOverlay from "../pi-packages/mpi-tps/config-overlay.ts" with { type: "text" };
+import tpsPackageJson from "../pi-packages/mpi-tps/package.json" with { type: "text" };
+import tpsSchemaJson from "../pi-packages/mpi-tps/mpi-tps.schema.json" with { type: "text" };
 import packageJson from "../vendor/pi/packages/coding-agent/package.json" with { type: "json" };
 import packageReadme from "../vendor/pi/packages/coding-agent/README.md" with { type: "text" };
 import packageChangelog from "../vendor/pi/packages/coding-agent/CHANGELOG.md" with {
@@ -804,6 +809,13 @@ await materializeBinaryRuntimeAssets(runtimeDir, {
       "token-breakdown.ts": systemInspectTokenBreakdown,
       "token-estimate.ts": systemInspectTokenEstimate,
       "package.json": systemInspectPackageJson,
+    },
+    "mpi-tps": {
+      "index.ts": tpsIndex,
+      "config.ts": tpsConfig,
+      "config-overlay.ts": tpsConfigOverlay,
+      "package.json": tpsPackageJson,
+      "mpi-tps.schema.json": tpsSchemaJson,
     },
   },
 });

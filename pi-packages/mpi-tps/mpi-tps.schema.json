@@ -1,0 +1,22 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "TPS statusline config (mpi-tps)",
+  "description": "Select and order inference metrics shown in the statusline. Unknown keys and duplicate metrics are rejected at load time.",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "minLength": 1
+    },
+    "metrics": {
+      "description": "Ordered list of unique metrics to display. Omit for default [\"tps\", \"ttft\"]. Use [] to hide the statusline entry.",
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "enum": ["tps", "ttft", "stall", "duration", "tokens", "cost"]
+      }
+    }
+  },
+  "additionalProperties": false
+}
