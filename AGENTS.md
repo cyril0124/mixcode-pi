@@ -28,6 +28,7 @@
 - Packages live under `pi-packages/<name>/` and declare extension/skill resources in `package.json`. Keep them decoupled from MixCode and usable with pure Pi under Node and jiti: use upstream Pi extension APIs/events and `node:*`, never MixCode-only or Bun-only APIs. Gate MixCode-specific behavior so pure Pi skips or degrades cleanly.
 - Packages must not import or depend on one another. Reuse public Pi SDK APIs; product-specific behavior goes in packages while it stays host-independent. Host-only fixes belong in the fork's `mixcode/` areas.
 - Commands with arguments support `help`, `--help`, `-h`. Commands backed by user-edited JSON also provide `config` and a matching configuration skill. Validation errors are explicit, never fake success.
+- Interactive TUI views and overlays support vim keybindings alongside standard keys: `j`/`k` (or `Ctrl+J`/`Ctrl+K` when bare `j`/`k` are occupied, e.g. in text/filter inputs) and `h`/`l` for horizontal navigation where applicable, `Ctrl+D`/`Ctrl+U` and `Ctrl+F`/`Ctrl+B` to scroll, `g`/`G` for top/bottom, `/` for search/filter, and `q` alongside `Esc` to close or go back; keep bare letter keys disabled while editing text.
 - Tests live beside each extension; shared fixtures still in use live in `test/helpers/`. Keep test-only helpers out of production exports and preserve real event, ordering and failure-path behavior.
 
 ## Verification
