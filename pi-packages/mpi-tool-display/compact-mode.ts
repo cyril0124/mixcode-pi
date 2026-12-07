@@ -1105,16 +1105,37 @@ function paintHoveredRow(line: string, width: number, theme: RenderTheme): strin
 }
 
 /**
+ * Only MixCode's TUI tracks hover targets and dispatches leave moves (`move(-1, -1)`). Upstream Pi
+ * forwards passive moves without a leave signal, so painting row hover there leaves the highlight
+ * stuck on the last touched row. Checking `MIXCODE_PID` alongside `MIXCODE` also avoids inheriting
+ * MixCode's env when an upstream `pi` process is spawned inside a MixCode bash shell.
+ */
+export function supportsPointerHoverLeave(
+  env: NodeJS.ProcessEnv = process.env,
+  pid: number = process.pid,
+): boolean {
+  const raw = env.MIXCODE?.trim().toLowerCase();
+  if (!raw || raw === "0" || raw === "false" || raw === "off") {
+    return false;
+  }
+  const mixcodePid = env.MIXCODE_PID?.trim();
+  return !mixcodePid || mixcodePid === String(pid);
+}
+
+/**
  * Renders consecutive compact tool calls with 0 blank lines between rows. Pointer hover highlights
- * the single entry under the cursor, and left-clicking toggles that entry's expanded view in place.
+ * the single entry under the cursor when the host supports hover leave, and left-clicking toggles
+ * that entry's expanded view in place.
  */
 class CompactToolGroupView implements Component {
   private readonly group: CompactToolGroup;
+  private readonly pointerHoverEnabled: () => boolean;
   private rowRanges: GroupRowRange[] = [];
   private hoveredEntryKey: string | undefined;
 
-  constructor(group: CompactToolGroup) {
+  constructor(group: CompactToolGroup, pointerHoverEnabled: () => boolean) {
     this.group = group;
+    this.pointerHoverEnabled = pointerHoverEnabled;
   }
 
   invalidate(): void {}
@@ -1122,10 +1143,14 @@ class CompactToolGroupView implements Component {
   render(width: number): string[] {
     const lines: string[] = [];
     this.rowRanges = [];
+    const allowHover = this.pointerHoverEnabled();
+    if (!allowHover) {
+      this.hoveredEntryKey = undefined;
+    }
     for (const entry of this.group.entries) {
       const startRow = lines.length;
       const entryLines = entry.renderLines(width, () => this.group.invalidateLeader());
-      const hovered = this.hoveredEntryKey === entry.key;
+      const hovered = allowHover && this.hoveredEntryKey === entry.key;
       for (const line of entryLines) {
         lines.push(hovered ? paintHoveredRow(line, width, entry.theme) : line);
       }
@@ -1135,9 +1160,16 @@ class CompactToolGroupView implements Component {
   }
 
   handleMouse(event: MouseEventLike): MouseEventResultLike | undefined {
-    // Consume passive moves so the host does not apply whole-block hover across sibling rows;
-    // the host signals pointer leave by sending move(-1, -1).
+    // Consume passive moves only when the host dispatches leave moves (`move(-1, -1)`), so
+    // MixCode gets single-row hover without leaving a stuck highlight on upstream Pi.
     if (event.type === "move" && event.button === "none") {
+      if (!this.pointerHoverEnabled()) {
+        if (this.hoveredEntryKey !== undefined) {
+          this.hoveredEntryKey = undefined;
+          this.group.invalidateLeader();
+        }
+        return undefined;
+      }
       const inside =
         event.x >= 0 && event.x < event.width && event.y >= 0 && event.y < event.height;
       const hit = inside
@@ -1205,9 +1237,9 @@ class CompactToolGroup {
   readonly entryByKey = new Map<string, CompactToolEntry>();
   readonly view: CompactToolGroupView;
 
-  constructor(id: string) {
+  constructor(id: string, pointerHoverEnabled: () => boolean = supportsPointerHoverLeave) {
     this.id = id;
-    this.view = new CompactToolGroupView(this);
+    this.view = new CompactToolGroupView(this, pointerHoverEnabled);
   }
 
   isLeader(entry: CompactToolEntry): boolean {

@@ -17,9 +17,10 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Text, visibleWidth } from "@earendil-works/pi-tui";
 import {
-  clearCompactTimers,
   CompactToolGroupCoordinator,
+  clearCompactTimers,
   formatCompactDuration,
+  supportsPointerHoverLeave,
   wrapCompactToolRenderers,
 } from "./compact-mode.js";
 import { writeToolDisplayRuntimeConfig } from "./config.js";
@@ -464,8 +465,12 @@ test("group boundaries split on assistant text, thinking, user messages, replay,
   }
 });
 
-test("hovering a compact group highlights only the single row under the cursor", async () => {
+test("hovering a compact group highlights only the single row under the cursor on MixCode", async () => {
   initTheme("dark");
+  const previousMixcode = process.env.MIXCODE;
+  const previousMixcodePid = process.env.MIXCODE_PID;
+  process.env.MIXCODE = "1";
+  process.env.MIXCODE_PID = String(process.pid);
   const { dir, session, dispose } = await createCompactSession();
   try {
     const first = createRealToolComponent(session, dir, "read", { path: "a.ts" });
@@ -523,6 +528,81 @@ test("hovering a compact group highlights only the single row under the cursor",
     assert.deepEqual(afterLeave, baseline, "leaving restores unhovered lines");
   } finally {
     await dispose();
+    if (previousMixcode === undefined) delete process.env.MIXCODE;
+    else process.env.MIXCODE = previousMixcode;
+    if (previousMixcodePid === undefined) delete process.env.MIXCODE_PID;
+    else process.env.MIXCODE_PID = previousMixcodePid;
+  }
+});
+
+test("pure Pi skips compact row hover so highlights never stick without leave events, while click still expands", () => {
+  assert.equal(supportsPointerHoverLeave({}, 100), false);
+  assert.equal(supportsPointerHoverLeave({ MIXCODE: "0" }, 100), false);
+  assert.equal(supportsPointerHoverLeave({ MIXCODE: "false" }, 100), false);
+  assert.equal(supportsPointerHoverLeave({ MIXCODE: "off" }, 100), false);
+  assert.equal(supportsPointerHoverLeave({ MIXCODE: "1", MIXCODE_PID: "999" }, 100), false);
+  assert.equal(supportsPointerHoverLeave({ MIXCODE: "1", MIXCODE_PID: "100" }, 100), true);
+  assert.equal(supportsPointerHoverLeave({ MIXCODE: "1" }, 100), true);
+
+  const previousMixcode = process.env.MIXCODE;
+  const previousMixcodePid = process.env.MIXCODE_PID;
+  delete process.env.MIXCODE;
+  delete process.env.MIXCODE_PID;
+  try {
+    const theme = taggedTheme();
+    const coordinator = new CompactToolGroupCoordinator();
+    const wrapped = wrapCompactToolRenderers(
+      "read",
+      {
+        renderCall: () => new Text("read full", 0, 0),
+        renderResult: () => new Text("file body", 0, 0),
+      },
+      coordinator,
+    );
+    const ctx = {
+      args: { path: "a.ts" },
+      toolCallId: "pure-pi-1",
+      invalidate: () => undefined,
+      lastComponent: undefined,
+      state: {},
+      cwd: "/tmp",
+      executionStarted: true,
+      argsComplete: true,
+      isPartial: false,
+      expanded: false,
+      showImages: false,
+      isError: false,
+      durationMs: 10,
+      outputPad: 1,
+    };
+    const view = wrapped.renderCall!(ctx.args, theme as never, ctx as never);
+    wrapped.renderResult!(
+      { content: [{ type: "text", text: "file body" }], details: undefined },
+      { expanded: false, isPartial: false },
+      theme as never,
+      ctx as never,
+    );
+    const baseline = [...view.render(80)];
+    assert.equal(baseline.length, 1);
+
+    // Passive move on upstream Pi is ignored: no selectedBg highlight is painted or stuck.
+    const moveRes = (view as { handleMouse?: (ev: unknown) => unknown }).handleMouse?.(
+      createMouseEvent("move", 4, 0, 80, 1),
+    );
+    assert.equal(moveRes, undefined);
+    assert.deepEqual(view.render(80), baseline);
+
+    // Left-clicking still toggles expansion cleanly.
+    const clickRes = (
+      view as { handleMouse?: (ev: unknown) => { handled?: boolean } | undefined }
+    ).handleMouse?.(createMouseEvent("click", 4, 0, 80, 1));
+    assert.equal(clickRes?.handled, true);
+    assert.match(view.render(80).join("\n"), /file body/);
+  } finally {
+    if (previousMixcode === undefined) delete process.env.MIXCODE;
+    else process.env.MIXCODE = previousMixcode;
+    if (previousMixcodePid === undefined) delete process.env.MIXCODE_PID;
+    else process.env.MIXCODE_PID = previousMixcodePid;
   }
 });
 

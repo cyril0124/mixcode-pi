@@ -73,7 +73,7 @@ When `compactMode` is enabled, every tool call (built-in, extension, MCP, or his
 - Tool names align cleanly with a minimum 5-column slot (`read`, `edit`, `write`, `bash`, `grep`, `find`) followed by a single-line summary. Failed calls stay on one line and append the exit status or first error line inline.
 - The right column shows dim execution duration from Pi's `durationMs` (or live `~ <elapsed>` while running), and omits the duration when historical entries carry none.
 - When `hideThinkingBlock` is enabled, hidden Thinking blocks collapse to a single `Thinking...` row via `ctx.ui.setHiddenThinkingLabel("Thinking...")` and expand to the full reasoning text when clicked; turning `compactMode` off restores the default hidden thinking display.
-- Hovering highlights the single row under the cursor. Clicking any settled row (in fullscreen mouse mode) expands only that tool in place via its full renderer (including diffs, full bash output, and raw JSON arguments if enabled); clicking it again collapses it back to one row. Pressing the expand keybinding (`ctrl+o` by default) toggles every tool in the group together.
+- On MixCode hosts (which dispatch pointer-leave events), hovering highlights the single row under the cursor; pure Pi skips row hover so highlights never stick. Clicking any settled row (in fullscreen mouse mode) expands only that tool in place via its full renderer (including diffs, full bash output, and raw JSON arguments if enabled); clicking it again collapses it back to one row. Pressing the expand keybinding (`ctrl+o` by default) toggles every tool in the group together.
 
 ## Configuration
 
