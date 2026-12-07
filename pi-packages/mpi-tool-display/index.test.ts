@@ -512,6 +512,9 @@ test("edit diff caps collapsed output and switches split by width", () => {
 });
 
 test("write pre-capture renders overwrite and create diffs without wrapping execute", () => {
+  const agentDir = fs.mkdtempSync(path.join(os.tmpdir(), "mpi-tool-display-write-precapture-"));
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = agentDir;
   // Drive the real production path: extension registration → tool_call event
   // → pre-execution capture → resolver-selected renderer via the real
   // ToolExecutionComponent.
@@ -532,91 +535,97 @@ test("write pre-capture renders overwrite and create diffs without wrapping exec
       handlers.set(event, current);
     },
   } as unknown as ExtensionAPI;
-  toolDisplayExtension(pi);
-  assert.equal(registerToolCalls, 0);
+  try {
+    toolDisplayExtension(pi);
+    assert.equal(registerToolCalls, 0);
 
-  const emit = (event: string, payload: unknown, ctx: unknown) => {
-    for (const handler of handlers.get(event) ?? []) {
-      void handler(payload, ctx);
-    }
-  };
+    const emit = (event: string, payload: unknown, ctx: unknown) => {
+      for (const handler of handlers.get(event) ?? []) {
+        void handler(payload, ctx);
+      }
+    };
 
-  const renderWriteRow = (toolCallId: string, args: Record<string, unknown>): string => {
-    initTheme("dark");
-    // Minimal write definition: the resolver selects the package renderer and
-    // never calls execute in this test.
-    const definition = rendererResolver?.(
-      "write",
-      () =>
-        ({
-          name: "write",
-          label: "write",
-          description: "",
-          parameters: {},
-          execute: async () => ({ content: [] }),
-        }) as never,
+    const renderWriteRow = (toolCallId: string, args: Record<string, unknown>): string => {
+      initTheme("dark");
+      // Minimal write definition: the resolver selects the package renderer and
+      // never calls execute in this test.
+      const definition = rendererResolver?.(
+        "write",
+        () =>
+          ({
+            name: "write",
+            label: "write",
+            description: "",
+            parameters: {},
+            execute: async () => ({ content: [] }),
+          }) as never,
+      );
+      const component = new ToolExecutionComponent(
+        "write",
+        toolCallId,
+        args,
+        { showImages: false, imageWidthCells: 20 },
+        definition,
+        { requestRender: () => {} } as never,
+        workDir,
+      );
+      component.markExecutionStarted();
+      component.setArgsComplete();
+      component.updateResult(
+        { content: [{ type: "text", text: "ok" }], details: {}, isError: false } as never,
+        false,
+      );
+      return stripAnsi(component.render(100).join("\n"));
+    };
+
+    const overwritePath = path.join(workDir, "overwrite.txt");
+    fs.writeFileSync(overwritePath, "previous-content-line\n");
+    emit(
+      "tool_call",
+      { toolName: "write", toolCallId: "write-1", input: { path: "overwrite.txt" } },
+      { cwd: workDir },
     );
-    const component = new ToolExecutionComponent(
-      "write",
-      toolCallId,
-      args,
-      { showImages: false, imageWidthCells: 20 },
-      definition,
-      { requestRender: () => {} } as never,
-      workDir,
+    const overwriteText = renderWriteRow("write-1", {
+      path: "overwrite.txt",
+      content: "replacement-content-line\n",
+    });
+    assert.ok(overwriteText.includes("previous-content-line"));
+    assert.ok(overwriteText.includes("replacement-content-line"));
+
+    // Non-write tools are not captured: a bash tool_call against the same file
+    // must not seed write pre-execution content.
+    emit(
+      "tool_call",
+      { toolName: "bash", toolCallId: "bash-1", input: { path: "overwrite.txt" } },
+      { cwd: workDir },
     );
-    component.markExecutionStarted();
-    component.setArgsComplete();
-    component.updateResult(
-      { content: [{ type: "text", text: "ok" }], details: {}, isError: false } as never,
-      false,
+    assert.ok(
+      !renderWriteRow("bash-1", { path: "overwrite.txt", content: "x\n" }).includes(
+        "previous-content",
+      ),
     );
-    return stripAnsi(component.render(100).join("\n"));
-  };
 
-  const overwritePath = path.join(workDir, "overwrite.txt");
-  fs.writeFileSync(overwritePath, "previous-content-line\n");
-  emit(
-    "tool_call",
-    { toolName: "write", toolCallId: "write-1", input: { path: "overwrite.txt" } },
-    { cwd: workDir },
-  );
-  const overwriteText = renderWriteRow("write-1", {
-    path: "overwrite.txt",
-    content: "replacement-content-line\n",
-  });
-  assert.ok(overwriteText.includes("previous-content-line"));
-  assert.ok(overwriteText.includes("replacement-content-line"));
+    // New-file write renders as pure additions.
+    emit(
+      "tool_call",
+      { toolName: "write", toolCallId: "write-2", input: { path: "new.txt" } },
+      { cwd: workDir },
+    );
+    const createText = renderWriteRow("write-2", {
+      path: "new.txt",
+      content: "fresh-1\nfresh-2\n",
+    });
+    assert.ok(createText.includes("fresh-1"));
+    assert.ok(createText.includes("fresh-2"));
+    assert.ok(!createText.includes("previous-content"));
 
-  // Non-write tools are not captured: a bash tool_call against the same file
-  // must not seed write pre-execution content.
-  emit(
-    "tool_call",
-    { toolName: "bash", toolCallId: "bash-1", input: { path: "overwrite.txt" } },
-    { cwd: workDir },
-  );
-  assert.ok(
-    !renderWriteRow("bash-1", { path: "overwrite.txt", content: "x\n" }).includes(
-      "previous-content",
-    ),
-  );
-
-  // New-file write renders as pure additions.
-  emit(
-    "tool_call",
-    { toolName: "write", toolCallId: "write-2", input: { path: "new.txt" } },
-    { cwd: workDir },
-  );
-  const createText = renderWriteRow("write-2", {
-    path: "new.txt",
-    content: "fresh-1\nfresh-2\n",
-  });
-  assert.ok(createText.includes("fresh-1"));
-  assert.ok(createText.includes("fresh-2"));
-  assert.ok(!createText.includes("previous-content"));
-
-  // Teardown: reload shutdown releases this extension instance.
-  emit("session_shutdown", { reason: "reload" }, {});
+    // Teardown: reload shutdown releases this extension instance.
+    emit("session_shutdown", { reason: "reload" }, {});
+  } finally {
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+    fs.rmSync(agentDir, { recursive: true, force: true });
+  }
 });
 
 test("config controls every tool category on the next agent turn", async () => {
@@ -752,7 +761,8 @@ test("config controls every tool category on the next agent turn", async () => {
               done = true;
             },
           );
-          // j walks past the compact bash row to Raw tool arguments, Enter toggles it.
+          // j walks past Compact mode and Compact bash call row to Raw tool arguments, Enter toggles it.
+          view.handleInput("j");
           view.handleInput("j");
           view.handleInput("\r");
           view.handleInput("\x1b");
@@ -781,6 +791,7 @@ test("config controls every tool category on the next agent turn", async () => {
     assert.equal(persisted.ok && persisted.config.showRawToolArguments, true);
 
     const disabled = writeToolDisplayRuntimeConfig(agentDir, {
+      compactMode: false,
       showRawToolArguments: false,
       compactBashCallRow: true,
     });

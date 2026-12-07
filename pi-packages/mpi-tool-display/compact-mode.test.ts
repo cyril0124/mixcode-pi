@@ -1,0 +1,854 @@
+import assert from "node:assert/strict";
+import * as fs from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
+import { afterEach, test } from "node:test";
+import { createFauxCore } from "@earendil-works/pi-ai";
+import {
+  AssistantMessageComponent,
+  createAgentSessionFromServices,
+  createAgentSessionServices,
+  getMarkdownTheme,
+  initTheme,
+  SessionManager,
+  ToolExecutionComponent,
+  type ExtensionAPI,
+  type ToolRenderers,
+} from "@earendil-works/pi-coding-agent";
+import { Text, visibleWidth } from "@earendil-works/pi-tui";
+import {
+  clearCompactTimers,
+  CompactToolGroupCoordinator,
+  formatCompactDuration,
+  wrapCompactToolRenderers,
+} from "./compact-mode.js";
+import { writeToolDisplayRuntimeConfig } from "./config.js";
+import toolDisplayExtension from "./index.js";
+import { stripAllEscapes } from "./render-utils.js";
+
+afterEach(() => {
+  clearCompactTimers();
+});
+
+function taggedTheme() {
+  return {
+    fg: (color: string, text: string) => `<${color}>${text}</${color}>`,
+    bg: (color: string, text: string) => `[${color}:${text}]`,
+    bold: (text: string) => text,
+  };
+}
+
+async function createCompactSession(options?: { showRawToolArguments?: boolean }) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "mpi-tool-display-compact-"));
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = dir;
+  const written = writeToolDisplayRuntimeConfig(dir, {
+    compactMode: true,
+    compactBashCallRow: true,
+    showRawToolArguments: options?.showRawToolArguments ?? false,
+  });
+  assert.equal(written.ok, true);
+
+  const faux = createFauxCore({ models: [{ id: "compact-test" }] });
+  const services = await createAgentSessionServices({
+    cwd: dir,
+    agentDir: dir,
+    resourceLoaderOptions: {
+      noExtensions: true,
+      noSkills: true,
+      extensionFactories: [toolDisplayExtension],
+    },
+  });
+  const { session } = await createAgentSessionFromServices({
+    services,
+    model: faux.getModel(),
+    sessionManager: SessionManager.inMemory(dir),
+  });
+  await session.bindExtensions({ mode: "print" });
+
+  const dispose = async () => {
+    session.dispose();
+    clearCompactTimers();
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+    await fs.rm(dir, { recursive: true, force: true });
+  };
+  return { dir, session, dispose };
+}
+
+let nextTestToolCallId = 0;
+
+function createRealToolComponent(
+  session: Awaited<ReturnType<typeof createCompactSession>>["session"],
+  cwd: string,
+  toolName: string,
+  args: Record<string, unknown>,
+  base?: ToolRenderers,
+  toolCallId = `${toolName}-call-${++nextTestToolCallId}`,
+): ToolExecutionComponent {
+  const definition = session.extensionRunner.resolveToolRenderers(
+    toolName,
+    () => base ?? session.getToolDefinition(toolName),
+  );
+  assert.equal(definition?.renderShell, "self");
+  return new ToolExecutionComponent(
+    toolName,
+    toolCallId,
+    args,
+    { showImages: false, imageWidthCells: 20 },
+    definition,
+    { requestRender: () => undefined } as never,
+    cwd,
+  );
+}
+
+function createMouseEvent(
+  type: "click" | "move",
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+) {
+  return {
+    type,
+    button: type === "click" ? ("left" as const) : ("none" as const),
+    x,
+    y,
+    screenX: x,
+    screenY: y,
+    width,
+    height,
+    shift: false,
+    alt: false,
+    ctrl: false,
+  };
+}
+
+test("formatCompactDuration formats ms, seconds, minutes and hours", () => {
+  assert.equal(formatCompactDuration(0), "0ms");
+  assert.equal(formatCompactDuration(12), "12ms");
+  assert.equal(formatCompactDuration(999), "999ms");
+  assert.equal(formatCompactDuration(1250), "1.3s");
+  assert.equal(formatCompactDuration(9940), "9.9s");
+  assert.equal(formatCompactDuration(12_400), "12s");
+  assert.equal(formatCompactDuration(65_000), "1m 5s");
+  assert.equal(formatCompactDuration(3_720_000), "1h 2m");
+});
+
+test("compact mode coalesces consecutive tools with zero blank lines between rows", async () => {
+  initTheme("dark");
+  const { dir, session, dispose } = await createCompactSession();
+  try {
+    // Leader starts in running state: 1 top gap row + 1 compact row with `run ` and `~ 0s`.
+    const runningBash = createRealToolComponent(session, dir, "bash", {
+      command: "bun test",
+      description: "Run tests",
+    });
+    runningBash.markExecutionStarted();
+    runningBash.setArgsComplete();
+    const runningLines = runningBash.render(90).map(stripAllEscapes);
+    assert.equal(runningLines.length, 2, "group leader paints 1 top gap + 1 row");
+    assert.equal(runningLines[0], "");
+    assert.match(runningLines[1]!, /^ run {3}bash {3}Run tests\s+bun test\s+~ 0s$/);
+
+    // Settled success shows `ok  ` badge and right-aligned duration.
+    runningBash.updateResult({
+      content: [{ type: "text", text: "all 42 tests passed" }],
+      isError: false,
+      durationMs: 2400,
+    });
+    const okBashLines = runningBash.render(90).map(stripAllEscapes);
+    assert.equal(okBashLines.length, 2);
+    assert.match(okBashLines[1]!, /^ ok {4}bash {3}Run tests\s+bun test\s+2\.4s$/);
+
+    // Consecutive calls coalesce into the leader with 0 blank lines between rows;
+    // follower components render [] so ToolExecutionComponent skips their top gap.
+    const failedBash = createRealToolComponent(session, dir, "bash", {
+      command: "bun run build",
+      description: "Build binary",
+    });
+    failedBash.markExecutionStarted();
+    failedBash.setArgsComplete();
+    failedBash.updateResult({
+      content: [
+        {
+          type: "text",
+          text: "src/index.ts:3: error TS2304\nCommand exited with code 2",
+        },
+      ],
+      isError: true,
+      durationMs: 1450,
+    });
+    assert.deepEqual(failedBash.render(100), []);
+
+    const readComp = createRealToolComponent(session, dir, "read", {
+      path: "src/config.ts",
+      offset: 10,
+      limit: 20,
+    });
+    readComp.updateResult({
+      content: [{ type: "text", text: "line1\nline2\nline3" }],
+      isError: false,
+      durationMs: 12,
+    });
+    assert.deepEqual(readComp.render(100), []);
+
+    const skillComp = createRealToolComponent(session, dir, "read", {
+      path: "/tmp/skills/sample-skill/SKILL.md",
+    });
+    skillComp.updateResult({
+      content: [{ type: "text", text: "# Sample Skill" }],
+      isError: false,
+      durationMs: 5,
+    });
+    assert.deepEqual(skillComp.render(100), []);
+
+    const editComp = createRealToolComponent(session, dir, "edit", {
+      path: "src/config.ts",
+      oldText: "a",
+      newText: "b\nc",
+    });
+    editComp.updateResult({
+      content: [{ type: "text", text: "ok" }],
+      details: { diff: "@@ -1 +1,2 @@\n-a\n+b\n+c", patch: "" },
+      isError: false,
+      durationMs: 48,
+    });
+    assert.deepEqual(editComp.render(100), []);
+
+    const writeComp = createRealToolComponent(session, dir, "write", {
+      path: "src/new.ts",
+      content: "one\ntwo\nthree",
+    });
+    writeComp.updateResult({
+      content: [{ type: "text", text: "wrote 13 bytes" }],
+      isError: false,
+      durationMs: 19,
+    });
+    assert.deepEqual(writeComp.render(100), []);
+
+    const mcpComp = createRealToolComponent(
+      session,
+      dir,
+      "mcp_search",
+      { query: "renderShell", limit: 10 },
+      {
+        renderCall: () => new Text("custom call view", 0, 0),
+        renderResult: () => new Text("custom result body\nsecond line", 0, 0),
+      },
+    );
+    mcpComp.updateResult({
+      content: [{ type: "text", text: "custom result body\nsecond line" }],
+      isError: false,
+    });
+    assert.deepEqual(mcpComp.render(100), []);
+
+    // All 7 tools appear consecutively on the leader: 1 top gap + 7 tool rows = 8 total lines.
+    const grouped = runningBash.render(100).map(stripAllEscapes);
+    assert.equal(grouped.length, 8, "1 group gap + 7 consecutive tools with 0 gaps between tools");
+    assert.equal(grouped[0], "");
+    assert.match(grouped[1]!, /^ ok {4}bash {3}Run tests\s+bun test\s+2\.4s$/);
+    assert.match(
+      grouped[2]!,
+      /^ fail {2}bash {3}Build binary \(exit 2\) · src\/index\.ts:3: error TS2304\s+1\.5s$/,
+    );
+    assert.match(grouped[3]!, /^ ok {4}read {3}src\/config\.ts:10-29\s+12ms$/);
+    assert.match(grouped[4]!, /^ ok {4}read {3}\[skill\] sample-skill\s+5ms$/);
+    assert.match(grouped[5]!, /^ ok {4}edit {3}src\/config\.ts \(\+2 -1\)\s+48ms$/);
+    assert.match(grouped[6]!, /^ ok {4}write {2}src\/new\.ts \(3 lines\)\s+19ms$/);
+    assert.equal(grouped[7]!.trimEnd(), " ok    mcp_search  renderShell");
+  } finally {
+    await dispose();
+  }
+});
+
+test("clicking a specific row in a compact group toggles only that tool, while Ctrl+O toggles all", async () => {
+  initTheme("dark");
+  const { dir, session, dispose } = await createCompactSession();
+  try {
+    const first = createRealToolComponent(session, dir, "bash", {
+      command: "echo hello",
+      description: "Print greeting",
+    });
+    first.markExecutionStarted();
+    first.setArgsComplete();
+    first.updateResult({
+      content: [{ type: "text", text: "result-alpha\nresult-beta" }],
+      isError: false,
+      durationMs: 35,
+    });
+
+    const second = createRealToolComponent(
+      session,
+      dir,
+      "bare_tool",
+      { target: "alpha" },
+      { renderCall: () => new Text("bare call", 0, 0) },
+    );
+    second.updateResult({
+      content: [{ type: "text", text: "fallback-line-1\nfallback-line-2" }],
+      isError: false,
+      durationMs: 8,
+    });
+
+    const collapsed = first.render(90).map(stripAllEscapes);
+    assert.equal(collapsed.length, 3, "1 gap + 2 consecutive tool rows");
+    assert.deepEqual(second.render(90), []);
+    assert.doesNotMatch(collapsed.join("\n"), /result-alpha|fallback-line-1/);
+
+    // Left-click row y=2 (row index 1 inside the group) expands only the 2nd tool in place.
+    const clickSecond = first.handleMouse(createMouseEvent("click", 4, 2, 90, collapsed.length));
+    assert.equal(clickSecond?.handled, true);
+
+    const secondExpanded = first.render(90).map(stripAllEscapes);
+    assert.match(secondExpanded[1]!, /^ ok {4}bash {3}Print greeting/, "first row stays compact");
+    assert.doesNotMatch(secondExpanded.join("\n"), /result-alpha/);
+    assert.match(secondExpanded.join("\n"), /bare call/);
+    assert.match(secondExpanded.join("\n"), /fallback-line-1/);
+    assert.match(secondExpanded.join("\n"), /fallback-line-2/);
+
+    // Clicking the expanded 2nd tool collapses it back to 1 row.
+    const clickCollapseSecond = first.handleMouse(
+      createMouseEvent("click", 4, 2, 90, secondExpanded.length),
+    );
+    assert.equal(clickCollapseSecond?.handled, true);
+    assert.equal(first.render(90).length, 3);
+
+    // Clicking row y=1 expands only the 1st tool to full command and output.
+    const clickFirst = first.handleMouse(createMouseEvent("click", 4, 1, 90, 3));
+    assert.equal(clickFirst?.handled, true);
+    const firstExpanded = first.render(90).map(stripAllEscapes);
+    assert.match(firstExpanded.join("\n"), /\$ echo hello/);
+    assert.match(firstExpanded.join("\n"), /result-alpha/);
+    assert.doesNotMatch(firstExpanded.join("\n"), /fallback-line-1/);
+
+    // Global Ctrl+O expand toggles every tool in the group, then collapses every tool back.
+    first.setExpanded(true);
+    second.setExpanded(true);
+    const allExpanded = first.render(90).map(stripAllEscapes).join("\n");
+    assert.match(allExpanded, /\$ echo hello/);
+    assert.match(allExpanded, /fallback-line-2/);
+
+    first.setExpanded(false);
+    second.setExpanded(false);
+    const allCollapsed = first.render(90).map(stripAllEscapes);
+    assert.equal(allCollapsed.length, 3);
+    assert.match(allCollapsed[1]!, /^ ok {4}bash {3}Print greeting/);
+    assert.match(allCollapsed[2]!, /^ ok {4}bare_tool {2}alpha/);
+  } finally {
+    await dispose();
+  }
+});
+
+test("group boundaries split on assistant text, thinking, user messages, replay, and tab remount", async () => {
+  initTheme("dark");
+  const { dir, session, dispose } = await createCompactSession();
+  try {
+    // Group 1: assistant text followed by 2 consecutive tool calls.
+    await session.extensionRunner.emit({
+      type: "message_start",
+      message: { role: "assistant", content: [] },
+    } as never);
+    await session.extensionRunner.emit({
+      type: "message_update",
+      message: {
+        role: "assistant",
+        content: [
+          { type: "text", text: "Checking files" },
+          { type: "toolCall", id: "live-1", name: "read", arguments: { path: "a.ts" } },
+          { type: "toolCall", id: "live-2", name: "read", arguments: { path: "b.ts" } },
+        ],
+      },
+      assistantMessageEvent: {},
+    } as never);
+
+    const c1 = createRealToolComponent(session, dir, "read", { path: "a.ts" }, undefined, "live-1");
+    c1.updateResult({ content: [{ type: "text", text: "a" }], isError: false, durationMs: 4 });
+    const c2 = createRealToolComponent(session, dir, "read", { path: "b.ts" }, undefined, "live-2");
+    c2.updateResult({ content: [{ type: "text", text: "b" }], isError: false, durationMs: 6 });
+
+    // Next turn has assistant text, so live-3 must start group 2 below that text.
+    await session.extensionRunner.emit({
+      type: "message_start",
+      message: { role: "assistant", content: [] },
+    } as never);
+    await session.extensionRunner.emit({
+      type: "message_update",
+      message: {
+        role: "assistant",
+        content: [
+          { type: "text", text: "Now editing" },
+          { type: "toolCall", id: "live-3", name: "edit", arguments: { path: "a.ts" } },
+        ],
+      },
+      assistantMessageEvent: {},
+    } as never);
+
+    const c3 = createRealToolComponent(session, dir, "edit", { path: "a.ts" }, undefined, "live-3");
+    c3.updateResult({ content: [{ type: "text", text: "ok" }], isError: false, durationMs: 9 });
+
+    assert.equal(c1.render(80).length, 3, "group 1 holds live-1 + live-2");
+    assert.deepEqual(c2.render(80), []);
+    assert.equal(c3.render(80).length, 2, "group 2 starts fresh below assistant text");
+
+    // Coordinator branch replay groups tool-only turns together and splits across text/user turns.
+    const coord = new CompactToolGroupCoordinator();
+    coord.syncBranch([
+      { type: "message", message: { role: "user", content: "hi" } },
+      {
+        type: "message",
+        message: {
+          role: "assistant",
+          content: [
+            { type: "text", text: "Step 1" },
+            { type: "toolCall", id: "h-1" },
+            { type: "toolCall", id: "h-2" },
+          ],
+        },
+      },
+      { type: "message", message: { role: "toolResult", toolCallId: "h-1" } },
+      { type: "message", message: { role: "toolResult", toolCallId: "h-2" } },
+      // Tool-only follow-up turn (no text, no thinking): coalesces with h-1/h-2.
+      {
+        type: "message",
+        message: { role: "assistant", content: [{ type: "toolCall", id: "h-3" }] },
+      },
+      { type: "message", message: { role: "toolResult", toolCallId: "h-3" } },
+      // Turn with thinking block: must break into a new group below the thinking row.
+      {
+        type: "message",
+        message: {
+          role: "assistant",
+          content: [
+            { type: "thinking", thinking: "pondering" },
+            { type: "toolCall", id: "h-4" },
+          ],
+        },
+      },
+    ]);
+    assert.equal(coord.resolveGroup("h-1").id, coord.resolveGroup("h-2").id);
+    assert.equal(coord.resolveGroup("h-1").id, coord.resolveGroup("h-3").id);
+    assert.notEqual(coord.resolveGroup("h-1").id, coord.resolveGroup("h-4").id);
+
+    // Remounting the same toolCallIds (e.g. tab switch) rebinds cleanly without duplicating rows.
+    const c1Remount = createRealToolComponent(
+      session,
+      dir,
+      "read",
+      { path: "a.ts" },
+      undefined,
+      "live-1",
+    );
+    c1Remount.updateResult({
+      content: [{ type: "text", text: "a" }],
+      isError: false,
+      durationMs: 4,
+    });
+    const c2Remount = createRealToolComponent(
+      session,
+      dir,
+      "read",
+      { path: "b.ts" },
+      undefined,
+      "live-2",
+    );
+    c2Remount.updateResult({
+      content: [{ type: "text", text: "b" }],
+      isError: false,
+      durationMs: 6,
+    });
+    assert.equal(c1Remount.render(80).length, 3, "remount preserves exactly 2 rows, no duplicates");
+    assert.deepEqual(c2Remount.render(80), []);
+  } finally {
+    await dispose();
+  }
+});
+
+test("hovering a compact group highlights only the single row under the cursor", async () => {
+  initTheme("dark");
+  const { dir, session, dispose } = await createCompactSession();
+  try {
+    const first = createRealToolComponent(session, dir, "read", { path: "a.ts" });
+    first.updateResult({ content: [{ type: "text", text: "a" }], isError: false, durationMs: 4 });
+    const second = createRealToolComponent(session, dir, "edit", {
+      path: "b.ts",
+      oldText: "x",
+      newText: "y",
+    });
+    second.updateResult({ content: [{ type: "text", text: "ok" }], isError: false, durationMs: 8 });
+    const third = createRealToolComponent(session, dir, "bash", {
+      command: "echo hi",
+      description: "Say hi",
+    });
+    third.updateResult({ content: [{ type: "text", text: "hi" }], isError: false, durationMs: 12 });
+
+    const baseline = [...first.render(90)];
+    assert.equal(baseline.length, 4, "1 gap + 3 consecutive rows");
+
+    // Hover row y=2 (2nd tool): only row 2 gets painted with hover background; rows 1 and 3 stay identical.
+    const hoverSecond = first.handleMouse(createMouseEvent("move", 6, 2, 90, baseline.length));
+    assert.equal(hoverSecond?.handled, true);
+    assert.equal(hoverSecond?.render, true);
+
+    const afterHoverSecond = [...first.render(90)];
+    assert.equal(afterHoverSecond[0], baseline[0], "gap row unchanged");
+    assert.equal(afterHoverSecond[1], baseline[1], "first row not highlighted");
+    assert.notEqual(afterHoverSecond[2], baseline[2], "second row highlighted");
+    assert.equal(afterHoverSecond[3], baseline[3], "third row not highlighted");
+
+    // Horizontal move on the same row does not trigger a redundant redraw.
+    const sameRowMove = first.handleMouse(createMouseEvent("move", 20, 2, 90, baseline.length));
+    assert.equal(sameRowMove?.handled, true);
+    assert.equal(sameRowMove?.render, false);
+
+    // Move to row y=3: highlight moves exclusively to row 3.
+    const hoverThird = first.handleMouse(createMouseEvent("move", 6, 3, 90, baseline.length));
+    assert.equal(hoverThird?.handled, true);
+    assert.equal(hoverThird?.render, true);
+
+    const afterHoverThird = [...first.render(90)];
+    assert.equal(afterHoverThird[1], baseline[1]);
+    assert.equal(afterHoverThird[2], baseline[2], "second row highlight cleared");
+    assert.notEqual(afterHoverThird[3], baseline[3], "third row highlighted");
+
+    // Host signals pointer leave with move(-1, -1) on the active hover target.
+    assert.ok(hoverThird?.target?.component?.handleMouse);
+    const leaveResult = hoverThird!.target!.component.handleMouse!(
+      createMouseEvent("move", -1, -1, 90, 3),
+    );
+    assert.equal(leaveResult?.handled, true);
+    assert.equal(leaveResult?.render, true);
+
+    const afterLeave = [...first.render(90)];
+    assert.deepEqual(afterLeave, baseline, "leaving restores unhovered lines");
+  } finally {
+    await dispose();
+  }
+});
+
+test("compact row applies expected theme roles and stays within width across narrow and CJK inputs", () => {
+  const theme = taggedTheme();
+  const wrapped = wrapCompactToolRenderers("bash", {
+    renderCall: () => new Text("full call", 0, 0),
+    renderResult: () => new Text("full result", 0, 0),
+  });
+
+  const okState: Record<string, unknown> = {};
+  const okContext = {
+    args: { command: "echo hi", description: "运行中文测试任务并检查输出" },
+    toolCallId: "t-ok",
+    invalidate: () => undefined,
+    lastComponent: undefined,
+    state: okState,
+    cwd: "/tmp",
+    executionStarted: true,
+    argsComplete: true,
+    isPartial: false,
+    expanded: false,
+    showImages: false,
+    isError: false,
+    durationMs: 42,
+    outputPad: 1,
+  };
+  const okRow = wrapped.renderCall!(okContext.args, theme as never, okContext as never);
+  wrapped.renderResult!(
+    { content: [{ type: "text", text: "done" }], details: undefined },
+    { expanded: false, isPartial: false },
+    theme as never,
+    okContext as never,
+  );
+
+  const styledLine = okRow.render(80);
+  assert.equal(styledLine.length, 1);
+  assert.match(styledLine[0]!, /<success>ok {2}<\/success>/);
+  assert.match(styledLine[0]!, /<dim>42ms<\/dim>/);
+
+  // Every width from very narrow to wide must keep exactly 1 line and never overflow.
+  for (const width of [8, 12, 18, 24, 32, 48, 80, 120]) {
+    const rendered = okRow.render(width);
+    assert.equal(rendered.length, 1, `width ${width} must emit 1 line`);
+    const plain = rendered[0]!.replace(/<\/?[a-zA-Z]+>/g, "");
+    assert.ok(
+      visibleWidth(plain) <= width,
+      `width ${width} overflowed (${visibleWidth(plain)}): ${JSON.stringify(plain)}`,
+    );
+  }
+
+  // Error state uses error theme color for the `fail` badge and keeps dim duration.
+  const failState: Record<string, unknown> = {};
+  const failContext = {
+    ...okContext,
+    toolCallId: "t-fail",
+    state: failState,
+    isError: true,
+    durationMs: 1200,
+  };
+  const failRow = wrapped.renderCall!(failContext.args, theme as never, failContext as never);
+  wrapped.renderResult!(
+    { content: [{ type: "text", text: "boom\nCommand exited with code 1" }], details: undefined },
+    { expanded: false, isPartial: false },
+    theme as never,
+    failContext as never,
+  );
+  const failStyled = failRow.render(80)[0]!;
+  assert.match(failStyled, /<error>fail<\/error>/);
+  assert.match(failStyled, /<error>\(exit 1\) · boom<\/error>/);
+  assert.match(failStyled, /<dim>1\.2s<\/dim>/);
+});
+
+test("compact mode sets hidden thinking label to Thinking..., leaves non-compact sessions untouched, and expands on click", async () => {
+  initTheme("dark");
+  const agentDir = await fs.mkdtemp(path.join(os.tmpdir(), "mpi-tool-display-thinking-label-"));
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = agentDir;
+
+  const handlers = new Map<string, Array<(event: unknown, ctx: unknown) => unknown>>();
+  const pi = {
+    registerCommand: () => undefined,
+    registerToolRenderer: () => undefined,
+    on: (event: string, handler: (event: unknown, ctx: unknown) => unknown) => {
+      const current = handlers.get(event) ?? [];
+      current.push(handler);
+      handlers.set(event, current);
+    },
+  } as unknown as ExtensionAPI;
+
+  const emit = (event: string, payload: unknown, ctx: unknown) => {
+    for (const handler of handlers.get(event) ?? []) {
+      void handler(payload, ctx);
+    }
+  };
+
+  try {
+    toolDisplayExtension(pi);
+    const labelCalls: Array<string | undefined> = [];
+    const uiCtx = {
+      ui: {
+        notify: () => undefined,
+        setHiddenThinkingLabel: (label?: string) => {
+          labelCalls.push(label);
+        },
+      },
+      sessionManager: { getBranch: () => [] },
+    };
+
+    // Compact mode defaults to off, so it does not touch another extension's hidden thinking label.
+    emit("session_start", {}, uiCtx);
+    assert.deepEqual(labelCalls, []);
+
+    // Enabling compactMode sets the single-line hidden thinking label to "Thinking...".
+    const enabled = writeToolDisplayRuntimeConfig(agentDir, {
+      compactMode: true,
+      showRawToolArguments: false,
+      compactBashCallRow: true,
+    });
+    assert.equal(enabled.ok, true);
+    emit("before_agent_start", {}, uiCtx);
+    assert.deepEqual(labelCalls, ["Thinking..."]);
+
+    // Verify with the real AssistantMessageComponent: even with boxedHiddenThinking enabled,
+    // label "Thinking..." collapses a multi-line thinking block to 1 row and expands on click.
+    const assistantMsg = {
+      role: "assistant" as const,
+      content: [
+        {
+          type: "thinking" as const,
+          thinking: "First reasoning line\nSecond reasoning line\nThird reasoning line",
+        },
+      ],
+      api: "anthropic-messages" as const,
+      provider: "anthropic" as const,
+      model: "test",
+      usage: {
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 0,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+      stopReason: "stop" as const,
+      timestamp: Date.now(),
+    };
+    const msgComp = new AssistantMessageComponent(
+      assistantMsg,
+      true,
+      getMarkdownTheme(),
+      labelCalls[labelCalls.length - 1],
+      1,
+      [],
+      undefined,
+      undefined,
+      true,
+    );
+    const collapsed = msgComp.render(80).map(stripAllEscapes);
+    assert.equal(collapsed.length, 2, "1 spacer row + 1 compact Thinking... row");
+    assert.equal(collapsed[1]!.trim(), "Thinking...");
+
+    const clickExpand = msgComp.handleMouse({
+      type: "click",
+      button: "left",
+      x: 2,
+      y: 1,
+      screenX: 2,
+      screenY: 1,
+      width: 80,
+      height: collapsed.length,
+      shift: false,
+      alt: false,
+      ctrl: false,
+    });
+    assert.equal(clickExpand?.handled, true);
+    const expanded = msgComp.render(80).map(stripAllEscapes).join("\n");
+    assert.match(expanded, /First reasoning line/);
+    assert.match(expanded, /Third reasoning line/);
+
+    // Turning compactMode back off restores the default hidden thinking presentation.
+    const disabled = writeToolDisplayRuntimeConfig(agentDir, {
+      compactMode: false,
+      showRawToolArguments: false,
+      compactBashCallRow: true,
+    });
+    assert.equal(disabled.ok, true);
+    emit("before_agent_start", {}, uiCtx);
+    assert.deepEqual(labelCalls, ["Thinking...", undefined]);
+
+    // Turning compactMode on again and shutting down clears the label on reload.
+    writeToolDisplayRuntimeConfig(agentDir, {
+      compactMode: true,
+      showRawToolArguments: false,
+      compactBashCallRow: true,
+    });
+    emit("before_agent_start", {}, uiCtx);
+    emit("session_shutdown", { reason: "reload" }, uiCtx);
+    assert.deepEqual(labelCalls, ["Thinking...", undefined, "Thinking...", undefined]);
+  } finally {
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+    await fs.rm(agentDir, { recursive: true, force: true });
+  }
+});
+
+test("toggling /mpi-tool-display config repaints existing tool rows live without /reload", async () => {
+  initTheme("dark");
+  const agentDir = await fs.mkdtemp(path.join(os.tmpdir(), "mpi-tool-display-live-toggle-"));
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = agentDir;
+
+  let configCommand: { handler: (args: string, ctx: unknown) => Promise<void> } | undefined;
+  let rendererResolver:
+    | ((toolName: string, next: () => ToolRenderers | undefined) => ToolRenderers | undefined)
+    | undefined;
+  const handlers = new Map<string, Array<(event: unknown, ctx: unknown) => unknown>>();
+  const pi = {
+    registerCommand: (_name: string, definition: typeof configCommand) => {
+      configCommand = definition;
+    },
+    registerToolRenderer: (resolver: NonNullable<typeof rendererResolver>) => {
+      rendererResolver = resolver;
+    },
+    on: (event: string, handler: (event: unknown, ctx: unknown) => unknown) => {
+      const current = handlers.get(event) ?? [];
+      current.push(handler);
+      handlers.set(event, current);
+    },
+  } as unknown as ExtensionAPI;
+
+  try {
+    toolDisplayExtension(pi);
+    assert.ok(configCommand);
+    assert.ok(rendererResolver);
+
+    let renderRequests = 0;
+    const makeRow = (toolName: string, id: string, args: Record<string, unknown>) => {
+      const def = rendererResolver!(toolName, () => undefined);
+      const comp = new ToolExecutionComponent(
+        toolName,
+        id,
+        args,
+        { showImages: false, imageWidthCells: 20 },
+        def,
+        {
+          requestRender: () => {
+            renderRequests += 1;
+          },
+        } as never,
+        agentDir,
+      );
+      comp.markExecutionStarted();
+      comp.setArgsComplete();
+      return comp;
+    };
+
+    // Start with default config (compactMode: false): both rows render as separate full cards.
+    const readRow = makeRow("read", "live-read", { path: "src/app.ts" });
+    readRow.updateResult({
+      content: [{ type: "text", text: "line-1\nline-2" }],
+      isError: false,
+      durationMs: 14,
+    });
+    const bashRow = makeRow("bash", "live-bash", {
+      command: "echo hi",
+      description: "Say hi",
+    });
+    bashRow.updateResult({
+      content: [{ type: "text", text: "hi" }],
+      isError: false,
+      durationMs: 22,
+    });
+
+    const initialRead = stripAllEscapes(readRow.render(90).join("\n"));
+    const initialBash = stripAllEscapes(bashRow.render(90).join("\n"));
+    assert.match(initialRead, /↳ loaded 2 lines/);
+    assert.match(initialBash, /bash Say hi/);
+
+    const labelCalls: Array<string | undefined> = [];
+    const runOverlay = async (keys: string[]) => {
+      await configCommand!.handler("config", {
+        hasUI: true,
+        ui: {
+          notify: () => undefined,
+          setHiddenThinkingLabel: (label?: string) => labelCalls.push(label),
+          custom: async (factory: (...a: unknown[]) => { handleInput(d: string): void }) => {
+            const view = factory(
+              { requestRender: () => undefined },
+              { fg: (_c: string, t: string) => t, bold: (t: string) => t },
+              {},
+              () => undefined,
+            );
+            for (const key of keys) view.handleInput(key);
+          },
+        },
+      });
+    };
+
+    // Toggle Compact mode ON: existing rows immediately coalesce without /reload.
+    renderRequests = 0;
+    await runOverlay(["\r", "\x1b"]);
+    assert.ok(renderRequests >= 2, "toggling config invalidates every mounted row");
+    assert.deepEqual(labelCalls, ["Thinking..."]);
+    const compactLeader = readRow.render(90).map(stripAllEscapes);
+    assert.equal(compactLeader.length, 3, "1 top gap + 2 consecutive compact rows");
+    assert.match(compactLeader[1]!, /^ ok {4}read {3}src\/app\.ts\s+14ms$/);
+    assert.match(compactLeader[2]!, /^ ok {4}bash {3}Say hi\s+echo hi\s+22ms$/);
+    assert.deepEqual(bashRow.render(90), []);
+
+    // Toggle Compact mode OFF: existing rows immediately return to separate full cards.
+    await runOverlay(["\r", "\x1b"]);
+    assert.deepEqual(labelCalls, ["Thinking...", undefined]);
+    assert.match(stripAllEscapes(readRow.render(90).join("\n")), /↳ loaded 2 lines/);
+    assert.match(stripAllEscapes(bashRow.render(90).join("\n")), /bash Say hi/);
+
+    // Toggle Raw tool arguments ON (row index 2: j, j, Enter): existing rows show JSON live.
+    await runOverlay(["j", "j", "\r", "\x1b"]);
+    assert.match(stripAllEscapes(readRow.render(90).join("\n")), /"path": "src\/app\.ts"/);
+    assert.match(stripAllEscapes(bashRow.render(90).join("\n")), /"command": "echo hi"/);
+  } finally {
+    for (const handler of handlers.get("session_shutdown") ?? []) {
+      void handler({ reason: "reload" }, {});
+    }
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+    await fs.rm(agentDir, { recursive: true, force: true });
+  }
+});

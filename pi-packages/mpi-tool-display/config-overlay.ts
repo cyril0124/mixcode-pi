@@ -20,12 +20,16 @@ interface ToolDisplayConfigOverlayOptions {
 
 /** One toggle row; the label is what the panel shows, the key is what the config file holds. */
 const CONFIG_ROWS = [
+  { key: "compactMode", label: "Compact mode" },
   { key: "compactBashCallRow", label: "Compact bash call row" },
   { key: "showRawToolArguments", label: "Raw tool arguments" },
 ] as const satisfies ReadonlyArray<{ key: keyof ToolDisplayRuntimeConfig; label: string }>;
 
 /** Note under the selected row; `warn` marks the one that can expose data. */
 const ROW_NOTES: Record<keyof ToolDisplayRuntimeConfig, { text: string; warn?: true }> = {
+  compactMode: {
+    text: " One row per tool (ok/fail + dim time); click or Ctrl+O expands.",
+  },
   compactBashCallRow: {
     text: " One row per finished bash call, with label, command excerpt and status meta.",
   },

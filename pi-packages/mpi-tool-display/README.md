@@ -57,22 +57,43 @@ command and the full output preview.
 
 Diff presentation uses bars, split layout at widths of 120 columns or more, unified layout below 120 columns, word wrapping, and Pi syntax highlighting. The collapsed budget counts each content line once, including all its wrapped rows; a left/right pair counts once in split view. Headers and hunk/file metadata do not consume that budget. The remainder hint counts hidden content lines when collapsed and hidden terminal rows when expanded. Diff knobs and the bash failure tail (`bashFailureTailLines`) live in `DEFAULT_TOOL_DISPLAY_CONFIG`. Raw argument display is configured separately.
 
+### Compact mode
+
+When `compactMode` is enabled, every tool call (built-in, extension, MCP, or historical unregistered tools) collapses to a single row rendered with `renderShell: "self"`. Consecutive tool calls without assistant text, thinking blocks, or user messages between them coalesce into one tight block with zero blank lines between rows:
+
+```text
+ ok    read   src/config.ts:1-80                                     12ms
+ ok    edit   src/config.ts (+14 -3)                                 48ms
+ run   bash   Run unit tests  bun test pi-packages/...               ~ 3s
+ fail  bash   Build binary (exit 1) · error: Cannot find module ...  2.4s
+ ok    grep   "renderShell" in vendor/pi/                            85ms
+```
+
+- The left column is a fixed 4-column status badge: `ok  ` (success), `fail` (error), or `run ` (in progress).
+- Tool names align cleanly with a minimum 5-column slot (`read`, `edit`, `write`, `bash`, `grep`, `find`) followed by a single-line summary. Failed calls stay on one line and append the exit status or first error line inline.
+- The right column shows dim execution duration from Pi's `durationMs` (or live `~ <elapsed>` while running), and omits the duration when historical entries carry none.
+- When `hideThinkingBlock` is enabled, hidden Thinking blocks collapse to a single `Thinking...` row via `ctx.ui.setHiddenThinkingLabel("Thinking...")` and expand to the full reasoning text when clicked; turning `compactMode` off restores the default hidden thinking display.
+- Hovering highlights the single row under the cursor. Clicking any settled row (in fullscreen mouse mode) expands only that tool in place via its full renderer (including diffs, full bash output, and raw JSON arguments if enabled); clicking it again collapses it back to one row. Pressing the expand keybinding (`ctrl+o` by default) toggles every tool in the group together.
+
 ## Configuration
 
 Run `/mpi-tool-display config` to open the global settings overlay. `j`/`k` or the arrow keys select a setting, Enter toggles it, and Esc closes. Changes persist immediately to `<agentDir>/mpi-tool-display.json`, where `<agentDir>` follows `PI_CODING_AGENT_DIR` and otherwise defaults to `~/.pi/agent`.
 
 ```json
 {
+  "compactMode": false,
   "showRawToolArguments": false,
   "compactBashCallRow": true
 }
 ```
 
-`compactBashCallRow` defaults to `true` and selects the collapsed row described above. Turning it off restores the two-row presentation: the call row shows the full command and the result row shows `↳ N lines returned • Ctrl+O to expand` (a failure keeps its `↳ command failed` header and a head preview). The settings panel writes the file; the toggle applies to calls rendered after it changes, and `/reload` rebuilds existing rows. The flag also decides whether `mpi-bash` requires the `description` argument that supplies the label; see `pi-packages/mpi-bash/README.md`.
+`compactMode` defaults to `false`. Turning it on switches existing and new tool calls in the current tab to the single-row presentation immediately without `/reload`. When `compactMode` is on, `mpi-bash` also keeps its `description` label requirement enabled regardless of `compactBashCallRow`.
+
+`compactBashCallRow` defaults to `true` and selects the collapsed bash row described above when `compactMode` is off. Turning it off restores the two-row presentation: the call row shows the full command and the result row shows `↳ N lines returned • Ctrl+O to expand` (a failure keeps its `↳ command failed` header and a head preview). The settings panel writes the file and repaints existing rows immediately; `mpi-bash` reads the flag on `session_start` to decide whether `description` is required (see `pi-packages/mpi-bash/README.md`).
 
 `compactBashCommandHint` is accepted and ignored, so a configuration file that still carries it loads unchanged; the excerpt itself has no setting.
 
-`showRawToolArguments` defaults to `false`. When enabled, every tool call keeps its specialized, native, or title fallback presentation and appends `JSON.stringify(args, null, 2)`. Tool results are unchanged. Later calls in the current tab use the new value; `/reload` rebuilds existing rows. Other tabs reread the file before their next agent turn.
+`showRawToolArguments` defaults to `false`. When enabled, every tool call keeps its specialized, native, or title fallback presentation and appends `JSON.stringify(args, null, 2)`. Tool results are unchanged. Toggling it in the settings panel repaints existing and later calls in the current tab immediately. Other tabs reread the file before their next agent turn.
 
 Arguments can include credentials, prompts, file contents, or large payloads. Invalid JSON, unknown keys, and non-boolean values are rejected; the ignored key above is the only exception.
 

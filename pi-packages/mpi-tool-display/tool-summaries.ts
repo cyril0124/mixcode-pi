@@ -303,7 +303,7 @@ function renderBashErrorResult(
  * Pi appends its failure status as the last output line, so only that line is trusted: a
  * command that merely prints the same sentence must not choose the row's status.
  */
-function parseBashFailure(
+export function parseBashFailure(
   rawOutput: string,
 ): Pick<BashCallOutcome, "exitCode" | "timedOut" | "aborted"> {
   const lastLine =

@@ -16,7 +16,7 @@ The registered definition keeps Pi's tool description and its `command` and `tim
 
 `mpi-tool-display` shows that argument as the label of a collapsed bash row. The command reaches the shell verbatim, so execution, logs, and background notices are unaffected. A call without a label falls back to the elided command text.
 
-The requirement follows that package's `compactBashCallRow` flag: bash reads `<agentDir>/mpi-tool-display.json` when a session registers the tool, and asks for `description` only while the compact row is on. An absent file means nothing has customized the display, so `mpi-tool-display`'s own default (on) applies; an unreadable or malformed file leaves the requirement off, because that package validates and reports its own configuration. Turn the row off and bash registers Pi's schema unchanged. Bash reads the flag on every `session_start`, so `/reload` applies a toggle to later calls in the same session, and a session that never reloads picks it up at its next start.
+The requirement follows that package's `compactBashCallRow` and `compactMode` flags: bash reads `<agentDir>/mpi-tool-display.json` when a session registers the tool, and asks for `description` while either `compactMode` or `compactBashCallRow` is on. An absent file means nothing has customized the display, so `mpi-tool-display`'s own default (on) applies; an unreadable or malformed file leaves the requirement off, because that package validates and reports its own configuration. Turn both off and bash registers Pi's schema unchanged. Bash reads the flags on every `session_start`, so `/reload` applies a toggle to later calls in the same session, and a session that never reloads picks it up at its next start.
 
 ## Behavior
 

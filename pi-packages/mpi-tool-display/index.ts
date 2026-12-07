@@ -27,6 +27,12 @@ import type {
 import { formatSize, getAgentDir, type ToolRenderers } from "@earendil-works/pi-coding-agent";
 import { renderBashCall, stopBashSpinner } from "./bash-display.js";
 import {
+  clearCompactTimers,
+  CompactToolGroupCoordinator,
+  stopCompactTimer,
+  wrapCompactToolRenderers,
+} from "./compact-mode.js";
+import {
   DEFAULT_TOOL_DISPLAY_RUNTIME_CONFIG,
   loadToolDisplayRuntimeConfig,
   type ToolDisplayRuntimeConfig,
@@ -63,6 +69,7 @@ import { DEFAULT_TOOL_DISPLAY_CONFIG, type ToolDisplayConfig } from "./types.js"
 /** Frozen display knobs. Values define the fixed package display profile. */
 const CONFIG: ToolDisplayConfig = DEFAULT_TOOL_DISPLAY_CONFIG;
 const CONFIG_SUBCOMMAND = "config";
+const COMPACT_HIDDEN_THINKING_LABEL = "Thinking...";
 /** Bounds for the write previous-content LRU cache (entry count and total UTF-8 bytes). */
 const WRITE_EXECUTION_META_LIMIT = 64;
 const WRITE_EXECUTION_META_MAX_BYTES = 4 * 1024 * 1024;
@@ -522,24 +529,58 @@ export default function toolDisplayExtension(pi: ExtensionAPI): void {
     }
     activeBashToolCallIds.clear();
   };
+  const compactGroups = new CompactToolGroupCoordinator();
+  const clearActiveTimers = (): void => {
+    clearActiveBashSpinners();
+    clearCompactTimers();
+  };
+  const syncCompactGroupsFromBranch = (ctx: ExtensionContext): void => {
+    const branch = ctx.sessionManager?.getBranch?.();
+    if (Array.isArray(branch)) {
+      compactGroups.syncBranch(branch);
+    } else {
+      compactGroups.reset();
+    }
+  };
   const catalog = createToolDisplayRenderers(writeExecutionMetaByToolCallId, () => runtimeConfig);
   pi.registerToolRenderer((toolName, next): ToolRenderers => {
     const native = next();
-    return {
+    const full: ToolRenderers = {
       renderCall: wrapToolCallRenderer(
         toolName,
         selectCallRenderer(catalog, toolName, native?.renderCall),
-        runtimeConfig.showRawToolArguments,
+        () => runtimeConfig.showRawToolArguments,
       ),
       renderResult:
         selectResultRenderer(catalog, toolName, native?.renderResult) ??
         (native === undefined ? renderUnregisteredToolResult : undefined),
       renderShell: toolName === "edit" ? "default" : native?.renderShell,
     };
+    return wrapCompactToolRenderers(toolName, full, compactGroups, () => runtimeConfig.compactMode);
   });
 
-  const applyRuntimeConfig = (next: ToolDisplayRuntimeConfig): void => {
+  let appliedCompactThinkingLabel = false;
+  const syncHiddenThinkingLabel = (ctx: ExtensionContext | undefined): void => {
+    const setLabel = ctx?.ui?.setHiddenThinkingLabel;
+    if (typeof setLabel !== "function") return;
+    if (runtimeConfig.compactMode) {
+      setLabel(COMPACT_HIDDEN_THINKING_LABEL);
+      appliedCompactThinkingLabel = true;
+    } else if (appliedCompactThinkingLabel) {
+      setLabel(undefined);
+      appliedCompactThinkingLabel = false;
+    }
+  };
+  const applyRuntimeConfig = (next: ToolDisplayRuntimeConfig, ctx?: ExtensionContext): void => {
+    const changed =
+      next.compactMode !== runtimeConfig.compactMode ||
+      next.compactBashCallRow !== runtimeConfig.compactBashCallRow ||
+      next.showRawToolArguments !== runtimeConfig.showRawToolArguments;
     runtimeConfig = next;
+    syncHiddenThinkingLabel(ctx);
+    if (changed) {
+      compactGroups.invalidateAll();
+    }
   };
   const refreshRuntimeConfig = (ctx: ExtensionContext): void => {
     const loaded = loadToolDisplayRuntimeConfig(agentDir);
@@ -547,7 +588,7 @@ export default function toolDisplayExtension(pi: ExtensionAPI): void {
       ctx.ui.notify(`mpi-tool-display config error (${loaded.path}): ${loaded.error}`, "error");
       return;
     }
-    applyRuntimeConfig(loaded.config);
+    applyRuntimeConfig(loaded.config, ctx);
   };
 
   pi.registerCommand("mpi-tool-display", {
@@ -567,12 +608,21 @@ export default function toolDisplayExtension(pi: ExtensionAPI): void {
         ctx.ui.notify("Usage: /mpi-tool-display config", "error");
         return;
       }
-      await openToolDisplayConfig(ctx, agentDir, applyRuntimeConfig);
+      await openToolDisplayConfig(ctx, agentDir, (next) => applyRuntimeConfig(next, ctx));
     },
   });
 
-  pi.on("session_start", (_event, ctx) => refreshRuntimeConfig(ctx));
+  pi.on("session_start", (_event, ctx) => {
+    refreshRuntimeConfig(ctx);
+    syncCompactGroupsFromBranch(ctx);
+  });
+  pi.on("session_tree", (_event, ctx) => syncCompactGroupsFromBranch(ctx));
+  pi.on("session_compact", (_event, ctx) => syncCompactGroupsFromBranch(ctx));
   pi.on("before_agent_start", (_event, ctx) => refreshRuntimeConfig(ctx));
+  pi.on("message_start", (event) => compactGroups.onMessageStart(event.message));
+  pi.on("message_update", (event) => compactGroups.onMessageUpdate(event.message));
+  pi.on("message_end", (event) => compactGroups.onMessageEnd(event.message));
+  pi.on("agent_end", () => compactGroups.onAgentEnd());
   pi.on("tool_call", (event, ctx) => {
     if (event.toolName === "bash") {
       activeBashToolCallIds.add(event.toolCallId);
@@ -588,15 +638,24 @@ export default function toolDisplayExtension(pi: ExtensionAPI): void {
     }
   });
   pi.on("tool_execution_end", (event) => {
+    stopCompactTimer(event.toolCallId);
     if (event.toolName === "bash") {
       activeBashToolCallIds.delete(event.toolCallId);
       stopBashSpinner(event.toolCallId);
     }
   });
-  pi.on("agent_settled", clearActiveBashSpinners);
-  pi.on("session_shutdown", (event) => {
-    clearActiveBashSpinners();
+  pi.on("agent_settled", () => {
+    clearActiveTimers();
+    compactGroups.onAgentEnd();
+  });
+  pi.on("session_shutdown", (event, ctx) => {
+    clearActiveTimers();
+    compactGroups.reset();
     writeExecutionMetaByToolCallId.clear();
+    if (appliedCompactThinkingLabel) {
+      ctx?.ui?.setHiddenThinkingLabel?.(undefined);
+      appliedCompactThinkingLabel = false;
+    }
     if (event.reason === "reload") disposeAll(epoch);
   });
   registerThinkingLabeling(pi);

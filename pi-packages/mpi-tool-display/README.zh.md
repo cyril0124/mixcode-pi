@@ -49,22 +49,43 @@ bash Find callers of the parser  rg -n parser src | head -30        ok · 0s · 
 
 diff 使用 bars 指示；宽度不小于 120 列时左右分栏，低于 120 列时使用 unified；支持 word wrap 和 Pi 语法高亮。折叠预算中每个内容行只计一次，其换行后的所有终端行均完整保留；分栏中左右配对的一行计一次。表头和 hunk/文件元信息不占预算。余量提示在折叠时统计隐藏的内容行，在展开时统计隐藏的终端行。diff 参数与 bash 失败尾行数（`bashFailureTailLines`）由 `DEFAULT_TOOL_DISPLAY_CONFIG` 定义。原始参数展示另行配置。
 
+### Compact mode
+
+开启 `compactMode` 后，所有工具调用（内置工具、扩展工具、MCP 和历史未注册工具）都会收成单行，并通过 `renderShell: "self"` 渲染。相邻的工具调用只要中间没有插着助手正文、思考块或用户消息，就会合并到同一个紧凑块里，行与行之间不留空行：
+
+```text
+ ok    read   src/config.ts:1-80                                     12ms
+ ok    edit   src/config.ts (+14 -3)                                 48ms
+ run   bash   Run unit tests  bun test pi-packages/...               ~ 3s
+ fail  bash   Build binary (exit 1) · error: Cannot find module ...  2.4s
+ ok    grep   "renderShell" in vendor/pi/                            85ms
+```
+
+- 最左侧固定占 4 列显示状态：`ok  `（成功）、`fail`（失败）或 `run `（执行中）。
+- 工具名最少占 5 列对齐（`read`、`edit`、`write`、`bash`、`grep`、`find`），后面跟单行摘要。失败调用仍保持一行，并在行内附加退出码或首行错误信息。
+- 右侧以 dim 样式显示耗时，优先取 Pi 提供的 `durationMs`（运行中显示实时 `~ <elapsed>`）；历史记录没有 `durationMs` 时直接省略。
+- 启用 `hideThinkingBlock` 时，隐藏的思考块会通过 `ctx.ui.setHiddenThinkingLabel("Thinking...")` 收成单行 `Thinking...`，点击原地展开完整思考；关闭 `compactMode` 后恢复默认展示。
+- 全屏鼠标模式下，光标悬停只高亮当前这一行；点击任一已结束的行会就地展开这一条工具的完整视图（包括 diff、完整 bash 输出和开启后的原始 JSON 参数），再点一次折回单行；按展开快捷键（默认 `ctrl+o`）则会一起展开或折叠整组工具。
+
 ## 配置
 
 运行 `/mpi-tool-display config` 打开全局设置 overlay。用 `j`/`k` 或方向键选中某一项，Enter 切换，Esc 关闭。修改会立即持久化到 `<agentDir>/mpi-tool-display.json`；`<agentDir>` 优先使用 `PI_CODING_AGENT_DIR`，否则默认为 `~/.pi/agent`。
 
 ```json
 {
+  "compactMode": false,
   "showRawToolArguments": false,
   "compactBashCallRow": true
 }
 ```
 
-`compactBashCallRow` 默认为 `true`，用于选择上文的折叠行。关闭后回到两行展示：调用行显示完整命令，结果行显示 `↳ N lines returned • Ctrl+O to expand`（失败时保留 `↳ command failed` 表头和头部预览）。设置面板负责写文件；切换只影响之后渲染的调用，`/reload` 会重建已有行。该开关同时决定 `mpi-bash` 是否要求提供作为 label 来源的 `description` 参数，读取时机见 `pi-packages/mpi-bash/README.md`。
+`compactMode` 默认为 `false`。在设置面板开启或关闭后，当前标签页里已有和新增的工具调用与隐藏思考块都会立即重绘生效，无需 `/reload`。`compactMode` 开启时，即使 `compactBashCallRow` 关闭，`mpi-bash` 也会继续要求 `description` 参数。
+
+`compactBashCallRow` 默认为 `true`，在 `compactMode` 关闭时控制上文的 bash 折叠行。关闭后回到两行展示：调用行显示完整命令，结果行显示 `↳ N lines returned • Ctrl+O to expand`（失败时保留 `↳ command failed` 表头和头部预览）。在设置面板切换后会立即重绘已有行；`mpi-bash` 则在 `session_start` 时读取该开关以决定是否要求 `description` 参数（见 `pi-packages/mpi-bash/README.md`）。
 
 `compactBashCommandHint` 会被接受并忽略：仍带有该键的配置文件照常加载；摘录本身没有开关。
 
-`showRawToolArguments` 默认为 `false`。启用后，每个工具调用保留其专用、原生或标题 fallback 展示，并追加 `JSON.stringify(args, null, 2)`。工具结果不变。当前标签页的后续调用使用新值；`/reload` 会重建已有行。其他标签页在下一次 agent turn 前重新读取配置。
+`showRawToolArguments` 默认为 `false`。启用后，每个工具调用保留其专用、原生或标题 fallback 展示，并追加 `JSON.stringify(args, null, 2)`。工具结果不变。在设置面板切换后会立即重绘当前标签页的已有行与后续调用；其他标签页在下一次 agent turn 前重新读取配置。
 
 参数可能包含凭据、prompt、文件内容或大型 payload。错误 JSON、未知字段和非布尔值会被拒绝；上述被忽略的键是唯一例外。
 

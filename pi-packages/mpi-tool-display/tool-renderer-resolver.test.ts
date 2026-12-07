@@ -101,10 +101,22 @@ test("uses the public renderer resolver without patching ToolExecutionComponent"
       nativeResultSelector,
     );
 
+    // The outer wrapper uses `self` so existing rows can switch between full and compact mode live,
+    // while still framing `edit` in a padded card box when compactMode is off.
     const editRenderers = session.extensionRunner.resolveToolRenderers("edit", () => ({
       renderShell: "self",
     }));
-    assert.equal(editRenderers?.renderShell, "default");
+    assert.equal(editRenderers?.renderShell, "self");
+    const editFramed = renderTool(
+      session,
+      dir,
+      "edit",
+      { path: "src/example.ts", oldText: "old", newText: "new" },
+      { text: "ok", details: { diff: "@@ -1 +1 @@\n-old\n+new", patch: "" } },
+      { renderShell: "self" },
+    );
+    assert.match(editFramed, /edit src\/example\.ts/);
+    assert.match(editFramed, /\n\s*\n/);
 
     const native = renderTool(
       session,

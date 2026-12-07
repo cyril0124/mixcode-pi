@@ -6,12 +6,15 @@ import * as path from "node:path";
 export const TOOL_DISPLAY_CONFIG_FILENAME = "mpi-tool-display.json";
 
 export interface ToolDisplayRuntimeConfig {
+  /** Collapse every tool call to a single status line with dim duration; click or Ctrl+O expands. */
+  compactMode: boolean;
   showRawToolArguments: boolean;
   /** Collapse a finished bash call to one row with a label, command excerpt and status meta. */
   compactBashCallRow: boolean;
 }
 
 export const DEFAULT_TOOL_DISPLAY_RUNTIME_CONFIG: ToolDisplayRuntimeConfig = {
+  compactMode: false,
   showRawToolArguments: false,
   compactBashCallRow: true,
 };
@@ -24,7 +27,7 @@ export type ToolDisplayConfigWriteResult =
   | { ok: true; path: string; config: ToolDisplayRuntimeConfig }
   | { ok: false; path: string; error: string };
 
-const CONFIG_KEYS = new Set(["showRawToolArguments", "compactBashCallRow"]);
+const CONFIG_KEYS = new Set(["compactMode", "showRawToolArguments", "compactBashCallRow"]);
 
 /**
  * Keys the file may carry without being rejected even though no setting reads them, so a
@@ -46,6 +49,10 @@ export function parseToolDisplayRuntimeConfig(raw: unknown): ToolDisplayRuntimeC
       throw new Error(`unknown key ${JSON.stringify(key)}`);
     }
   }
+  const compactMode = source.compactMode;
+  if (compactMode !== undefined && typeof compactMode !== "boolean") {
+    throw new Error(`compactMode must be a boolean, got ${JSON.stringify(compactMode)}`);
+  }
   const value = source.showRawToolArguments;
   if (value !== undefined && typeof value !== "boolean") {
     throw new Error(`showRawToolArguments must be a boolean, got ${JSON.stringify(value)}`);
@@ -55,6 +62,7 @@ export function parseToolDisplayRuntimeConfig(raw: unknown): ToolDisplayRuntimeC
     throw new Error(`compactBashCallRow must be a boolean, got ${JSON.stringify(compact)}`);
   }
   return {
+    compactMode: compactMode ?? DEFAULT_TOOL_DISPLAY_RUNTIME_CONFIG.compactMode,
     showRawToolArguments: value ?? DEFAULT_TOOL_DISPLAY_RUNTIME_CONFIG.showRawToolArguments,
     compactBashCallRow: compact ?? DEFAULT_TOOL_DISPLAY_RUNTIME_CONFIG.compactBashCallRow,
   };

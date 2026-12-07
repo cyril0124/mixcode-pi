@@ -16,7 +16,7 @@ Bash 执行策略：默认超时、前台窗口、到期自动转后台、结束
 
 `mpi-tool-display` 把这个参数作为折叠 bash 行的 label。命令本身原样传给 shell，因此执行、日志和后台通知都不受影响。没有 label 的调用退回到截断后的命令文本。
 
-是否要求该参数取决于对方的 `compactBashCallRow`：会话注册工具时读取 `<agentDir>/mpi-tool-display.json`，只有折叠行开启才要求 `description`。文件不存在说明还没有人改过显示设置，按对方的默认值（开启）处理；文件存在但读不出来或格式不对时不要求，因为那是对方负责校验并报错的配置。关掉折叠行后 bash 注册的仍是 Pi 原本的 schema。每次 `session_start` 都会重新读取该开关，因此 `/reload` 之后同一会话内的后续调用即生效；不重载的会话在下次启动时生效。
+是否要求该参数取决于对方的 `compactBashCallRow` 和 `compactMode`：会话注册工具时读取 `<agentDir>/mpi-tool-display.json`，只要 `compactMode` 或 `compactBashCallRow` 开启就要求 `description`。文件不存在说明还没有人改过显示设置，按对方的默认值（开启）处理；文件存在但读不出来或格式不对时不要求，因为那是对方负责校验并报错的配置。两项都关闭后 bash 注册的仍是 Pi 原本的 schema。每次 `session_start` 都会重新读取这两个开关，因此 `/reload` 之后同一会话内的后续调用即生效；不重载的会话在下次启动时生效。
 
 ## 行为
 

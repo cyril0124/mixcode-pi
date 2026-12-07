@@ -13,8 +13,10 @@ const innerCallComponentByWrapper = new WeakMap<Component, Component>();
 export function wrapToolCallRenderer(
   toolName: string,
   selected: CallRenderer | undefined,
-  showRawToolArguments: boolean,
+  showRawToolArguments: boolean | (() => boolean),
 ): CallRenderer {
+  const readShowRaw =
+    typeof showRawToolArguments === "function" ? showRawToolArguments : () => showRawToolArguments;
   return (args, theme, context) => {
     const previous = context.lastComponent;
     const previousInner = previous
@@ -27,7 +29,7 @@ export function wrapToolCallRenderer(
     const wrapper = new Container();
     wrapper.addChild(inner);
 
-    if (showRawToolArguments) {
+    if (readShowRaw()) {
       const serialized = JSON.stringify(args, null, 2);
       if (serialized) {
         wrapper.addChild(new Spacer(1));

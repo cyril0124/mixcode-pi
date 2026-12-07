@@ -49,6 +49,7 @@ test("missing global config defaults raw tool arguments to off", () => {
 test("global config round-trips every strict boolean with private permissions", () => {
   const dir = tempDir();
   const written = writeToolDisplayRuntimeConfig(dir, {
+    compactMode: true,
     showRawToolArguments: true,
     compactBashCallRow: false,
   });
@@ -57,18 +58,26 @@ test("global config round-trips every strict boolean with private permissions", 
   assert.equal(fs.statSync(written.path).mode & 0o777, 0o600);
   assert.equal(
     fs.readFileSync(written.path, "utf8"),
-    '{\n  "showRawToolArguments": true,\n  "compactBashCallRow": false\n}\n',
+    '{\n  "compactMode": true,\n  "showRawToolArguments": true,\n  "compactBashCallRow": false\n}\n',
   );
 
   const loaded = loadToolDisplayRuntimeConfig(dir);
   assert.equal(loaded.ok, true);
   if (!loaded.ok) return;
   assert.equal(loaded.missing, false);
-  assert.deepEqual(loaded.config, { showRawToolArguments: true, compactBashCallRow: false });
+  assert.deepEqual(loaded.config, {
+    compactMode: true,
+    showRawToolArguments: true,
+    compactBashCallRow: false,
+  });
 });
 
 test("global config rejects malformed JSON, unknown keys, and wrong values", () => {
   assert.throws(() => parseToolDisplayRuntimeConfig({ extra: true }), /unknown key "extra"/);
+  assert.throws(
+    () => parseToolDisplayRuntimeConfig({ compactMode: "yes" }),
+    /compactMode must be a boolean/,
+  );
   assert.throws(
     () => parseToolDisplayRuntimeConfig({ showRawToolArguments: "yes" }),
     /must be a boolean/,
@@ -80,8 +89,14 @@ test("global config rejects malformed JSON, unknown keys, and wrong values", () 
   // An absent key keeps its default instead of failing.
   assert.deepEqual(parseToolDisplayRuntimeConfig({}), DEFAULT_TOOL_DISPLAY_RUNTIME_CONFIG);
   assert.deepEqual(parseToolDisplayRuntimeConfig({ compactBashCallRow: false }), {
+    compactMode: false,
     showRawToolArguments: false,
     compactBashCallRow: false,
+  });
+  assert.deepEqual(parseToolDisplayRuntimeConfig({ compactMode: true }), {
+    compactMode: true,
+    showRawToolArguments: false,
+    compactBashCallRow: true,
   });
 
   const dir = tempDir();
@@ -104,7 +119,11 @@ test("a config file carrying the ignored excerpt key still loads", () => {
     const loaded = loadToolDisplayRuntimeConfig(dir);
     assert.equal(loaded.ok, true, `value ${value} must load`);
     if (!loaded.ok) continue;
-    assert.deepEqual(loaded.config, { showRawToolArguments: false, compactBashCallRow: true });
+    assert.deepEqual(loaded.config, {
+      compactMode: false,
+      showRawToolArguments: false,
+      compactBashCallRow: true,
+    });
   }
 
   // A file carrying nothing but the ignored key loads with every live default.
@@ -126,6 +145,7 @@ test("config overlay lists every setting and toggles the selected one", () => {
     },
     configPath: "/tmp/agent/mpi-tool-display.json",
     initial: {
+      compactMode: false,
       showRawToolArguments: false,
       compactBashCallRow: true,
     },
@@ -138,37 +158,50 @@ test("config overlay lists every setting and toggles the selected one", () => {
 
   const initial = stripAnsi(view.render(80).join("\n"));
   assert.match(initial, /^┌.*Tool Display.*┐$/m);
-  assert.match(initial, /› Compact bash call row {4}on/);
+  assert.match(initial, /› Compact mode\s+off/);
+  assert.match(initial, /Compact bash call row\s+on/);
   assert.match(initial, /Raw tool arguments\s+off/);
   assert.doesNotMatch(
     initial,
     /Command excerpt\s+o(n|ff)/,
     "the ignored key has no row of its own",
   );
-  assert.match(initial, /One row per finished bash call/);
+  assert.match(initial, /One row per tool/);
   assert.match(initial, /\/tmp\/agent\/mpi-tool-display\.json/);
   assert.match(initial, /Esc close/);
 
-  // Enter toggles the selected row only.
+  // Enter toggles Compact mode only.
   view.handleInput("\r");
-  assert.deepEqual(changes, [{ showRawToolArguments: false, compactBashCallRow: false }]);
-  assert.match(stripAnsi(view.render(80).join("\n")), /› Compact bash call row {4}off/);
+  assert.deepEqual(changes, [
+    { compactMode: true, showRawToolArguments: false, compactBashCallRow: true },
+  ]);
+  assert.match(stripAnsi(view.render(80).join("\n")), /› Compact mode\s+on/);
+
+  // j reaches Compact bash call row and Enter toggles it.
+  view.handleInput("j");
+  assert.match(stripAnsi(view.render(80).join("\n")), /› Compact bash call row\s+on/);
+  assert.match(stripAnsi(view.render(80).join("\n")), /One row per finished bash call/);
+  view.handleInput("\r");
+  assert.equal(changes.length, 2);
+  assert.equal(changes[1]!.compactMode, true);
+  assert.equal(changes[1]!.compactBashCallRow, false);
+  assert.match(stripAnsi(view.render(80).join("\n")), /› Compact bash call row\s+off/);
 
   // j/down reaches the debug row and reveals its warning.
   view.handleInput("j");
-  const second = stripAnsi(view.render(80).join("\n"));
-  assert.match(second, /› Raw tool arguments\s+off/);
-  assert.match(second, /may expose secrets/);
+  const third = stripAnsi(view.render(80).join("\n"));
+  assert.match(third, /› Raw tool arguments\s+off/);
+  assert.match(third, /may expose secrets/);
 
   view.handleInput("\r");
-  assert.equal(changes.length, 2);
-  assert.equal(changes[1]!.showRawToolArguments, true);
-  assert.equal(changes[1]!.compactBashCallRow, false, "the first toggle survives the second");
+  assert.equal(changes.length, 3);
+  assert.equal(changes[2]!.showRawToolArguments, true);
+  assert.equal(changes[2]!.compactBashCallRow, false, "earlier toggles survive later ones");
   assert.match(stripAnsi(view.render(80).join("\n")), /› Raw tool arguments\s+on/);
 
   // Wrapping selection keeps every row reachable.
   view.handleInput("j");
-  assert.match(stripAnsi(view.render(80).join("\n")), /› Compact bash call row {4}off/);
+  assert.match(stripAnsi(view.render(80).join("\n")), /› Compact mode\s+on/);
   view.handleInput("k");
   assert.match(stripAnsi(view.render(80).join("\n")), /› Raw tool arguments\s+on/);
 
@@ -184,6 +217,7 @@ test("config overlay restores the visible value when persistence fails", () => {
     done: () => undefined,
     configPath: "/tmp/agent/mpi-tool-display.json",
     initial: {
+      compactMode: false,
       showRawToolArguments: false,
       compactBashCallRow: true,
     },
@@ -193,5 +227,5 @@ test("config overlay restores the visible value when persistence fails", () => {
 
   view.handleInput(" ");
   assert.deepEqual(errors, ["disk full"]);
-  assert.match(stripAnsi(view.render(80).join("\n")), /\boff\b/);
+  assert.match(stripAnsi(view.render(80).join("\n")), /› Compact mode\s+off/);
 });

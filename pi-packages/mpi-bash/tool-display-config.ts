@@ -13,6 +13,7 @@ import * as path from "node:path";
 
 export const TOOL_DISPLAY_CONFIG_FILENAME = "mpi-tool-display.json";
 
+const COMPACT_MODE_KEY = "compactMode";
 const COMPACT_BASH_CALL_ROW_KEY = "compactBashCallRow";
 
 /**
@@ -20,6 +21,7 @@ const COMPACT_BASH_CALL_ROW_KEY = "compactBashCallRow";
  * key has no setting; the owner accepts it, so a file carrying it stays valid.
  */
 const KNOWN_KEYS = new Set([
+  COMPACT_MODE_KEY,
   "showRawToolArguments",
   COMPACT_BASH_CALL_ROW_KEY,
   "compactBashCommandHint",
@@ -54,7 +56,10 @@ export function compactBashCallRowEnabled(agentDir: string): boolean {
   for (const key of Object.keys(record)) {
     if (!KNOWN_KEYS.has(key)) return false;
   }
-  const value = record[COMPACT_BASH_CALL_ROW_KEY];
-  if (value === undefined) return true;
-  return value === true;
+  const compactMode = record[COMPACT_MODE_KEY];
+  if (compactMode !== undefined && typeof compactMode !== "boolean") return false;
+  const compactBash = record[COMPACT_BASH_CALL_ROW_KEY];
+  if (compactBash !== undefined && typeof compactBash !== "boolean") return false;
+  if (compactMode === true) return true;
+  return compactBash ?? true;
 }

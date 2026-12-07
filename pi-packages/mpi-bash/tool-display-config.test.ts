@@ -27,7 +27,7 @@ test("an absent display config keeps the compact row's label requirement on", ()
 test("a config the display panel wrote keeps the label requirement", () => {
   // The panel writes every key that package accepts, so the mirror has to accept them too.
   withAgentDir(
-    '{"showRawToolArguments": false, "compactBashCallRow": true, "compactBashCommandHint": true}\n',
+    '{"compactMode": false, "showRawToolArguments": false, "compactBashCallRow": true, "compactBashCommandHint": true}\n',
     (agentDir) => {
       assert.equal(compactBashCallRowEnabled(agentDir), true);
     },
@@ -37,6 +37,13 @@ test("a config the display panel wrote keeps the label requirement", () => {
 test("the display config decides the requirement", () => {
   withAgentDir('{"compactBashCallRow": false}\n', (agentDir) => {
     assert.equal(compactBashCallRowEnabled(agentDir), false, "an explicit off drops the label");
+  });
+  withAgentDir('{"compactMode": true, "compactBashCallRow": false}\n', (agentDir) => {
+    assert.equal(
+      compactBashCallRowEnabled(agentDir),
+      true,
+      "global compact mode also displays the bash label",
+    );
   });
   withAgentDir('{"showRawToolArguments": true, "compactBashCallRow": true}\n', (agentDir) => {
     assert.equal(compactBashCallRowEnabled(agentDir), true);
@@ -55,7 +62,13 @@ test("an unreadable or malformed display config leaves the requirement off", () 
   withAgentDir('{"compactBashCallRow": true, "bogus": 1}', (agentDir) => {
     assert.equal(compactBashCallRowEnabled(agentDir), false);
   });
-  for (const config of ["", "{", '["compactBashCallRow"]', '{"compactBashCallRow": "yes"}']) {
+  for (const config of [
+    "",
+    "{",
+    '["compactBashCallRow"]',
+    '{"compactBashCallRow": "yes"}',
+    '{"compactMode": "yes"}',
+  ]) {
     withAgentDir(config, (agentDir) => {
       assert.equal(
         compactBashCallRowEnabled(agentDir),

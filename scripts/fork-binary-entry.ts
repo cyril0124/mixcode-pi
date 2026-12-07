@@ -170,6 +170,9 @@ import toolDisplayDiffRenderer from "../pi-packages/mpi-tool-display/diff-render
 import toolDisplayBashDisplay from "../pi-packages/mpi-tool-display/bash-display.ts" with {
   type: "text",
 };
+import toolDisplayCompactMode from "../pi-packages/mpi-tool-display/compact-mode.ts" with {
+  type: "text",
+};
 import toolDisplayDisposable from "../pi-packages/mpi-tool-display/disposable.ts" with {
   type: "text",
 };
@@ -630,6 +633,7 @@ await materializeBinaryRuntimeAssets(runtimeDir, {
       "pending-diff-preview.ts": toolDisplayPendingDiffPreview,
       "diff-renderer.ts": toolDisplayDiffRenderer,
       "bash-display.ts": toolDisplayBashDisplay,
+      "compact-mode.ts": toolDisplayCompactMode,
       "disposable.ts": toolDisplayDisposable,
       "tool-summaries.ts": toolDisplayToolSummaries,
       "thinking-label.ts": toolDisplayThinkingLabel,
