@@ -21,18 +21,19 @@ Up to **3 invisible continues** (hidden custom marker, filtered out of LLM conte
 of continues sent this session:
 
 ```text
-error-continue: on · total 7
-error-continue: on · invisible 1/3 · total 7
-error-continue: on · visible 2/5 · total 8
-error-continue: on · mid-work · total 9
+ec
+ec (7)
+ec inv 1/3 (7)
+ec vis 2/5 (8)
+ec mid (9)
 ```
 
-`invisible N/3` and `visible N/5` describe the current error-retry phase. `mid-work` identifies the
-`continue` wait. `total N` counts only continues actually sent; waiting, timeout,
+`inv N/3` and `vis N/5` describe the current error-retry phase. `mid` identifies the
+`continue` wait. `(N)` counts only continues actually sent and is omitted when 0; waiting, timeout,
 Esc/No cancellation, and external abort do not increase it.
 
 Three successful tool executions within one `turn` reset `invisibleUsed` and `visibleUsed` while keeping
-`total N`. A tool execution is successful when its public `tool_execution_end` event has `isError: false`.
+`(N)`. A tool execution is successful when its public `tool_execution_end` event has `isError: false`.
 The consecutive-success count resets at `turn_start`, on a failed tool, and when the session/user flow is
 reset.
 
@@ -74,7 +75,7 @@ Each continue shows a confirm dialog before sending:
 | `Yes` | Send immediately, skipping the rest of the countdown |
 | `Esc` or `No` | Cancel. Error backoff: reset the phase counters and stop this retry loop. Mid-work: skip this one send |
 
-Cancelling never disables the extension: the status bar keeps `error-continue: on · total N`,
+Cancelling never disables the extension: the status bar keeps `ec` (or `ec (N)` when `N > 0`),
 clears the current phase, and `N` is not incremented. The next settle that qualifies starts a fresh
 phase at invisible 1/3. Use `/error-continue off` to disable it for the session.
 

@@ -8,7 +8,7 @@ export const STATE_CUSTOM_TYPE = "mpi-error-continue:state";
 export const VISIBLE_CONTINUE_TEXT = "continue";
 export const MIDWORK_CONTINUE_TEXT = "continue";
 export const STATUS_KEY = "error-continue";
-export const STATUS_PREFIX = "error-continue: on";
+export const STATUS_PREFIX = "ec";
 export const COMMAND_NAME = "error-continue";
 /** Floor for the cancellable confirm window: a 1s dialog is not clickable. */
 export const MIN_CONFIRM_MS = 5000;
@@ -257,14 +257,16 @@ export function createErrorContinueExtension(options: ErrorContinueOptions = {})
       }
       const phase =
         retryPhase === "invisible"
-          ? `invisible ${invisibleUsed}/${MAX_INVISIBLE}`
+          ? `inv ${invisibleUsed}/${MAX_INVISIBLE}`
           : retryPhase === "visible"
-            ? `visible ${visibleUsed}/${MAX_VISIBLE}`
+            ? `vis ${visibleUsed}/${MAX_VISIBLE}`
             : retryPhase === "mid-work"
-              ? "mid-work"
+              ? "mid"
               : undefined;
-      const progress = phase ? ` · ${phase}` : "";
-      ctx.ui.setStatus(STATUS_KEY, `${STATUS_PREFIX}${progress} · total ${retryCount}`);
+      const parts = [STATUS_PREFIX];
+      if (phase) parts.push(phase);
+      if (retryCount > 0) parts.push(`(${retryCount})`);
+      ctx.ui.setStatus(STATUS_KEY, parts.join(" "));
     };
 
     const noteRetry = (ctx: {

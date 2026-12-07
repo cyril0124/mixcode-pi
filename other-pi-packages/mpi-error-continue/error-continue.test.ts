@@ -28,7 +28,10 @@ import {
 type Handler = (event: any, ctx: ExtensionContext) => unknown;
 
 function statusText(total: number, phase?: string) {
-  return `${STATUS_PREFIX}${phase ? ` · ${phase}` : ""} · total ${total}`;
+  const parts = [STATUS_PREFIX];
+  if (phase) parts.push(phase);
+  if (total > 0) parts.push(`(${total})`);
+  return parts.join(" ");
 }
 
 function createHarness(options?: { gate?: ContinueGate; initialBranch?: unknown[] }) {
@@ -205,12 +208,13 @@ test("readEnabledFromBranch defaults on and uses latest state entry", () => {
   );
 });
 
-test("session_start shows status (0); shutdown clears it", async () => {
+test("session_start shows compact status without zero count; shutdown clears it", async () => {
+  assert.equal(STATUS_PREFIX, "ec");
   const harness = createHarness();
   await harness.emit("session_start");
   assert.deepEqual(harness.statuses.at(-1), {
     key: STATUS_KEY,
-    text: statusText(0),
+    text: "ec",
   });
   await harness.emit("session_shutdown");
   assert.deepEqual(harness.statuses.at(-1), {
@@ -230,9 +234,13 @@ test("error settle sends one invisible continue with confirm window and status (
   assert.equal(harness.sent[0]?.payload.display, false);
   assert.deepEqual(harness.sent[0]?.options, { triggerTurn: true, deliverAs: "followUp" });
   assert.deepEqual(harness.delays, [MIN_CONFIRM_MS]);
+  assert.deepEqual(harness.statuses.at(-2), {
+    key: STATUS_KEY,
+    text: "ec inv 1/3",
+  });
   assert.deepEqual(harness.statuses.at(-1), {
     key: STATUS_KEY,
-    text: statusText(1, "invisible 1/3"),
+    text: "ec inv 1/3 (1)",
   });
 });
 
@@ -268,7 +276,7 @@ test("MAX_INVISIBLE + MAX_VISIBLE error settles send all continues; extra sends 
   assert.deepEqual(harness.delays, [5000, 5000, 5000, 5000, 5000, 5000, 8000, 16000]);
   assert.deepEqual(harness.statuses.at(-1), {
     key: STATUS_KEY,
-    text: statusText(MAX_INVISIBLE + MAX_VISIBLE, "visible 5/5"),
+    text: statusText(MAX_INVISIBLE + MAX_VISIBLE, "vis 5/5"),
   });
 
   const before = harness.sent.length;
@@ -287,7 +295,7 @@ test("three successful tools in one turn reset retry phase counters", async () =
   await errorSettle(harness, "before-tools");
   assert.deepEqual(harness.statuses.at(-1), {
     key: STATUS_KEY,
-    text: statusText(1, "invisible 1/3"),
+    text: statusText(1, "inv 1/3"),
   });
 
   await harness.emit("turn_start");
@@ -295,7 +303,7 @@ test("three successful tools in one turn reset retry phase counters", async () =
   await harness.emit("tool_execution_end", successfulToolResult());
   assert.deepEqual(harness.statuses.at(-1), {
     key: STATUS_KEY,
-    text: statusText(1, "invisible 1/3"),
+    text: statusText(1, "inv 1/3"),
   });
   await harness.emit("tool_execution_end", successfulToolResult());
   assert.deepEqual(harness.statuses.at(-1), {
@@ -306,7 +314,7 @@ test("three successful tools in one turn reset retry phase counters", async () =
   await errorSettle(harness, "after-tools");
   assert.deepEqual(harness.statuses.at(-1), {
     key: STATUS_KEY,
-    text: statusText(2, "invisible 1/3"),
+    text: statusText(2, "inv 1/3"),
   });
 });
 
@@ -317,7 +325,7 @@ test("successful settle resets phase counters but keeps cumulative status count"
   assert.equal(harness.sent.length, 1);
   assert.deepEqual(harness.statuses.at(-1), {
     key: STATUS_KEY,
-    text: statusText(1, "invisible 1/3"),
+    text: statusText(1, "inv 1/3"),
   });
   await stopSettle(harness);
   await errorSettle(harness, "after-success");
@@ -325,7 +333,7 @@ test("successful settle resets phase counters but keeps cumulative status count"
   assert.equal(harness.sent.at(-1)?.kind, "message");
   assert.deepEqual(harness.statuses.at(-1), {
     key: STATUS_KEY,
-    text: statusText(2, "invisible 1/3"),
+    text: statusText(2, "inv 1/3"),
   });
   assert.deepEqual(harness.delays, [5000, 5000]);
 });
@@ -341,7 +349,7 @@ test("failed tool breaks the in-turn success streak", async () => {
   await harness.emit("tool_execution_end", successfulToolResult());
   assert.deepEqual(harness.statuses.at(-1), {
     key: STATUS_KEY,
-    text: statusText(1, "invisible 1/3"),
+    text: statusText(1, "inv 1/3"),
   });
   await harness.emit("tool_execution_end", successfulToolResult());
   assert.deepEqual(harness.statuses.at(-1), {
@@ -412,7 +420,7 @@ test("user abort resets phase counters but keeps session retry count", async () 
   assert.deepEqual(harness.delays, [MIN_CONFIRM_MS]);
   assert.deepEqual(harness.statuses.at(-1), {
     key: STATUS_KEY,
-    text: statusText(1, "invisible 1/3"),
+    text: statusText(1, "inv 1/3"),
   });
 
   harness.abort();
@@ -426,7 +434,7 @@ test("user abort resets phase counters but keeps session retry count", async () 
   assert.deepEqual(harness.delays, [MIN_CONFIRM_MS, MIN_CONFIRM_MS]);
   assert.deepEqual(harness.statuses.at(-1), {
     key: STATUS_KEY,
-    text: statusText(2, "invisible 1/3"),
+    text: statusText(2, "inv 1/3"),
   });
 });
 
@@ -455,7 +463,7 @@ test("empty response settle (stop, no content) sends invisible continue", async 
   assert.deepEqual(harness.delays, [MIN_CONFIRM_MS]);
   assert.deepEqual(harness.statuses.at(-1), {
     key: STATUS_KEY,
-    text: statusText(1, "invisible 1/3"),
+    text: statusText(1, "inv 1/3"),
   });
 });
 
@@ -501,7 +509,7 @@ test("mid-work stop ending in thinking sends continue", async () => {
   assert.deepEqual(harness.sent[0]?.options, { deliverAs: "followUp" });
   assert.deepEqual(harness.statuses.at(-1), {
     key: STATUS_KEY,
-    text: statusText(1, "mid-work"),
+    text: statusText(1, "mid"),
   });
 });
 
@@ -553,7 +561,7 @@ test("each mid-work stop sends its own continue and counts status", async () => 
   assert.ok(harness.sent.every((s) => s.kind === "user" && s.payload === MIDWORK_CONTINUE_TEXT));
   assert.deepEqual(harness.statuses.at(-1), {
     key: STATUS_KEY,
-    text: statusText(2, "mid-work"),
+    text: statusText(2, "mid"),
   });
 });
 
@@ -645,7 +653,7 @@ test("reset clears retry counters without disabling the extension", async () => 
   await errorSettle(harness, "before-reset");
   assert.deepEqual(harness.statuses.at(-1), {
     key: STATUS_KEY,
-    text: statusText(1, "invisible 1/3"),
+    text: statusText(1, "inv 1/3"),
   });
 
   await harness.runCommand("reset");
@@ -656,7 +664,7 @@ test("reset clears retry counters without disabling the extension", async () => 
   assert.equal(harness.sent.length, 2);
   assert.deepEqual(harness.statuses.at(-1), {
     key: STATUS_KEY,
-    text: statusText(1, "invisible 1/3"),
+    text: statusText(1, "inv 1/3"),
   });
 });
 

@@ -20,17 +20,17 @@
 然后最多发送 **5 次可见的** `continue` 用户提示。状态栏显示当前阶段和本会话累计发送次数：
 
 ```text
-error-continue: on · total 7
-error-continue: on · invisible 1/3 · total 7
-error-continue: on · visible 2/5 · total 8
-error-continue: on · mid-work · total 9
+ec
+ec (7)
+ec inv 1/3 (7)
+ec vis 2/5 (8)
+ec mid (9)
 ```
 
-`invisible N/3` 和 `visible N/5` 表示当前错误重试阶段。
-`mid-work` 表示正在等待发送 `continue`。
-`total N` 只统计实际发送的继续；等待、超时、Esc/No 取消和外部中止均不增加计数。
+`inv N/3` 和 `vis N/5` 表示当前错误重试阶段，`mid` 表示正在等待发送 `continue`。
+`(N)` 只统计实际发送的继续次数，为 0 时不显示；等待、超时、Esc/No 取消和外部中止均不增加计数。
 
-同一个 `turn` 内连续 3 个成功的工具执行会清零 `invisibleUsed` 和 `visibleUsed`，但保留 `total N`。
+同一个 `turn` 内连续 3 个成功的工具执行会清零 `invisibleUsed` 和 `visibleUsed`，但保留 `(N)` 计数。
 公开的 `tool_execution_end` 事件中 `isError: false` 表示工具执行成功。连续成功计数会在
 `turn_start`、工具失败以及会话/用户流程重置时清零。
 
@@ -72,7 +72,7 @@ turn_start / 工具失败 / 新用户消息 ────────────
 | `Yes` | 立即发送，跳过剩余倒计时 |
 | `Esc` 或 `No` | 取消。错误退避会重置阶段计数并停止当前重试循环；工作中断会跳过本次发送 |
 
-取消不会禁用扩展：状态栏保留 `error-continue: on · total N`，
+取消不会禁用扩展：状态栏保留 `ec`（累计大于 0 时为 `ec (N)`），
 清除当前阶段，且 `N` 不增加。下一次符合条件的稳定事件会从 invisible 1/3 重新开始。
 使用 `/error-continue off` 可在本会话中禁用扩展。
 
