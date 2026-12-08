@@ -2,13 +2,14 @@
 
 [English](README.md)
 
-MixCode 直接使用 [Pi fork](vendor/pi) 作为 CLI 与交互宿主。当前仓库负责单文件二进制的构建、安装，以及 [`pi-packages/`](pi-packages/) 中的 23 个内置扩展。Git 子模块锁定 fork 提交；仓库不再维护另一套宿主实现或 Pi 包补丁。
+MixCode 直接使用 [Pi fork](vendor/pi) 作为 CLI 与交互宿主。当前仓库负责单文件二进制的构建、安装，以及 [`pi-packages/`](pi-packages/) 中的 24 个内置扩展。Git 子模块锁定 fork 提交；仓库不再维护另一套宿主实现或 Pi 包补丁。
 
 ## 核心亮点
 
 - **只安装一个可执行文件。** `install.sh` 仅在所选 `bin/` 安装一个可执行文件（默认名为 `mpi`）；Bun、Node/npm 只在构建时需要。
 - **直接使用 fork 的多标签工作区。** Tab、会话、主题和批处理由固定版本的 fork 提供，不再运行另一套 UI。
-- **内置扩展。** 单文件内嵌 23 个 `mpi-*` 包、技能以及 fork 所需的文档、示例和运行资源。
+- **内置扩展。** 单文件内嵌 24 个 `mpi-*` 包、技能以及 fork 所需的文档、示例和运行资源。
+- **多标签页协作。** 支持 `@tab` 补全当前实例的其他标签页并注入隐藏引用上下文，配套内置 `mpi-ctl` 技能使用 `mpi status` / `mpi ctl`。[详情](pi-packages/mpi-ctl/README.zh.md)。
 - **Codex 中转 provider。** 使用本地 Codex 凭据，为中转服务的 Codex 风格端点提供 `codex-relay` provider。[配置](pi-packages/mpi-codex-relay/README.zh.md)。
 - **路径选择器。** 用 `/fzf` 在光标处插入文件或目录的相对路径。[用法](pi-packages/mpi-fzf/README.zh.md)。
 - **提示词历史。** `/prompt-history` 搜索时实时为匹配文字加底色。[用法](pi-packages/mpi-prompt-history/README.zh.md)。

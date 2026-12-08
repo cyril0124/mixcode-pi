@@ -2,13 +2,14 @@
 
 [中文文档](README.zh.md)
 
-MixCode runs the [Pi fork](vendor/pi) as its CLI and interactive host. This repository owns the single-binary build, installer, and 23 built-in extensions in [`pi-packages/`](pi-packages/). The fork revision is pinned by the Git submodule; this repository no longer carries a second host implementation or Pi package patches.
+MixCode runs the [Pi fork](vendor/pi) as its CLI and interactive host. This repository owns the single-binary build, installer, and 24 built-in extensions in [`pi-packages/`](pi-packages/). The fork revision is pinned by the Git submodule; this repository no longer carries a second host implementation or Pi package patches.
 
 ## Highlights
 
 - **One installed executable.** `install.sh` places one executable (named `mpi` by default) in the selected `bin/` directory; Bun and Node/npm are build dependencies, not runtime requirements.
 - **Fork-native multi-tab workspace.** Tabs, sessions, themes, and batch execution run in the pinned fork rather than a separate UI.
-- **Built-in extensions.** The executable embeds 23 `mpi-*` packages, their skills, and the fork's runtime documentation, examples, and assets.
+- **Built-in extensions.** The executable embeds 24 `mpi-*` packages, their skills, and the fork's runtime documentation, examples, and assets.
+- **Agent tab collaboration.** `@tab` mentions autocomplete live peer tabs and inject hidden reference context paired with the built-in `mpi-ctl` skill for `mpi status` / `mpi ctl`. [Details](pi-packages/mpi-ctl/README.md).
 - **Codex relay provider.** Adds the `codex-relay` provider for a relay's Codex-style endpoint using local Codex credentials. [Setup](pi-packages/mpi-codex-relay/README.md).
 - **Path picker.** Use `/fzf` to insert a relative file or directory path at the cursor. [Usage](pi-packages/mpi-fzf/README.md).
 - **Prompt history.** `/prompt-history` adds a highlight background to matching text as you search. [Usage](pi-packages/mpi-prompt-history/README.md).

@@ -1,0 +1,17 @@
+{
+  "name": "mpi-ctl",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Agent Tab collaboration: mpi-ctl skill plus @tab autocomplete and hidden reference context.",
+  "keywords": [
+    "pi-package"
+  ],
+  "pi": {
+    "extensions": [
+      "./index.ts"
+    ],
+    "skills": [
+      "./skills"
+    ]
+  }
+}

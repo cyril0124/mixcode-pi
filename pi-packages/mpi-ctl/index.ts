@@ -1,0 +1,126 @@
+// +---------------------------------------------------------------------------+
+// |  mpi-ctl extension                                                        |
+// |  Exposes the mpi-ctl skill via resources_discover and adds @tab           |
+// |  autocomplete + hidden <mpi-tab-references> injection without host edits. |
+// +---------------------------------------------------------------------------+
+import * as path from "node:path";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import {
+  createTabCompletionWrapper,
+  isMixCodeHost,
+  readCurrentInstanceTabs,
+  resolveTabReferences,
+  TAB_REFERENCES_CUSTOM_TYPE,
+} from "./tab-refs-core.js";
+
+const SKILLS_DIR = path.join(import.meta.dirname, "skills");
+const SKILL_PATH = path.join(SKILLS_DIR, "mpi-ctl", "SKILL.md");
+
+function extractUserMessageText(
+  content: string | ReadonlyArray<{ type: string; text?: string }>,
+): string {
+  if (typeof content === "string") return content;
+  return content.map((part) => (part.type === "text" && part.text ? part.text : "")).join("\n");
+}
+
+export default function mpiCtlExtension(pi: ExtensionAPI): void {
+  let autocompleteRegistered = false;
+
+  const readPeerTabs = (ctx: ExtensionContext) => {
+    if (!isMixCodeHost()) return Promise.resolve([]);
+    return readCurrentInstanceTabs({
+      excludeSessionId: ctx.sessionManager.getSessionId(),
+    });
+  };
+
+  pi.on("resources_discover", () => ({
+    skillPaths: [SKILLS_DIR],
+  }));
+
+  pi.on("session_start", (_event, ctx) => {
+    if (!isMixCodeHost() || autocompleteRegistered) return;
+    autocompleteRegistered = true;
+    ctx.ui.addAutocompleteProvider((base) =>
+      createTabCompletionWrapper(base, () => readPeerTabs(ctx)),
+    );
+  });
+
+  pi.on("input", async (event, ctx) => {
+    if (!isMixCodeHost() || event.source !== "interactive" || !event.text.includes("@")) return;
+    const tabs = await readPeerTabs(ctx);
+    const result = await resolveTabReferences(event.text, tabs, {
+      cwd: ctx.cwd,
+      skillPath: SKILL_PATH,
+      excludeSessionId: ctx.sessionManager.getSessionId(),
+    });
+    if (result.kind !== "error") return;
+    ctx.ui.notify(result.message, "error");
+    ctx.ui.setEditorText(event.text);
+    return { action: "handled" };
+  });
+
+  pi.on("before_agent_start", async (event, ctx) => {
+    if (!isMixCodeHost()) return;
+    if (event.messageType !== "user") return;
+    if (!event.prompt.includes("@")) return;
+    const tabs = await readPeerTabs(ctx);
+    const result = await resolveTabReferences(event.prompt, tabs, {
+      cwd: ctx.cwd,
+      skillPath: SKILL_PATH,
+      excludeSessionId: ctx.sessionManager.getSessionId(),
+    });
+    if (result.kind !== "ok") return;
+    return {
+      message: {
+        customType: TAB_REFERENCES_CUSTOM_TYPE,
+        content: result.content,
+        display: false,
+      },
+    };
+  });
+
+  pi.on("context", async (event, ctx) => {
+    if (!isMixCodeHost()) return;
+    const hasMention = event.messages.some(
+      (message) => message.role === "user" && extractUserMessageText(message.content).includes("@"),
+    );
+    if (!hasMention) return;
+
+    const existingBlocks = new Set(
+      event.messages.flatMap((message) =>
+        message.role === "custom" &&
+        message.customType === TAB_REFERENCES_CUSTOM_TYPE &&
+        typeof message.content === "string"
+          ? [message.content]
+          : [],
+      ),
+    );
+    const tabs = await readPeerTabs(ctx);
+    if (tabs.length === 0) return;
+
+    const messages: typeof event.messages = [];
+    let changed = false;
+    for (const message of event.messages) {
+      messages.push(message);
+      if (message.role !== "user") continue;
+      const text = extractUserMessageText(message.content);
+      if (!text.includes("@")) continue;
+      const result = await resolveTabReferences(text, tabs, {
+        cwd: ctx.cwd,
+        skillPath: SKILL_PATH,
+        excludeSessionId: ctx.sessionManager.getSessionId(),
+      });
+      if (result.kind !== "ok" || existingBlocks.has(result.content)) continue;
+      existingBlocks.add(result.content);
+      messages.push({
+        role: "custom",
+        customType: TAB_REFERENCES_CUSTOM_TYPE,
+        content: result.content,
+        display: false,
+        timestamp: message.timestamp,
+      });
+      changed = true;
+    }
+    if (changed) return { messages };
+  });
+}
