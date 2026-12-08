@@ -14,7 +14,7 @@ export interface ToolDisplayRuntimeConfig {
 }
 
 export const DEFAULT_TOOL_DISPLAY_RUNTIME_CONFIG: ToolDisplayRuntimeConfig = {
-  compactMode: false,
+  compactMode: true,
   showRawToolArguments: false,
   compactBashCallRow: true,
 };

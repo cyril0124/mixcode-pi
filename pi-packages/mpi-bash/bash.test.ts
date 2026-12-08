@@ -1006,7 +1006,7 @@ test("session_start registers bash with a required description while the compact
 });
 
 test("turning the compact row off leaves Pi's own schema alone", async () => {
-  const bash = await registerBash('{"compactBashCallRow": false}\n');
+  const bash = await registerBash('{"compactMode": false, "compactBashCallRow": false}\n');
   const reference = createBashToolDefinition(process.cwd(), {});
   const parameters = bash.parameters as ParameterSchema;
 

@@ -35,8 +35,22 @@ test("a config the display panel wrote keeps the label requirement", () => {
 });
 
 test("the display config decides the requirement", () => {
+  withAgentDir('{"compactMode": false, "compactBashCallRow": false}\n', (agentDir) => {
+    assert.equal(compactBashCallRowEnabled(agentDir), false, "turning both off drops the label");
+  });
   withAgentDir('{"compactBashCallRow": false}\n', (agentDir) => {
-    assert.equal(compactBashCallRowEnabled(agentDir), false, "an explicit off drops the label");
+    assert.equal(
+      compactBashCallRowEnabled(agentDir),
+      true,
+      "omitted compactMode defaults to on and still displays the bash label",
+    );
+  });
+  withAgentDir('{"compactMode": false}\n', (agentDir) => {
+    assert.equal(
+      compactBashCallRowEnabled(agentDir),
+      true,
+      "omitted compactBashCallRow defaults to on and still displays the bash label",
+    );
   });
   withAgentDir('{"compactMode": true, "compactBashCallRow": false}\n', (agentDir) => {
     assert.equal(

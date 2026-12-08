@@ -73,13 +73,13 @@ diff 使用 bars 指示；宽度不小于 120 列时左右分栏，低于 120 �
 
 ```json
 {
-  "compactMode": false,
+  "compactMode": true,
   "showRawToolArguments": false,
   "compactBashCallRow": true
 }
 ```
 
-`compactMode` 默认为 `false`。在设置面板开启或关闭后，当前标签页里已有和新增的工具调用与隐藏思考块都会立即重绘生效，无需 `/reload`。`compactMode` 开启时，即使 `compactBashCallRow` 关闭，`mpi-bash` 也会继续要求 `description` 参数。
+`compactMode` 默认为 `true`。在设置面板开启或关闭后，当前标签页里已有和新增的工具调用与隐藏思考块都会立即重绘生效，无需 `/reload`。`compactMode` 开启时，即使 `compactBashCallRow` 关闭，`mpi-bash` 也会继续要求 `description` 参数。
 
 `compactBashCallRow` 默认为 `true`，在 `compactMode` 关闭时控制上文的 bash 折叠行。关闭后回到两行展示：调用行显示完整命令，结果行显示 `↳ N lines returned • Ctrl+O to expand`（失败时保留 `↳ command failed` 表头和头部预览）。在设置面板切换后会立即重绘已有行；`mpi-bash` 则在 `session_start` 时读取该开关以决定是否要求 `description` 参数（见 `pi-packages/mpi-bash/README.md`）。
 

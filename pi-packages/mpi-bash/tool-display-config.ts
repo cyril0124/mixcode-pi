@@ -28,7 +28,8 @@ const KNOWN_KEYS = new Set([
 ]);
 
 /**
- * Whether `mpi-tool-display` renders a finished bash call as one compact row. An absent file means
+ * Whether `mpi-tool-display` renders a bash call with a `description` label (either via
+ * `compactMode` or `compactBashCallRow`, both of which default to on). An absent file means
  * nothing has customized the display yet, so that package's own default (on) applies. A file that
  * exists but cannot be read or parsed may mean its owner is not running at all, so the requirement
  * stays off rather than demanding a label nothing renders.
@@ -60,6 +61,5 @@ export function compactBashCallRowEnabled(agentDir: string): boolean {
   if (compactMode !== undefined && typeof compactMode !== "boolean") return false;
   const compactBash = record[COMPACT_BASH_CALL_ROW_KEY];
   if (compactBash !== undefined && typeof compactBash !== "boolean") return false;
-  if (compactMode === true) return true;
-  return compactBash ?? true;
+  return (compactMode ?? true) || (compactBash ?? true);
 }

@@ -402,8 +402,9 @@ test("read result and tool calls use configured summaries", () => {
 
 test("SKILL.md reads render as compact [skill] rows", () => {
   initTheme("dark");
+  const agentDir = fs.mkdtempSync(path.join(os.tmpdir(), "mpi-tool-display-skill-read-"));
   const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
-  process.env.PI_CODING_AGENT_DIR = workDir;
+  process.env.PI_CODING_AGENT_DIR = agentDir;
   const handlers = new Map<string, Array<(event: unknown, ctx: unknown) => unknown>>();
   let rendererResolver: ToolRendererResolver | undefined;
   const pi = {
@@ -419,6 +420,11 @@ test("SKILL.md reads render as compact [skill] rows", () => {
     },
   } as unknown as ExtensionAPI;
   try {
+    writeToolDisplayRuntimeConfig(agentDir, {
+      compactMode: false,
+      showRawToolArguments: false,
+      compactBashCallRow: true,
+    });
     toolDisplayExtension(pi);
     const definition = rendererResolver?.("read", () => createReadToolDefinition(workDir) as never);
     const renderRead = (filePath: string, body: string): string => {
@@ -459,6 +465,7 @@ test("SKILL.md reads render as compact [skill] rows", () => {
     }
     if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
     else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+    fs.rmSync(agentDir, { recursive: true, force: true });
   }
 });
 
@@ -536,6 +543,11 @@ test("write pre-capture renders overwrite and create diffs without wrapping exec
     },
   } as unknown as ExtensionAPI;
   try {
+    writeToolDisplayRuntimeConfig(agentDir, {
+      compactMode: false,
+      showRawToolArguments: false,
+      compactBashCallRow: true,
+    });
     toolDisplayExtension(pi);
     assert.equal(registerToolCalls, 0);
 
@@ -704,6 +716,11 @@ test("config controls every tool category on the next agent turn", async () => {
   };
 
   try {
+    writeToolDisplayRuntimeConfig(agentDir, {
+      compactMode: false,
+      showRawToolArguments: false,
+      compactBashCallRow: true,
+    });
     toolDisplayExtension(pi);
     // Each tab owns a resolver; the second tab rereads the shared config file
     // before rendering rows after the first tab's config command writes it.
@@ -886,8 +903,9 @@ test("edit and write clear pending diff preview state once execution settles", (
 test("write renderer keeps previousContent out of row state, bounds LRU bytes, and drops failed writes", () => {
   const handlers = new Map<string, Array<(event: unknown, ctx: unknown) => unknown>>();
   let rendererResolver: ToolRendererResolver | undefined;
+  const agentDir = fs.mkdtempSync(path.join(os.tmpdir(), "mpi-tool-display-write-lru-"));
   const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
-  process.env.PI_CODING_AGENT_DIR = workDir;
+  process.env.PI_CODING_AGENT_DIR = agentDir;
   const pi = {
     registerTool: () => undefined,
     registerCommand: () => undefined,
@@ -908,6 +926,11 @@ test("write renderer keeps previousContent out of row state, bounds LRU bytes, a
   };
 
   try {
+    writeToolDisplayRuntimeConfig(agentDir, {
+      compactMode: false,
+      showRawToolArguments: false,
+      compactBashCallRow: true,
+    });
     toolDisplayExtension(pi);
     const writeRenderer = rendererResolver?.("write", () => undefined)?.renderResult;
     assert.ok(writeRenderer);
@@ -1026,5 +1049,6 @@ test("write renderer keeps previousContent out of row state, bounds LRU bytes, a
     emit("session_shutdown", { reason: "reload" }, {});
     if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
     else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+    fs.rmSync(agentDir, { recursive: true, force: true });
   }
 });

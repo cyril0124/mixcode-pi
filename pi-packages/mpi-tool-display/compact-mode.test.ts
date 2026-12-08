@@ -712,18 +712,8 @@ test("compact mode sets hidden thinking label to Thinking..., leaves non-compact
       sessionManager: { getBranch: () => [] },
     };
 
-    // Compact mode defaults to off, so it does not touch another extension's hidden thinking label.
+    // Default config (compactMode: true) immediately sets the hidden thinking label to "Thinking...".
     emit("session_start", {}, uiCtx);
-    assert.deepEqual(labelCalls, []);
-
-    // Enabling compactMode sets the single-line hidden thinking label to "Thinking...".
-    const enabled = writeToolDisplayRuntimeConfig(agentDir, {
-      compactMode: true,
-      showRawToolArguments: false,
-      compactBashCallRow: true,
-    });
-    assert.equal(enabled.ok, true);
-    emit("before_agent_start", {}, uiCtx);
     assert.deepEqual(labelCalls, ["Thinking..."]);
 
     // Verify with the real AssistantMessageComponent: even with boxedHiddenThinking enabled,
@@ -793,6 +783,32 @@ test("compact mode sets hidden thinking label to Thinking..., leaves non-compact
     emit("before_agent_start", {}, uiCtx);
     assert.deepEqual(labelCalls, ["Thinking...", undefined]);
 
+    // A fresh session started with compactMode: false leaves another extension's label untouched.
+    const nonCompactHandlers = new Map<string, Array<(event: unknown, ctx: unknown) => unknown>>();
+    toolDisplayExtension({
+      registerCommand: () => undefined,
+      registerToolRenderer: () => undefined,
+      on: (event: string, handler: (event: unknown, ctx: unknown) => unknown) => {
+        const current = nonCompactHandlers.get(event) ?? [];
+        current.push(handler);
+        nonCompactHandlers.set(event, current);
+      },
+    } as unknown as ExtensionAPI);
+    const untouchedCalls: Array<string | undefined> = [];
+    for (const handler of nonCompactHandlers.get("session_start") ?? []) {
+      void handler(
+        {},
+        {
+          ui: {
+            notify: () => undefined,
+            setHiddenThinkingLabel: (label?: string) => untouchedCalls.push(label),
+          },
+          sessionManager: { getBranch: () => [] },
+        },
+      );
+    }
+    assert.deepEqual(untouchedCalls, []);
+
     // Turning compactMode on again and shutting down clears the label on reload.
     writeToolDisplayRuntimeConfig(agentDir, {
       compactMode: true,
@@ -860,7 +876,22 @@ test("toggling /mpi-tool-display config repaints existing tool rows live without
       return comp;
     };
 
-    // Start with default config (compactMode: false): both rows render as separate full cards.
+    const labelCalls: Array<string | undefined> = [];
+    for (const handler of handlers.get("session_start") ?? []) {
+      void handler(
+        {},
+        {
+          ui: {
+            notify: () => undefined,
+            setHiddenThinkingLabel: (label?: string) => labelCalls.push(label),
+          },
+          sessionManager: { getBranch: () => [] },
+        },
+      );
+    }
+    assert.deepEqual(labelCalls, ["Thinking..."] as Array<string | undefined>);
+
+    // Start with default config (compactMode: true): consecutive rows coalesce immediately.
     const readRow = makeRow("read", "live-read", { path: "src/app.ts" });
     readRow.updateResult({
       content: [{ type: "text", text: "line-1\nline-2" }],
@@ -877,12 +908,12 @@ test("toggling /mpi-tool-display config repaints existing tool rows live without
       durationMs: 22,
     });
 
-    const initialRead = stripAllEscapes(readRow.render(90).join("\n"));
-    const initialBash = stripAllEscapes(bashRow.render(90).join("\n"));
-    assert.match(initialRead, /↳ loaded 2 lines/);
-    assert.match(initialBash, /bash Say hi/);
+    const initialCompactLeader = readRow.render(90).map(stripAllEscapes);
+    assert.equal(initialCompactLeader.length, 3, "1 top gap + 2 consecutive compact rows");
+    assert.match(initialCompactLeader[1]!, /^ ok {4}read {3}src\/app\.ts\s+14ms$/);
+    assert.match(initialCompactLeader[2]!, /^ ok {4}bash {3}Say hi\s+echo hi\s+22ms$/);
+    assert.deepEqual(bashRow.render(90), []);
 
-    const labelCalls: Array<string | undefined> = [];
     const runOverlay = async (keys: string[]) => {
       await configCommand!.handler("config", {
         hasUI: true,
@@ -902,25 +933,25 @@ test("toggling /mpi-tool-display config repaints existing tool rows live without
       });
     };
 
-    // Toggle Compact mode ON: existing rows immediately coalesce without /reload.
+    // Toggle Compact mode OFF: existing rows immediately return to separate full cards.
     renderRequests = 0;
     await runOverlay(["\r", "\x1b"]);
     assert.ok(renderRequests >= 2, "toggling config invalidates every mounted row");
-    assert.deepEqual(labelCalls, ["Thinking..."]);
+    assert.deepEqual(labelCalls, ["Thinking...", undefined]);
+    assert.match(stripAllEscapes(readRow.render(90).join("\n")), /↳ loaded 2 lines/);
+    assert.match(stripAllEscapes(bashRow.render(90).join("\n")), /bash Say hi/);
+
+    // Toggle Compact mode ON: existing rows immediately coalesce again without /reload.
+    await runOverlay(["\r", "\x1b"]);
+    assert.deepEqual(labelCalls, ["Thinking...", undefined, "Thinking..."]);
     const compactLeader = readRow.render(90).map(stripAllEscapes);
     assert.equal(compactLeader.length, 3, "1 top gap + 2 consecutive compact rows");
     assert.match(compactLeader[1]!, /^ ok {4}read {3}src\/app\.ts\s+14ms$/);
     assert.match(compactLeader[2]!, /^ ok {4}bash {3}Say hi\s+echo hi\s+22ms$/);
     assert.deepEqual(bashRow.render(90), []);
 
-    // Toggle Compact mode OFF: existing rows immediately return to separate full cards.
-    await runOverlay(["\r", "\x1b"]);
-    assert.deepEqual(labelCalls, ["Thinking...", undefined]);
-    assert.match(stripAllEscapes(readRow.render(90).join("\n")), /↳ loaded 2 lines/);
-    assert.match(stripAllEscapes(bashRow.render(90).join("\n")), /bash Say hi/);
-
-    // Toggle Raw tool arguments ON (row index 2: j, j, Enter): existing rows show JSON live.
-    await runOverlay(["j", "j", "\r", "\x1b"]);
+    // Toggle Compact mode OFF and Raw tool arguments ON: existing rows show JSON live.
+    await runOverlay(["\r", "j", "j", "\r", "\x1b"]);
     assert.match(stripAllEscapes(readRow.render(90).join("\n")), /"path": "src\/app\.ts"/);
     assert.match(stripAllEscapes(bashRow.render(90).join("\n")), /"command": "echo hi"/);
   } finally {

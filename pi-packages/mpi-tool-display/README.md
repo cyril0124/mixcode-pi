@@ -81,13 +81,13 @@ Run `/mpi-tool-display config` to open the global settings overlay. `j`/`k` or t
 
 ```json
 {
-  "compactMode": false,
+  "compactMode": true,
   "showRawToolArguments": false,
   "compactBashCallRow": true
 }
 ```
 
-`compactMode` defaults to `false`. Turning it on switches existing and new tool calls in the current tab to the single-row presentation immediately without `/reload`. When `compactMode` is on, `mpi-bash` also keeps its `description` label requirement enabled regardless of `compactBashCallRow`.
+`compactMode` defaults to `true`. Toggling it switches existing and new tool calls and hidden Thinking blocks in the current tab immediately without `/reload`. When `compactMode` is on, `mpi-bash` also keeps its `description` label requirement enabled regardless of `compactBashCallRow`.
 
 `compactBashCallRow` defaults to `true` and selects the collapsed bash row described above when `compactMode` is off. Turning it off restores the two-row presentation: the call row shows the full command and the result row shows `↳ N lines returned • Ctrl+O to expand` (a failure keeps its `↳ command failed` header and a head preview). The settings panel writes the file and repaints existing rows immediately; `mpi-bash` reads the flag on `session_start` to decide whether `description` is required (see `pi-packages/mpi-bash/README.md`).
 

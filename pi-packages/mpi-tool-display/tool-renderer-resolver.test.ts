@@ -12,15 +12,23 @@ import {
   ToolExecutionComponent,
   type ToolRenderers,
 } from "@earendil-works/pi-coding-agent";
+import { writeToolDisplayRuntimeConfig } from "./config.js";
 import toolDisplayExtension from "./index.js";
 import { stripAllEscapes } from "./render-utils.js";
 
 type RendererSession = Awaited<ReturnType<typeof createAgentSessionFromServices>>["session"];
 
-async function createRendererSession() {
+async function createRendererSession(options?: { compactMode?: boolean }) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "mpi-tool-renderer-resolver-"));
   const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = dir;
+  if (options?.compactMode !== undefined) {
+    writeToolDisplayRuntimeConfig(dir, {
+      compactMode: options.compactMode,
+      showRawToolArguments: false,
+      compactBashCallRow: true,
+    });
+  }
   const faux = createFauxCore({ models: [{ id: "renderer-test" }] });
   const services = await createAgentSessionServices({
     cwd: dir,
@@ -90,7 +98,7 @@ test("uses the public renderer resolver without patching ToolExecutionComponent"
     prototype,
     "getResultRenderer",
   )?.value;
-  const { dir, session, dispose } = await createRendererSession();
+  const { dir, session, dispose } = await createRendererSession({ compactMode: false });
   try {
     assert.equal(
       Object.getOwnPropertyDescriptor(prototype, "getCallRenderer")?.value,
@@ -160,7 +168,7 @@ test("uses configured expand keys and Pi's recorded duration through the real to
       { "app.tools.expand": "alt+x" },
     ),
   );
-  const { dir, session, dispose } = await createRendererSession();
+  const { dir, session, dispose } = await createRendererSession({ compactMode: false });
   try {
     const bash = renderTool(
       session,

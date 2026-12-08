@@ -36,13 +36,14 @@ function stripAnsi(text: string): string {
   return text.replace(/\u001b\[[0-9;]*m/g, "");
 }
 
-test("missing global config defaults raw tool arguments to off", () => {
+test("missing global config defaults compact mode on and raw tool arguments off", () => {
   const dir = tempDir();
   const loaded = loadToolDisplayRuntimeConfig(dir);
   assert.equal(loaded.ok, true);
   if (!loaded.ok) return;
   assert.equal(loaded.missing, true);
   assert.deepEqual(loaded.config, DEFAULT_TOOL_DISPLAY_RUNTIME_CONFIG);
+  assert.equal(loaded.config.compactMode, true);
   assert.equal(loaded.path, toolDisplayConfigPath(dir));
 });
 
@@ -89,12 +90,12 @@ test("global config rejects malformed JSON, unknown keys, and wrong values", () 
   // An absent key keeps its default instead of failing.
   assert.deepEqual(parseToolDisplayRuntimeConfig({}), DEFAULT_TOOL_DISPLAY_RUNTIME_CONFIG);
   assert.deepEqual(parseToolDisplayRuntimeConfig({ compactBashCallRow: false }), {
-    compactMode: false,
+    compactMode: true,
     showRawToolArguments: false,
     compactBashCallRow: false,
   });
-  assert.deepEqual(parseToolDisplayRuntimeConfig({ compactMode: true }), {
-    compactMode: true,
+  assert.deepEqual(parseToolDisplayRuntimeConfig({ compactMode: false }), {
+    compactMode: false,
     showRawToolArguments: false,
     compactBashCallRow: true,
   });
@@ -120,7 +121,7 @@ test("a config file carrying the ignored excerpt key still loads", () => {
     assert.equal(loaded.ok, true, `value ${value} must load`);
     if (!loaded.ok) continue;
     assert.deepEqual(loaded.config, {
-      compactMode: false,
+      compactMode: true,
       showRawToolArguments: false,
       compactBashCallRow: true,
     });
