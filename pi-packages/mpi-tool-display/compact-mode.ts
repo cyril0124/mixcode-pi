@@ -1,18 +1,17 @@
-import * as path from "node:path";
 import type { ToolDefinition, ToolRenderers } from "@earendil-works/pi-coding-agent";
 import type { Component } from "@earendil-works/pi-tui";
 import { Box, Container, Text, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { stopBashSpinner } from "./bash-display.js";
-import { registerCleanup, registerTimer } from "./disposable.js";
-import { extractTextOutput, shortenPath, stripAllEscapes, toRecord } from "./render-utils.js";
 import {
-  countWriteContentLines,
-  getEditLineCount,
-  getStringField,
-  getToolContentArg,
-  getToolPathArg,
-  parseBashFailure,
-} from "./tool-summaries.js";
+  buildCompactSummaryParts,
+  type CompactResultSummary,
+  type CompactSummaryParts,
+  collapseWhitespace,
+  extractPresetResultSummary,
+} from "./compact-presets.js";
+import { registerCleanup, registerTimer } from "./disposable.js";
+import { extractTextOutput, stripAllEscapes, toRecord } from "./render-utils.js";
+import { parseBashFailure } from "./tool-summaries.js";
 import type { BashCallOutcome } from "./types.js";
 
 type CallRenderer = NonNullable<ToolDefinition["renderCall"]>;
@@ -35,39 +34,11 @@ const MIN_PRIMARY_SUMMARY_WIDTH = 12;
 const MIN_HINT_WIDTH = 12;
 const MIN_ERROR_SNIPPET_WIDTH = 6;
 const ERROR_SPLIT_PRIMARY_RATIO = 0.5;
-const COMPACT_COMMAND_INSPECT_CHARS = 512;
 const RUNNING_TIMER_INTERVAL_MS = 1000;
 const MS_PER_SECOND = 1000;
 const TENTHS_DURATION_MAX_MS = 9950;
 const SECONDS_PER_MINUTE = 60;
 const MINUTES_PER_HOUR = 60;
-
-/** Priority order when extracting a single-line summary from arbitrary tool arguments. */
-const GENERIC_SUMMARY_FIELDS = [
-  "description",
-  "path",
-  "file_path",
-  "command",
-  "cmd",
-  "pattern",
-  "query",
-  "url",
-  "name",
-  "toolName",
-  "task",
-  "prompt",
-  "message",
-  "target",
-  "id",
-] as const;
-
-interface CompactResultSummary {
-  isError: boolean;
-  bashFailure?: Pick<BashCallOutcome, "exitCode" | "timedOut" | "aborted">;
-  editAdded?: number;
-  editRemoved?: number;
-  errorSnippet?: string;
-}
 
 interface CompactTimerState {
   startedAt: number;
@@ -95,10 +66,6 @@ let nextSyntheticTimerId = 0;
 /** Fallback keys for tool render calls whose context omits `toolCallId`. */
 const syntheticEntryKeyByState = new WeakMap<object, string>();
 let nextSyntheticEntryId = 0;
-
-function collapseWhitespace(text: string): string {
-  return stripAllEscapes(text).replace(/\s+/g, " ").trim();
-}
 
 function getStateCarrier(
   context: ToolRenderContext | undefined,
@@ -194,16 +161,6 @@ function countDiffChanges(diffText: string): { added: number; removed: number } 
   return { added, removed };
 }
 
-function extractFirstNonEmptyLine(rawText: string): string | undefined {
-  for (const line of rawText.split("\n")) {
-    const cleaned = collapseWhitespace(line);
-    if (cleaned.length > 0) {
-      return cleaned;
-    }
-  }
-  return undefined;
-}
-
 function extractBashErrorSnippet(
   rawText: string,
   failure: Pick<BashCallOutcome, "exitCode" | "timedOut" | "aborted">,
@@ -217,174 +174,6 @@ function extractBashErrorSnippet(
   const candidates = hasTrailingStatus ? nonEmpty.slice(0, -1) : nonEmpty;
   if (candidates.length === 0) return undefined;
   return hasTrailingStatus ? candidates[candidates.length - 1] : candidates[0];
-}
-
-function formatBashFailureTag(
-  failure: Pick<BashCallOutcome, "exitCode" | "timedOut" | "aborted"> | undefined,
-): string {
-  if (!failure) return "(failed)";
-  if (failure.exitCode !== undefined) return `(exit ${failure.exitCode})`;
-  if (failure.timedOut) return "(timed out)";
-  if (failure.aborted) return "(aborted)";
-  return "(failed)";
-}
-
-function getNumericArg(args: unknown, key: string): number | undefined {
-  const value = toRecord(args)[key];
-  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
-}
-
-function summarizeGenericArgs(args: unknown): string {
-  const record = toRecord(args);
-  for (const field of GENERIC_SUMMARY_FIELDS) {
-    const value = record[field];
-    if (typeof value !== "string") continue;
-    const cleaned = collapseWhitespace(value.slice(0, COMPACT_COMMAND_INSPECT_CHARS));
-    if (!cleaned) continue;
-    if (field === "path" || field === "file_path") {
-      return shortenPath(cleaned);
-    }
-    return cleaned;
-  }
-
-  for (const [key, value] of Object.entries(record)) {
-    if (typeof value === "string") {
-      const cleaned = collapseWhitespace(value.slice(0, COMPACT_COMMAND_INSPECT_CHARS));
-      if (cleaned) return `${key}=${cleaned}`;
-    } else if (typeof value === "number" || typeof value === "boolean") {
-      return `${key}=${String(value)}`;
-    }
-  }
-  return "";
-}
-
-interface CompactSummaryParts {
-  primary: string;
-  secondaryDim?: string;
-  errorDetail?: string;
-}
-
-function buildCompactSummaryParts(
-  toolName: string,
-  args: unknown,
-  isError: boolean,
-  resultSummary: CompactResultSummary | undefined,
-): CompactSummaryParts {
-  switch (toolName) {
-    case "read": {
-      const rawPath = getToolPathArg(args);
-      if (rawPath && path.basename(rawPath) === "SKILL.md") {
-        const parent = path.basename(path.dirname(rawPath)) || rawPath;
-        return {
-          primary: `[skill] ${collapseWhitespace(parent)}`,
-          errorDetail: isError ? resultSummary?.errorSnippet : undefined,
-        };
-      }
-      const short = shortenPath(rawPath);
-      const offset = getNumericArg(args, "offset");
-      const limit = getNumericArg(args, "limit");
-      let range = "";
-      if (offset !== undefined || limit !== undefined) {
-        const from = offset ?? 1;
-        const to = limit !== undefined ? from + limit - 1 : undefined;
-        range = to ? `:${from}-${to}` : `:${from}`;
-      }
-      return {
-        primary: `${short || "..."}${range}`,
-        errorDetail: isError ? resultSummary?.errorSnippet : undefined,
-      };
-    }
-
-    case "edit": {
-      const short = shortenPath(getToolPathArg(args)) || "...";
-      let secondaryDim: string | undefined;
-      if (
-        !isError &&
-        resultSummary?.editAdded !== undefined &&
-        resultSummary?.editRemoved !== undefined
-      ) {
-        secondaryDim = `(+${resultSummary.editAdded} -${resultSummary.editRemoved})`;
-      } else if (!isError) {
-        const lines = getEditLineCount(args);
-        if (lines > 0) {
-          secondaryDim = `(${lines} ${lines === 1 ? "line" : "lines"})`;
-        }
-      }
-      return {
-        primary: short,
-        secondaryDim,
-        errorDetail: isError ? resultSummary?.errorSnippet : undefined,
-      };
-    }
-
-    case "write": {
-      const short = shortenPath(getToolPathArg(args)) || "...";
-      const content = getToolContentArg(args);
-      const lines = content !== undefined ? countWriteContentLines(content) : 0;
-      const secondaryDim =
-        !isError && content !== undefined
-          ? `(${lines} ${lines === 1 ? "line" : "lines"})`
-          : undefined;
-      return {
-        primary: short,
-        secondaryDim,
-        errorDetail: isError ? resultSummary?.errorSnippet : undefined,
-      };
-    }
-
-    case "bash": {
-      const description = collapseWhitespace(getStringField(args, "description") ?? "");
-      const command = collapseWhitespace(
-        (getStringField(args, "command") ?? "").slice(0, COMPACT_COMMAND_INSPECT_CHARS),
-      );
-      const primary = description || command || "...";
-      const excerpt = command && command !== primary ? command : undefined;
-      if (isError) {
-        const tag = formatBashFailureTag(resultSummary?.bashFailure);
-        const detail = resultSummary?.errorSnippet ? `${tag} · ${resultSummary.errorSnippet}` : tag;
-        return { primary, errorDetail: detail };
-      }
-      return { primary, secondaryDim: excerpt };
-    }
-
-    case "grep": {
-      const pattern = collapseWhitespace(getStringField(args, "pattern") ?? "");
-      const shortPath = shortenPath(getToolPathArg(args));
-      const parts: string[] = [];
-      if (pattern) parts.push(`"${pattern}"`);
-      if (shortPath) parts.push(`in ${shortPath}`);
-      return {
-        primary: parts.join(" "),
-        errorDetail: isError ? resultSummary?.errorSnippet : undefined,
-      };
-    }
-
-    case "find": {
-      const pattern = collapseWhitespace(getStringField(args, "pattern") ?? "");
-      const shortPath = shortenPath(getToolPathArg(args));
-      const parts: string[] = [];
-      if (pattern) parts.push(pattern);
-      if (shortPath) parts.push(`in ${shortPath}`);
-      return {
-        primary: parts.join(" "),
-        errorDetail: isError ? resultSummary?.errorSnippet : undefined,
-      };
-    }
-
-    case "ls": {
-      const shortPath = shortenPath(getToolPathArg(args)) || ".";
-      return {
-        primary: shortPath,
-        errorDetail: isError ? resultSummary?.errorSnippet : undefined,
-      };
-    }
-
-    default:
-      return {
-        primary: summarizeGenericArgs(args),
-        errorDetail: isError ? resultSummary?.errorSnippet : undefined,
-      };
-  }
 }
 
 function resolveCompactStatus(
@@ -547,7 +336,10 @@ function formatSummarySegment(
   if (secondaryDim && shownPrimary === primary) {
     const gap = secondaryDim.startsWith("(") ? " " : "  ";
     const remaining = budget - shownPrimaryWidth - gap.length;
-    const minSecondary = secondaryDim.startsWith("(") ? visibleWidth(secondaryDim) : MIN_HINT_WIDTH;
+    const secondaryWidth = visibleWidth(secondaryDim);
+    const minSecondary = secondaryDim.startsWith("(")
+      ? secondaryWidth
+      : Math.min(secondaryWidth, MIN_HINT_WIDTH);
     if (remaining >= minSecondary) {
       const shownSecondary =
         visibleWidth(secondaryDim) <= remaining
@@ -841,20 +633,24 @@ class CompactToolEntry {
       const carrier = getStateCarrier(context);
       if (carrier) {
         const rawOutput = extractTextOutput(result);
-        const summary: CompactResultSummary = { isError };
+        let summary: CompactResultSummary;
         if (this.toolName === "bash" && isError) {
           const failure = parseBashFailure(rawOutput);
-          summary.bashFailure = failure;
-          summary.errorSnippet = extractBashErrorSnippet(rawOutput, failure);
+          summary = {
+            isError: true,
+            bashFailure: failure,
+            errorSnippet: extractBashErrorSnippet(rawOutput, failure),
+          };
         } else if (this.toolName === "edit" && !isError) {
+          summary = { isError: false };
           const details = toRecord(result.details);
           if (typeof details.diff === "string") {
             const counts = countDiffChanges(details.diff);
             summary.editAdded = counts.added;
             summary.editRemoved = counts.removed;
           }
-        } else if (isError) {
-          summary.errorSnippet = extractFirstNonEmptyLine(rawOutput);
+        } else {
+          summary = extractPresetResultSummary(this.toolName, result.details, rawOutput, isError);
         }
         carrier[COMPACT_RESULT_STATE_KEY] = summary;
       }
@@ -1236,10 +1032,36 @@ class CompactToolGroup {
   readonly entries: CompactToolEntry[] = [];
   readonly entryByKey = new Map<string, CompactToolEntry>();
   readonly view: CompactToolGroupView;
+  private readonly orderByKey?: ReadonlyMap<string, number>;
 
-  constructor(id: string, pointerHoverEnabled: () => boolean = supportsPointerHoverLeave) {
+  constructor(
+    id: string,
+    pointerHoverEnabled: () => boolean = supportsPointerHoverLeave,
+    orderByKey?: ReadonlyMap<string, number>,
+  ) {
     this.id = id;
+    this.orderByKey = orderByKey;
     this.view = new CompactToolGroupView(this, pointerHoverEnabled);
+  }
+
+  insertEntry(entry: CompactToolEntry): CompactToolEntry | undefined {
+    const previousLeader = this.entries[0];
+    this.entryByKey.set(entry.key, entry);
+    const targetOrder = this.orderByKey?.get(entry.key);
+    if (targetOrder === undefined || this.entries.length === 0) {
+      this.entries.push(entry);
+    } else {
+      let insertAt = this.entries.length;
+      for (let i = 0; i < this.entries.length; i += 1) {
+        const existingOrder = this.orderByKey?.get(this.entries[i]!.key);
+        if (existingOrder !== undefined && existingOrder > targetOrder) {
+          insertAt = i;
+          break;
+        }
+      }
+      this.entries.splice(insertAt, 0, entry);
+    }
+    return previousLeader && previousLeader !== this.entries[0] ? previousLeader : undefined;
   }
 
   isLeader(entry: CompactToolEntry): boolean {
@@ -1259,12 +1081,22 @@ class CompactToolGroup {
 export class CompactToolGroupCoordinator {
   private readonly groupIdByToolCallId = new Map<string, string>();
   private readonly groupsById = new Map<string, CompactToolGroup>();
+  private readonly orderByGroupId = new Map<string, Map<string, number>>();
   private activeLiveGroupId: string | undefined;
   private currentAssistantMsgSealed = false;
   private nextGroupSeq = 0;
 
   private allocateGroupId(prefix: "replay" | "live"): string {
     return `${prefix}:${++this.nextGroupSeq}`;
+  }
+
+  private getOrCreateGroup(groupId: string): CompactToolGroup {
+    let group = this.groupsById.get(groupId);
+    if (!group) {
+      group = new CompactToolGroup(groupId, supportsPointerHoverLeave, this.orderByGroupId.get(groupId));
+      this.groupsById.set(groupId, group);
+    }
+    return group;
   }
 
   sealLiveGroup(): void {
@@ -1274,6 +1106,7 @@ export class CompactToolGroupCoordinator {
   reset(): void {
     this.groupIdByToolCallId.clear();
     this.groupsById.clear();
+    this.orderByGroupId.clear();
     this.activeLiveGroupId = undefined;
     this.currentAssistantMsgSealed = false;
   }
@@ -1288,11 +1121,21 @@ export class CompactToolGroupCoordinator {
   }
 
   /**
-   * Pre-assigns deterministic group boundaries from the session branch before Pi replays
-   * historical `ToolExecutionComponent` rows.
+   * Assigns deterministic group boundaries from the session branch.
+   * When transcript replay ran before `session_start` (e.g. tab resume renders before binding
+   * extensions), re-attaches already-mounted entries into their branch groups in branch order
+   * and invalidates every mounted row so leaders and followers repaint without `/reload`.
    */
   syncBranch(entries: ReadonlyArray<unknown>): void {
+    const previousEntriesByKey = new Map<string, CompactToolEntry>();
+    for (const group of this.groupsById.values()) {
+      for (const entry of group.entries) {
+        previousEntriesByKey.set(entry.key, entry);
+      }
+    }
+
     this.reset();
+    const orderedIdsByGroupId = new Map<string, string[]>();
     let openGroupId: string | undefined;
 
     for (const rawEntry of entries) {
@@ -1328,8 +1171,22 @@ export class CompactToolGroupCoordinator {
       const toolCallIds = extractToolCallIds(message);
       if (toolCallIds.length > 0) {
         openGroupId ??= this.allocateGroupId("replay");
+        let groupIds = orderedIdsByGroupId.get(openGroupId);
+        if (!groupIds) {
+          groupIds = [];
+          orderedIdsByGroupId.set(openGroupId, groupIds);
+        }
+        let orderMap = this.orderByGroupId.get(openGroupId);
+        if (!orderMap) {
+          orderMap = new Map<string, number>();
+          this.orderByGroupId.set(openGroupId, orderMap);
+        }
         for (const id of toolCallIds) {
           this.groupIdByToolCallId.set(id, openGroupId);
+          if (!orderMap.has(id)) {
+            orderMap.set(id, groupIds.length);
+            groupIds.push(id);
+          }
         }
       }
       if (toolCallIds.length === 0 || isErrorOrAbortedStopReason(message)) {
@@ -1338,6 +1195,25 @@ export class CompactToolGroupCoordinator {
     }
 
     this.activeLiveGroupId = openGroupId;
+
+    if (previousEntriesByKey.size === 0) {
+      return;
+    }
+
+    for (const [groupId, toolCallIds] of orderedIdsByGroupId) {
+      for (const id of toolCallIds) {
+        const existing = previousEntriesByKey.get(id);
+        if (!existing) continue;
+        const group = this.getOrCreateGroup(groupId);
+        if (!group.entryByKey.has(id)) {
+          group.insertEntry(existing);
+        }
+      }
+    }
+
+    for (const entry of previousEntriesByKey.values()) {
+      entry.callContext.invalidate?.();
+    }
   }
 
   onMessageStart(message: unknown): void {
@@ -1404,12 +1280,7 @@ export class CompactToolGroupCoordinator {
       this.groupIdByToolCallId.set(entryKey, groupId);
     }
 
-    let group = this.groupsById.get(groupId);
-    if (!group) {
-      group = new CompactToolGroup(groupId);
-      this.groupsById.set(groupId, group);
-    }
-    return group;
+    return this.getOrCreateGroup(groupId);
   }
 }
 
@@ -1448,8 +1319,8 @@ export function wrapCompactToolRenderers(
       let entry = group.entryByKey.get(entryKey);
       if (!entry) {
         entry = new CompactToolEntry(entryKey, toolName, full, args, castTheme, context);
-        group.entryByKey.set(entryKey, entry);
-        group.entries.push(entry);
+        const displacedLeader = group.insertEntry(entry);
+        displacedLeader?.callContext.invalidate?.();
       } else {
         entry.updateCall(toolName, full, args, castTheme, context);
       }

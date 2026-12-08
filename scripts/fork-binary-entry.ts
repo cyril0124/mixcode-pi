@@ -391,6 +391,9 @@ import toolDisplayBashDisplay from "../pi-packages/mpi-tool-display/bash-display
 import toolDisplayCompactMode from "../pi-packages/mpi-tool-display/compact-mode.ts" with {
   type: "text",
 };
+import toolDisplayCompactPresets from "../pi-packages/mpi-tool-display/compact-presets.ts" with {
+  type: "text",
+};
 import toolDisplayConfig from "../pi-packages/mpi-tool-display/config.ts" with { type: "text" };
 import toolDisplayConfigOverlay from "../pi-packages/mpi-tool-display/config-overlay.ts" with {
   type: "text",
@@ -680,6 +683,7 @@ if (!(await tryFastMixcodeCliSubcommand())) {
         "diff-renderer.ts": toolDisplayDiffRenderer,
         "bash-display.ts": toolDisplayBashDisplay,
         "compact-mode.ts": toolDisplayCompactMode,
+        "compact-presets.ts": toolDisplayCompactPresets,
         "disposable.ts": toolDisplayDisposable,
         "tool-summaries.ts": toolDisplayToolSummaries,
         "thinking-label.ts": toolDisplayThinkingLabel,

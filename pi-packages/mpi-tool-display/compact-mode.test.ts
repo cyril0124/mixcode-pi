@@ -963,3 +963,181 @@ test("toggling /mpi-tool-display config repaints existing tool rows live without
     await fs.rm(agentDir, { recursive: true, force: true });
   }
 });
+
+test("resuming a closed session that replays before session_start repaints all tool groups without /reload", async () => {
+  initTheme("dark");
+  const agentDir = await fs.mkdtemp(path.join(os.tmpdir(), "mpi-tool-display-resume-before-bind-"));
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = agentDir;
+
+  let rendererResolver:
+    | ((toolName: string, next: () => ToolRenderers | undefined) => ToolRenderers | undefined)
+    | undefined;
+  const handlers = new Map<string, Array<(event: unknown, ctx: unknown) => unknown>>();
+  const pi = {
+    registerCommand: () => undefined,
+    registerToolRenderer: (resolver: NonNullable<typeof rendererResolver>) => {
+      rendererResolver = resolver;
+    },
+    on: (event: string, handler: (event: unknown, ctx: unknown) => unknown) => {
+      const current = handlers.get(event) ?? [];
+      current.push(handler);
+      handlers.set(event, current);
+    },
+  } as unknown as ExtensionAPI;
+
+  try {
+    toolDisplayExtension(pi);
+    assert.ok(rendererResolver);
+
+    let renderRequests = 0;
+    const mountHistoricalTool = (
+      toolName: string,
+      id: string,
+      args: Record<string, unknown>,
+      result: { text: string; details?: unknown; durationMs: number },
+    ) => {
+      const def = rendererResolver!(toolName, () => undefined);
+      const comp = new ToolExecutionComponent(
+        toolName,
+        id,
+        args,
+        { showImages: false, imageWidthCells: 20 },
+        def,
+        {
+          requestRender: () => {
+            renderRequests += 1;
+          },
+        } as never,
+        agentDir,
+      );
+      comp.setExpanded(false);
+      comp.updateResult(
+        {
+          content: [{ type: "text", text: result.text }],
+          details: result.details,
+          isError: false,
+          durationMs: result.durationMs,
+        },
+        false,
+      );
+      return comp;
+    };
+
+    // Simulate MixCode tab resume: transcript.rebuild() mounts and renders all historical tools
+    // across multiple turns BEFORE bindExtensions fires session_start.
+    const t1Read = mountHistoricalTool(
+      "read",
+      "turn1-read",
+      { path: "src/a.ts" },
+      { text: "a", durationMs: 10 },
+    );
+    const t1Edit = mountHistoricalTool(
+      "edit",
+      "turn1-edit",
+      { path: "src/a.ts", oldText: "a", newText: "b" },
+      { text: "ok", details: { diff: "@@ -1 +1 @@\n-a\n+b" }, durationMs: 20 },
+    );
+    const t2Search = mountHistoricalTool(
+      "web_search",
+      "turn2-search",
+      { queries: ["compact mode resume"] },
+      { text: "found", details: { queryCount: 1, totalResults: 5 }, durationMs: 400 },
+    );
+    const t2Bash = mountHistoricalTool(
+      "bash",
+      "turn2-bash",
+      { command: "bun test", description: "Run tests" },
+      { text: "pass", durationMs: 800 },
+    );
+    const t3Edit = mountHistoricalTool(
+      "edit",
+      "turn3-edit",
+      { path: "src/b.ts", oldText: "x", newText: "y" },
+      { text: "ok", details: { diff: "@@ -1 +1 @@\n-x\n+y" }, durationMs: 15 },
+    );
+
+    // Pre-session_start render: without branch boundaries yet, later turns' leaders were empty.
+    assert.deepEqual(t2Search.render(100), []);
+    assert.deepEqual(t3Edit.render(100), []);
+
+    // Now bindExtensions fires session_start with the real multi-turn branch.
+    const branch = [
+      {
+        type: "message",
+        message: {
+          role: "assistant",
+          content: [
+            { type: "toolCall", id: "turn1-read" },
+            { type: "toolCall", id: "turn1-edit" },
+          ],
+        },
+      },
+      { type: "message", message: { role: "toolResult", toolCallId: "turn1-read" } },
+      { type: "message", message: { role: "toolResult", toolCallId: "turn1-edit" } },
+      { type: "message", message: { role: "user", content: [{ type: "text", text: "next" }] } },
+      {
+        type: "message",
+        message: {
+          role: "assistant",
+          content: [
+            { type: "toolCall", id: "turn2-search" },
+            { type: "toolCall", id: "turn2-bash" },
+          ],
+        },
+      },
+      { type: "message", message: { role: "toolResult", toolCallId: "turn2-search" } },
+      { type: "message", message: { role: "toolResult", toolCallId: "turn2-bash" } },
+      {
+        type: "message",
+        message: {
+          role: "assistant",
+          content: [
+            { type: "text", text: "Applying final edit" },
+            { type: "toolCall", id: "turn3-edit" },
+          ],
+        },
+      },
+      { type: "message", message: { role: "toolResult", toolCallId: "turn3-edit" } },
+    ];
+
+    renderRequests = 0;
+    for (const handler of handlers.get("session_start") ?? []) {
+      void handler(
+        { reason: "resume" },
+        {
+          ui: { notify: () => undefined, setHiddenThinkingLabel: () => undefined },
+          sessionManager: { getBranch: () => branch },
+        },
+      );
+    }
+    assert.ok(renderRequests >= 5, "session_start must invalidate every pre-mounted tool row");
+
+    // Rendering Turn 2's leader alone (simulating a windowed viewport near the bottom) immediately
+    // paints BOTH Turn 2 tools without needing its follower to render first or /reload.
+    const turn2Lines = t2Search.render(100).map(stripAllEscapes);
+    assert.equal(turn2Lines.length, 3, "1 top gap + 2 Turn 2 rows");
+    assert.match(turn2Lines[1]!, /^ ok {4}web_search {2}"compact mode resume" {2}5 sources\s+400ms$/);
+    assert.match(turn2Lines[2]!, /^ ok {4}bash {3}Run tests {2}bun test\s+800ms$/);
+    assert.deepEqual(t2Bash.render(100), []);
+
+    // Turn 3's leader renders its own group cleanly.
+    const turn3Lines = t3Edit.render(100).map(stripAllEscapes);
+    assert.equal(turn3Lines.length, 2, "1 top gap + 1 Turn 3 row");
+    assert.match(turn3Lines[1]!, /^ ok {4}edit {3}src\/b\.ts \(\+1 -1\)\s+15ms$/);
+
+    // Turn 1's leader drops Turn 2/3 rows and renders only Turn 1's two tools.
+    const turn1Lines = t1Read.render(100).map(stripAllEscapes);
+    assert.equal(turn1Lines.length, 3, "1 top gap + 2 Turn 1 rows");
+    assert.match(turn1Lines[1]!, /^ ok {4}read {3}src\/a\.ts\s+10ms$/);
+    assert.match(turn1Lines[2]!, /^ ok {4}edit {3}src\/a\.ts \(\+1 -1\)\s+20ms$/);
+    assert.deepEqual(t1Edit.render(100), []);
+  } finally {
+    for (const handler of handlers.get("session_shutdown") ?? []) {
+      void handler({ reason: "reload" }, {});
+    }
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+    await fs.rm(agentDir, { recursive: true, force: true });
+  }
+});
