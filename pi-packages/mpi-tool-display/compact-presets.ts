@@ -16,8 +16,10 @@ const COMPACT_ERROR_INSPECT_CHARS = 4096;
 const GENERIC_ARRAY_SCAN_LIMIT = 4;
 const ASK_MAX_QUESTIONS = 4;
 const ASK_MAX_SELECTED_LABELS = 4;
+const CODEMODE_MAX_CALLS_SCAN = 64;
 const RESPONSE_ID_PREFIX_CHARS = 8;
 const RECOMMENDED_SUFFIX = /\s*\(Recommended\)$/;
+const CODEMODE_SCRIPT_HEADER = /^Script (?:completed|failed)\nWall time [\d.]+ seconds\nOutput:\n/;
 
 const PATH_FIELDS = new Set(["path", "paths", "file_path", "files"]);
 const URL_FIELDS = new Set(["url", "urls"]);
@@ -58,6 +60,8 @@ export interface CompactResultSummary {
   bashFailure?: Pick<BashCallOutcome, "exitCode" | "timedOut" | "aborted">;
   editAdded?: number;
   editRemoved?: number;
+  /** Optional single-line primary summary derived from structured tool `details`. */
+  presetPrimary?: string;
   /** Single-line dim metadata extracted from structured tool `details`. */
   presetMeta?: string;
   errorSnippet?: string;
@@ -413,6 +417,56 @@ function extractAgentSummary(
   return { isError: false, presetMeta: parts.length > 0 ? parts.join(" · ") : undefined };
 }
 
+function extractCodemodeSummary(
+  details: Record<string, unknown>,
+  rawOutput: string,
+  isError: boolean,
+): CompactResultSummary {
+  const calls = Array.isArray(details.calls) ? details.calls : undefined;
+  let presetPrimary: string | undefined;
+  let presetMeta: string | undefined;
+
+  if (calls && calls.length > 0) {
+    const countsByName = new Map<string, number>();
+    let failedCalls = 0;
+    const scanLimit = Math.min(calls.length, CODEMODE_MAX_CALLS_SCAN);
+    for (let i = 0; i < scanLimit; i += 1) {
+      const rec = toRecord(calls[i]);
+      const name = getTrimmedString(rec, "name");
+      if (name) {
+        countsByName.set(name, (countsByName.get(name) ?? 0) + 1);
+      }
+      if (rec.status === "error") {
+        failedCalls += 1;
+      }
+    }
+
+    const totalText = formatCount(calls.length, "call", "calls");
+    presetPrimary = failedCalls > 0 ? `${totalText} (${failedCalls} failed)` : totalText;
+
+    const toolList = [...countsByName.entries()].map(([name, count]) =>
+      count > 1 ? `${name} ×${count}` : name,
+    );
+    if (calls.length > scanLimit) {
+      toolList.push("…");
+    }
+    if (toolList.length > 0) {
+      presetMeta = toolList.join(", ");
+    }
+  }
+
+  if (isError) {
+    const head = rawOutput.slice(0, COMPACT_ERROR_INSPECT_CHARS);
+    const stripped = head.replace(CODEMODE_SCRIPT_HEADER, "");
+    return {
+      isError: true,
+      presetPrimary,
+      errorSnippet: extractFirstNonEmptyLine(stripped) ?? extractFirstNonEmptyLine(head),
+    };
+  }
+  return { isError: false, presetPrimary, presetMeta };
+}
+
 /** Extracts single-line result metadata and `details.error` status for preset tools. */
 export function extractPresetResultSummary(
   toolName: string,
@@ -440,16 +494,7 @@ export function extractPresetResultSummary(
       return extractAgentSummary(details, rawOutput, isError);
 
     case "codemode":
-      if (isError) {
-        return { isError: true, errorSnippet: extractFirstNonEmptyLine(rawOutput) };
-      }
-      if (Array.isArray(details.calls)) {
-        return {
-          isError: false,
-          presetMeta: `(${formatCount(details.calls.length, "call", "calls")})`,
-        };
-      }
-      return { isError: false };
+      return extractCodemodeSummary(details, rawOutput, isError);
 
     default:
       if (isError) {
@@ -761,11 +806,17 @@ export function buildCompactSummaryParts(
     }
 
     case "codemode": {
+      if (resultSummary?.presetPrimary) {
+        return {
+          primary: resultSummary.presetPrimary,
+          secondaryDim: !isError ? resultSummary.presetMeta : undefined,
+          errorDetail,
+        };
+      }
+
       const rawCode = getStringField(args, "code") ?? "";
       const primary = extractFirstCodeLine(rawCode) || "script";
-      const secondaryDim = !isError
-        ? (resultSummary?.presetMeta ?? formatCodeSizeMeta(rawCode))
-        : undefined;
+      const secondaryDim = !isError ? formatCodeSizeMeta(rawCode) : undefined;
       return { primary, secondaryDim, errorDetail };
     }
 

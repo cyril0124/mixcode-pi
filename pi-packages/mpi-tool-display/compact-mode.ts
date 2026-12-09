@@ -629,32 +629,43 @@ class CompactToolEntry {
     this.syncGlobalExpanded(options.expanded);
 
     const isError = context.isError || toRecord(result).isError === true;
-    if (!options.isPartial) {
-      const carrier = getStateCarrier(context);
-      if (carrier) {
-        const rawOutput = extractTextOutput(result);
-        let summary: CompactResultSummary;
-        if (this.toolName === "bash" && isError) {
-          const failure = parseBashFailure(rawOutput);
-          summary = {
-            isError: true,
-            bashFailure: failure,
-            errorSnippet: extractBashErrorSnippet(rawOutput, failure),
-          };
-        } else if (this.toolName === "edit" && !isError) {
-          summary = { isError: false };
-          const details = toRecord(result.details);
-          if (typeof details.diff === "string") {
-            const counts = countDiffChanges(details.diff);
-            summary.editAdded = counts.added;
-            summary.editRemoved = counts.removed;
-          }
-        } else {
-          summary = extractPresetResultSummary(this.toolName, result.details, rawOutput, isError);
-        }
-        carrier[COMPACT_RESULT_STATE_KEY] = summary;
+    const carrier = getStateCarrier(context);
+    if (!carrier) return;
+
+    if (options.isPartial) {
+      // Codemode streams nested call progress in partial details; other tools settle on final result.
+      if (this.toolName === "codemode" && Array.isArray(toRecord(result.details).calls)) {
+        carrier[COMPACT_RESULT_STATE_KEY] = extractPresetResultSummary(
+          this.toolName,
+          result.details,
+          "",
+          false,
+        );
       }
+      return;
     }
+
+    const rawOutput = extractTextOutput(result);
+    let summary: CompactResultSummary;
+    if (this.toolName === "bash" && isError) {
+      const failure = parseBashFailure(rawOutput);
+      summary = {
+        isError: true,
+        bashFailure: failure,
+        errorSnippet: extractBashErrorSnippet(rawOutput, failure),
+      };
+    } else if (this.toolName === "edit" && !isError) {
+      summary = { isError: false };
+      const details = toRecord(result.details);
+      if (typeof details.diff === "string") {
+        const counts = countDiffChanges(details.diff);
+        summary.editAdded = counts.added;
+        summary.editRemoved = counts.removed;
+      }
+    } else {
+      summary = extractPresetResultSummary(this.toolName, result.details, rawOutput, isError);
+    }
+    carrier[COMPACT_RESULT_STATE_KEY] = summary;
   }
 
   private syncGlobalExpanded(nextGlobalExpanded: boolean): void {
@@ -1093,7 +1104,11 @@ export class CompactToolGroupCoordinator {
   private getOrCreateGroup(groupId: string): CompactToolGroup {
     let group = this.groupsById.get(groupId);
     if (!group) {
-      group = new CompactToolGroup(groupId, supportsPointerHoverLeave, this.orderByGroupId.get(groupId));
+      group = new CompactToolGroup(
+        groupId,
+        supportsPointerHoverLeave,
+        this.orderByGroupId.get(groupId),
+      );
       this.groupsById.set(groupId, group);
     }
     return group;

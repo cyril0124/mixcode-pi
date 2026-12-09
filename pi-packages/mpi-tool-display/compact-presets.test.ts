@@ -366,18 +366,47 @@ test("Agent, process, TaskUpdate, cron, and codemode presets capture structured 
   const cmSettled = buildCompactSummaryParts(
     "codemode",
     {
-      code: "// batch read\n/* comment */\nconst files = await tools.find({ pattern: '*.ts' });\nreturn files;",
+      code: "await Promise.all([tools.read({ path: 'a.ts' }), tools.grep({ pattern: 'foo' }), tools.read({ path: 'b.ts' })]);",
     },
     false,
     extractPresetResultSummary(
       "codemode",
-      { calls: [{ id: "1" }, { id: "2" }, { id: "3" }] },
+      {
+        calls: [
+          { id: "1", name: "read", status: "ok" },
+          { id: "2", name: "grep", status: "ok" },
+          { id: "3", name: "read", status: "ok" },
+        ],
+      },
       "ok",
       false,
     ),
   );
-  assert.equal(cmSettled.primary, "const files = await tools.find({ pattern: '*.ts' });");
-  assert.equal(cmSettled.secondaryDim, "(3 calls)");
+  assert.equal(cmSettled.primary, "3 calls");
+  assert.equal(cmSettled.secondaryDim, "read ×2, grep");
+
+  const cmPartialError = buildCompactSummaryParts(
+    "codemode",
+    { code: "await tools.bash({ command: 'false' });" },
+    true,
+    extractPresetResultSummary(
+      "codemode",
+      { calls: [{ id: "1", name: "bash", status: "error" }] },
+      "Script failed\nWall time 0.12 seconds\nOutput:\nReferenceError: boom is not defined\n",
+      true,
+    ),
+  );
+  assert.equal(cmPartialError.primary, "1 call (1 failed)");
+  assert.equal(cmPartialError.errorDetail, "ReferenceError: boom is not defined");
+
+  const cmNoCalls = buildCompactSummaryParts(
+    "codemode",
+    { code: "// pure js\nconst total = 1 + 2;\nreturn total;" },
+    false,
+    extractPresetResultSummary("codemode", { calls: [] }, "3", false),
+  );
+  assert.equal(cmNoCalls.primary, "const total = 1 + 2;");
+  assert.equal(cmNoCalls.secondaryDim, "(3 lines)");
 });
 
 test("enhanced generic fallback covers simple tools, string arrays, and URL shortening without presets", () => {
@@ -435,11 +464,44 @@ test("real ToolExecutionComponent preserves verbatim tool names, coalesces prese
       false,
     );
 
+    const cm = makeToolComponent(session, dir, "codemode", "c-3", {
+      code: `await tools.read({ path: 'src/index.ts' }); await tools.grep({ pattern: '${"a".repeat(160)}' }); await tools.edit({ path: 'src/index.ts', oldText: 'old', newText: 'new' });`,
+    });
+    cm.updateResult(
+      {
+        content: [],
+        details: { calls: [{ id: "1", name: "read", status: "running" }] },
+        isError: false,
+      },
+      true,
+    );
+    const partialRows = ws.render(80).map(stripAllEscapes);
+    assert.equal(partialRows.length, 4, "1 top gap + 3 consecutive rows");
+    assert.match(partialRows[3]!, /^ run {3}codemode {2}1 call {2}read\s+~ 0s$/);
+
+    cm.updateResult(
+      {
+        content: [{ type: "text", text: "Script completed\nWall time 0.12 seconds\nOutput:\nok" }],
+        details: {
+          calls: [
+            { id: "1", name: "read", status: "ok" },
+            { id: "2", name: "grep", status: "ok" },
+            { id: "3", name: "edit", status: "ok" },
+          ],
+        },
+        isError: false,
+        durationMs: 120,
+      },
+      false,
+    );
+
     const rows = ws.render(80).map(stripAllEscapes);
-    assert.equal(rows.length, 3, "1 top gap + 2 consecutive rows");
+    assert.equal(rows.length, 4, "1 top gap + 3 consecutive rows");
     assert.match(rows[1]!, /^ ok {4}web_search {2}"中文搜索关键词" \(\+1\) {2}6 sources\s+920ms$/);
     assert.match(rows[2]!, /^ ok {4}source_check {2}SQLite WAL 模式支持并发读取\s+1\.4s$/);
+    assert.match(rows[3]!, /^ ok {4}codemode {2}3 calls {2}read, grep, edit\s+120ms$/);
     assert.deepEqual(sc.render(80), []);
+    assert.deepEqual(cm.render(80), []);
 
     for (const width of [28, 45, 80]) {
       for (const line of ws.render(width)) {
