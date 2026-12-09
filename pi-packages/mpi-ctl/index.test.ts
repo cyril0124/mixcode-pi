@@ -5,8 +5,10 @@ import * as path from "node:path";
 import type { AutocompleteItem, AutocompleteProvider } from "@earendil-works/pi-tui";
 import mpiCtlExtension from "./index.js";
 import {
+  collectCurrentSessionInfo,
   createTabCompletionWrapper,
   extractAtMentionPrefix,
+  formatSessionInfo,
   instanceSnapshotPath,
   mentionedTabTitles,
   readCurrentInstanceTabs,
@@ -16,16 +18,30 @@ import {
 
 function createFakeExtensionHarness() {
   const handlers = new Map<string, Array<(...args: any[]) => any>>();
+  const commands = new Map<
+    string,
+    { description?: string; handler: (args: string, ctx: any) => Promise<void> | void }
+  >();
   const pi = {
     on(event: string, handler: (...args: any[]) => any) {
       const list = handlers.get(event) ?? [];
       list.push(handler);
       handlers.set(event, list);
     },
+    registerCommand(
+      name: string,
+      definition: {
+        description?: string;
+        handler: (args: string, ctx: any) => Promise<void> | void;
+      },
+    ) {
+      commands.set(name, definition);
+    },
   };
   mpiCtlExtension(pi as any);
 
   return {
+    commands,
     async emit(event: string, payload: unknown, ctx?: unknown) {
       const list = handlers.get(event) ?? [];
       let lastResult: unknown;
@@ -34,6 +50,11 @@ function createFakeExtensionHarness() {
       }
       return lastResult;
     },
+    async runCommand(name: string, args: string, ctx: unknown) {
+      const command = commands.get(name);
+      if (!command) throw new Error(`Command not registered: ${name}`);
+      await command.handler(args, ctx);
+    },
   };
 }
 
@@ -41,23 +62,36 @@ describe("mpi-ctl skill and @tab references", () => {
   let tmpDir: string;
   let agentDir: string;
   let workdir: string;
-  let prevMixcode: string | undefined;
-  let prevAgentDir: string | undefined;
+  const savedEnv = new Map<string, string | undefined>();
+  const trackedEnvKeys = [
+    "MIXCODE",
+    "PI_CODING_AGENT_DIR",
+    "PATH",
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "SSH_CONNECTION",
+    "SSH_CLIENT",
+    "MOSH_CONNECTION",
+    "PI_CLIPBOARD_OSC52",
+    "TERMUX_VERSION",
+  ] as const;
 
   beforeEach(async () => {
     tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "mpi-ctl-pkg-test-"));
     agentDir = path.join(tmpDir, "agent");
     workdir = path.join(tmpDir, "work");
     await fs.mkdir(workdir, { recursive: true });
-    prevMixcode = process.env.MIXCODE;
-    prevAgentDir = process.env.PI_CODING_AGENT_DIR;
+    savedEnv.clear();
+    for (const key of trackedEnvKeys) {
+      savedEnv.set(key, process.env[key]);
+    }
   });
 
   afterEach(async () => {
-    if (prevMixcode === undefined) delete process.env.MIXCODE;
-    else process.env.MIXCODE = prevMixcode;
-    if (prevAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-    else process.env.PI_CODING_AGENT_DIR = prevAgentDir;
+    for (const [key, value] of savedEnv) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
     await fs.rm(tmpDir, { recursive: true, force: true });
   });
 
@@ -336,5 +370,161 @@ describe("mpi-ctl skill and @tab references", () => {
         pureCtx,
       ),
     ).toBeUndefined();
+  });
+
+  it("collects and formats session info for MixCode, missing snapshot fallback, ephemeral session, and pure Pi", async () => {
+    const sessionFile = path.join(agentDir, "sessions", "self.jsonl");
+    await writeSnapshot(
+      [
+        { sessionId: "s-live", title: "Live Tab", status: "idle" },
+        { sessionId: "s-peer", title: "Peer Tab", status: "running" },
+      ],
+      4242,
+    );
+
+    const mixcodeInfo = await collectCurrentSessionInfo({
+      sessionId: "s-live",
+      sessionFile,
+      sessionName: "Stale Name",
+      cwd: workdir,
+      env: { MIXCODE: "1" },
+      agentDir,
+      pid: 4242,
+    });
+    expect(formatSessionInfo(mixcodeInfo)).toBe(
+      [
+        "tabTitle: Live Tab",
+        "sessionId: s-live",
+        `sessionFile: ${sessionFile}`,
+        `cwd: ${workdir}`,
+        "pid: 4242",
+        "ctl: mpi ctl --pid 4242 --session s-live",
+      ].join("\n"),
+    );
+
+    // Falls back to sessionName when the snapshot is missing and omits absent sessionFile
+    const fallbackInfo = await collectCurrentSessionInfo({
+      sessionId: "s-ephemeral",
+      sessionName: "Draft Tab",
+      cwd: workdir,
+      env: { MIXCODE: "1" },
+      agentDir,
+      pid: 999999,
+    });
+    expect(formatSessionInfo(fallbackInfo)).toBe(
+      [
+        "tabTitle: Draft Tab",
+        "sessionId: s-ephemeral",
+        `cwd: ${workdir}`,
+        "pid: 999999",
+        "ctl: mpi ctl --pid 999999 --session s-ephemeral",
+      ].join("\n"),
+    );
+
+    // Pure Pi omits MixCode-only fields (tabTitle, pid, ctl)
+    const purePiInfo = await collectCurrentSessionInfo({
+      sessionId: "s-pure",
+      sessionFile,
+      sessionName: "Named Session",
+      cwd: workdir,
+      env: {},
+      agentDir,
+      pid: 4242,
+    });
+    expect(formatSessionInfo(purePiInfo)).toBe(
+      ["sessionId: s-pure", `sessionFile: ${sessionFile}`, `cwd: ${workdir}`].join("\n"),
+    );
+  });
+
+  it("registers /copy-session-info, rejects extra args, copies formatted info, and reports clipboard errors", async () => {
+    process.env.MIXCODE = "1";
+    process.env.PI_CODING_AGENT_DIR = agentDir;
+    delete process.env.WAYLAND_DISPLAY;
+    delete process.env.SSH_CONNECTION;
+    delete process.env.SSH_CLIENT;
+    delete process.env.MOSH_CONNECTION;
+    delete process.env.PI_CLIPBOARD_OSC52;
+    delete process.env.TERMUX_VERSION;
+    process.env.DISPLAY = ":99";
+
+    const sessionFile = path.join(agentDir, "sessions", "self.jsonl");
+    await writeSnapshot([{ sessionId: "self", title: "Agent-01", status: "idle" }]);
+
+    const notifications: Array<{ msg: string; level: string }> = [];
+    const ctx = {
+      cwd: workdir,
+      sessionManager: {
+        getSessionId: () => "self",
+        getSessionFile: () => sessionFile,
+        getSessionName: () => "Fallback",
+      },
+      ui: {
+        notify(msg: string, level: string) {
+          notifications.push({ msg, level });
+        },
+      },
+    };
+
+    const harness = createFakeExtensionHarness();
+    expect(harness.commands.has("copy-session-info")).toBe(true);
+
+    // Any non-empty argument is rejected without touching the clipboard
+    await harness.runCommand("copy-session-info", "--help", ctx);
+    await harness.runCommand("copy-session-info", "extra", ctx);
+    expect(notifications).toEqual([
+      { msg: "Usage: /copy-session-info", level: "error" },
+      { msg: "Usage: /copy-session-info", level: "error" },
+    ]);
+
+    // The xclip PATH shim only intercepts Linux X11 clipboard writes; non-Linux uses native clipboard APIs.
+    if (process.platform !== "linux") return;
+
+    const binDir = path.join(tmpDir, "bin");
+    const captureFile = path.join(tmpDir, "clipboard.txt");
+    await fs.mkdir(binDir, { recursive: true });
+    const xclipPath = path.join(binDir, "xclip");
+    await fs.writeFile(xclipPath, `#!/bin/sh\ncat > ${JSON.stringify(captureFile)}\n`, "utf-8");
+    await fs.chmod(xclipPath, 0o755);
+    process.env.PATH = `${binDir}:${savedEnv.get("PATH") ?? ""}`;
+
+    await harness.runCommand("copy-session-info", "extra", ctx);
+    await expect(fs.stat(captureFile)).rejects.toThrow();
+
+    // No-argument MixCode invocation copies full session info
+    notifications.length = 0;
+    await harness.runCommand("copy-session-info", "   ", ctx);
+    expect(notifications).toEqual([{ msg: "Session info copied to clipboard", level: "info" }]);
+    const copiedMixcode = await fs.readFile(captureFile, "utf-8");
+    expect(copiedMixcode).toBe(
+      [
+        "tabTitle: Agent-01",
+        "sessionId: self",
+        `sessionFile: ${sessionFile}`,
+        `cwd: ${workdir}`,
+        `pid: ${process.pid}`,
+        `ctl: mpi ctl --pid ${process.pid} --session self`,
+      ].join("\n"),
+    );
+
+    // Pure Pi invocation omits MixCode-only fields
+    delete process.env.MIXCODE;
+    notifications.length = 0;
+    await harness.runCommand("copy-session-info", "", ctx);
+    expect(notifications).toEqual([{ msg: "Session info copied to clipboard", level: "info" }]);
+    const copiedPurePi = await fs.readFile(captureFile, "utf-8");
+    expect(copiedPurePi).toBe(
+      ["sessionId: self", `sessionFile: ${sessionFile}`, `cwd: ${workdir}`].join("\n"),
+    );
+
+    // Missing clipboard tooling surfaces an explicit error
+    const emptyBinDir = path.join(tmpDir, "empty-bin");
+    await fs.mkdir(emptyBinDir, { recursive: true });
+    process.env.PATH = emptyBinDir;
+    notifications.length = 0;
+    await harness.runCommand("copy-session-info", "", ctx);
+    expect(notifications).toHaveLength(1);
+    expect(notifications[0]?.level).toBe("error");
+    expect(notifications[0]?.msg).toContain("Failed to copy session info:");
+    expect(notifications[0]?.msg).toContain("Clipboard unavailable");
   });
 });

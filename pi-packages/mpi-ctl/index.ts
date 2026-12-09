@@ -1,12 +1,18 @@
 // +---------------------------------------------------------------------------+
 // |  mpi-ctl extension                                                        |
-// |  Exposes the mpi-ctl skill via resources_discover and adds @tab           |
-// |  autocomplete + hidden <mpi-tab-references> injection without host edits. |
+// |  Exposes the mpi-ctl skill via resources_discover, adds @tab autocomplete |
+// |  + hidden <mpi-tab-references> injection, and registers /copy-session-info|
 // +---------------------------------------------------------------------------+
 import * as path from "node:path";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
+  copyToClipboard,
+  type ExtensionAPI,
+  type ExtensionContext,
+} from "@earendil-works/pi-coding-agent";
+import {
+  collectCurrentSessionInfo,
   createTabCompletionWrapper,
+  formatSessionInfo,
   isMixCodeHost,
   readCurrentInstanceTabs,
   resolveTabReferences,
@@ -36,6 +42,34 @@ export default function mpiCtlExtension(pi: ExtensionAPI): void {
   pi.on("resources_discover", () => ({
     skillPaths: [SKILLS_DIR],
   }));
+
+  pi.registerCommand("copy-session-info", {
+    description: "Copy current session info to clipboard",
+    handler: async (args, ctx) => {
+      if (args.trim().length > 0) {
+        ctx.ui.notify("Usage: /copy-session-info", "error");
+        return;
+      }
+
+      const info = await collectCurrentSessionInfo({
+        sessionId: ctx.sessionManager.getSessionId(),
+        sessionFile: ctx.sessionManager.getSessionFile(),
+        sessionName: ctx.sessionManager.getSessionName(),
+        cwd: ctx.cwd,
+      });
+      const text = formatSessionInfo(info);
+
+      try {
+        await copyToClipboard(text);
+        ctx.ui.notify("Session info copied to clipboard", "info");
+      } catch (error) {
+        ctx.ui.notify(
+          `Failed to copy session info: ${error instanceof Error ? error.message : String(error)}`,
+          "error",
+        );
+      }
+    },
+  });
 
   pi.on("session_start", (_event, ctx) => {
     if (!isMixCodeHost() || autocompleteRegistered) return;

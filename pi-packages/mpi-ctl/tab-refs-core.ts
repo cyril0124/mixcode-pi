@@ -1,7 +1,7 @@
 // +---------------------------------------------------------------------------+
-// |  mpi-ctl @tab core logic                                                  |
-// |  Pure helpers: instance snapshot reader, @tab autocomplete wrapper,       |
-// |  Markdown-aware @mention parsing, conflict checks, and context rendering. |
+// |  mpi-ctl core logic                                                       |
+// |  Pure helpers: instance snapshot reader, current session info formatting, |
+// |  @tab autocomplete wrapper, Markdown-aware @mention parsing, and context. |
 // +---------------------------------------------------------------------------+
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -366,4 +366,66 @@ export async function resolveTabReferences(
     content: `${CONTEXT_START}${serialized}${CONTEXT_END}`,
     targets,
   };
+}
+
+export interface SessionInfoSnapshot {
+  tabTitle?: string;
+  sessionId: string;
+  sessionFile?: string;
+  cwd: string;
+  pid?: number;
+  ctl?: string;
+}
+
+/**
+ * Resolve current session metadata for `/copy-session-info`.
+ * Prefers the live instance snapshot title over `sessionName`, and omits MixCode fields on bare Pi.
+ */
+export async function collectCurrentSessionInfo(options: {
+  sessionId: string;
+  sessionFile?: string;
+  sessionName?: string;
+  cwd: string;
+  env?: NodeJS.ProcessEnv;
+  agentDir?: string;
+  hostname?: string;
+  pid?: number;
+  homeDir?: string;
+}): Promise<SessionInfoSnapshot> {
+  const info: SessionInfoSnapshot = {
+    sessionId: options.sessionId,
+    ...(options.sessionFile ? { sessionFile: options.sessionFile } : {}),
+    cwd: options.cwd,
+  };
+  if (!isMixCodeHost(options.env)) return info;
+
+  const pid = options.pid ?? process.pid;
+  const tabs = await readCurrentInstanceTabs({
+    agentDir: options.agentDir,
+    hostname: options.hostname,
+    pid,
+    env: options.env,
+    homeDir: options.homeDir,
+  });
+  const snapshotTitle = tabs.find((tab) => tab.sessionId === options.sessionId)?.title?.trim();
+  const fallbackName = options.sessionName?.trim();
+  const tabTitle = snapshotTitle || fallbackName || undefined;
+
+  return {
+    ...(tabTitle ? { tabTitle } : {}),
+    ...info,
+    pid,
+    ctl: `mpi ctl --pid ${pid} --session ${options.sessionId}`,
+  };
+}
+
+export function formatSessionInfo(info: SessionInfoSnapshot): string {
+  const lines: string[] = [];
+  if (info.tabTitle) lines.push(`tabTitle: ${info.tabTitle}`);
+  lines.push(`sessionId: ${info.sessionId}`);
+  if (info.sessionFile) lines.push(`sessionFile: ${info.sessionFile}`);
+  lines.push(`cwd: ${info.cwd}`);
+  if (info.pid !== undefined) lines.push(`pid: ${info.pid}`);
+  if (info.ctl) lines.push(`ctl: ${info.ctl}`);
+  return lines.join("\n");
 }
