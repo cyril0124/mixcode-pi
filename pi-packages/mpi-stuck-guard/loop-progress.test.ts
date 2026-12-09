@@ -280,3 +280,231 @@ test("cycle detection obeys allow and never opens ask dialogs", async () => {
     );
   }
 });
+
+test("batch and sequential edits across distinct files and hunks stay silent while failed edit retries warn", async () => {
+  await withLoopSession(config, async ({ directory, session, prompt, promptBatch }) => {
+    const files = [
+      "src/modules/alpha/config.ts",
+      "src/modules/beta/config.ts",
+      "cases/alpha/001_encode.ts",
+      "cases/alpha/002_decode.ts",
+      "cases/alpha/003_boundary.ts",
+      "cases/alpha/004_fuzz.ts",
+      "cases/beta/001_lookup.ts",
+      "cases/beta/002_insert.ts",
+      "cases/beta/003_evict.ts",
+    ];
+    for (const rel of files) {
+      const full = path.join(directory, rel);
+      await fs.mkdir(path.dirname(full), { recursive: true });
+      await fs.writeFile(full, "export const mode = 'default_mode';\n");
+    }
+
+    // Sequential edits across 9 files followed by a bash check.
+    const sequentialEdits: LoopProbeCall[] = files.map((rel) => ({
+      toolName: "edit",
+      input: {
+        path: rel,
+        edits: [
+          {
+            oldText: "export const mode = 'default_mode';",
+            newText: "export const mode = 'fast';",
+          },
+        ],
+      },
+    }));
+    await prompt([...sequentialEdits, { toolName: "bash", input: { command: "echo smoke-ok" } }]);
+    assert.equal(notices(session, "similar").length, 0);
+    assert.ok(
+      session.messages
+        .filter((message) => message.role === "toolResult")
+        .every((result) => !result.isError),
+    );
+
+    // Parallel batch of edits followed by a bash check in one assistant turn.
+    const batchEdits: LoopProbeCall[] = files.map((rel) => ({
+      toolName: "edit",
+      input: {
+        path: rel,
+        edits: [
+          { oldText: "export const mode = 'fast';", newText: "export const mode = 'strict';" },
+        ],
+      },
+    }));
+    await promptBatch([...batchEdits, { toolName: "bash", input: { command: "echo batch-ok" } }]);
+    assert.equal(notices(session, "similar").length, 0);
+
+    // 6 distinct successful edits on the same file.
+    const multiHunkFile = path.join(directory, "multi-hunk.ts");
+    await fs.writeFile(
+      multiHunkFile,
+      Array.from(
+        { length: 6 },
+        (_, index) => `export const item_${index} = "before_${index}";`,
+      ).join("\n"),
+    );
+    await prompt(
+      Array.from({ length: 6 }, (_, index) => ({
+        toolName: "edit",
+        input: {
+          path: "multi-hunk.ts",
+          edits: [
+            {
+              oldText: `export const item_${index} = "before_${index}";`,
+              newText: `export const item_${index} = "after_${index}";`,
+            },
+          ],
+        },
+      })),
+    );
+    assert.equal(notices(session, "similar").length, 0);
+
+    // 5 consecutive failed edits with slightly varied missing oldText.
+    await prompt(
+      Array.from({ length: 5 }, (_, index) => ({
+        toolName: "edit",
+        input: {
+          path: "multi-hunk.ts",
+          edits: [
+            {
+              oldText: `export const missing_anchor = "candidate_${index}";`,
+              newText: `export const missing_anchor = "replacement_${index}";`,
+            },
+          ],
+        },
+      })),
+    );
+    assert.equal(notices(session, "similar").length, 1);
+  });
+});
+
+test("successful writes across distinct files stay silent", async () => {
+  await withLoopSession(config, async ({ session, prompt }) => {
+    await prompt(
+      Array.from({ length: 6 }, (_, index) => ({
+        toolName: "write",
+        input: {
+          path: `generated/module_case_00${index}.ts`,
+          content: `export function run(): number {\n  return ${index};\n}\n`,
+        },
+      })),
+    );
+    assert.equal(notices(session, "similar").length, 0);
+  });
+});
+
+test("grep progress distinguishes new targets from repeated no-match retries and oscillation", async () => {
+  await withLoopSession(config, async ({ directory, session, prompt }) => {
+    const dirs = ["mod_a", "mod_b", "mod_c", "mod_d", "mod_e", "mod_f"];
+    for (const dir of dirs) {
+      await fs.mkdir(path.join(directory, dir), { recursive: true });
+      await fs.writeFile(path.join(directory, dir, "code.txt"), `content for ${dir}\n`);
+    }
+
+    // Distinct directories (including repeated first target) stay silent even with no matches.
+    await prompt(
+      ["mod_a", "mod_a", "mod_b", "mod_c", "mod_d", "mod_e", "mod_f"].map((dir) => ({
+        toolName: "grep",
+        input: { pattern: "nonexistent_symbol_token", path: dir },
+      })),
+    );
+    assert.equal(notices(session, "similar").length, 0);
+
+    // 5 repeated no-match searches on the same directory (including ./ alias).
+    await prompt(
+      Array.from({ length: 5 }, (_, index) => ({
+        toolName: "grep",
+        input: {
+          pattern: `nonexistent_symbol_token_${index}`,
+          path: index % 2 === 0 ? "mod_a" : "./mod_a",
+        },
+      })),
+    );
+    assert.equal(notices(session, "similar").length, 1);
+
+    // Oscillating between 2 already-seen directories with no matches.
+    await prompt(
+      Array.from({ length: 7 }, (_, index) => ({
+        toolName: "grep",
+        input: {
+          pattern: `still_missing_symbol_${index}`,
+          path: index % 2 === 0 ? "mod_a" : "mod_b",
+        },
+      })),
+    );
+    assert.equal(notices(session, "similar").length, 2);
+  });
+});
+
+test("bash output novelty suppresses varied runs while catching repeated failures and oscillating outputs", async () => {
+  await withLoopSession(config, async ({ directory, session, prompt }) => {
+    // Near-identical commands returning distinct outputs count as progress.
+    const reports = [
+      "suite-alpha: verified parser token stream across nested expressions",
+      "suite-beta: confirmed retry backoff honors Retry-After header values",
+      "suite-gamma: checked incremental cache invalidation on schema migration",
+      "suite-delta: validated streaming frame decoder under partial chunks",
+      "suite-epsilon: audited role policy precedence for inherited workspace rules",
+      "suite-zeta: measured batch compaction memory ceiling on large snapshots",
+    ];
+    await prompt(
+      reports.map((report, index) => ({
+        toolName: "bash",
+        input: { command: `printf '%s\\n' '${report}' # testcase_00${index}` },
+      })),
+    );
+    assert.equal(notices(session, "similar").length, 0);
+
+    // 5 consecutive failing commands with near-identical arguments.
+    await prompt(
+      Array.from({ length: 5 }, (_, index) => ({
+        toolName: "bash",
+        input: {
+          command: `echo 'failing testcase ${index} details differ completely' >&2; exit 1`,
+        },
+      })),
+    );
+    assert.equal(notices(session, "similar").length, 1);
+
+    // Oscillating between 2 already-seen outputs on near-identical commands.
+    await fs.writeFile(
+      path.join(directory, "poll-0.txt"),
+      "status=pending worker_alpha waiting for upstream lock release\n",
+    );
+    await fs.writeFile(
+      path.join(directory, "poll-1.txt"),
+      "status=queued worker_beta retrying connection to build cache\n",
+    );
+    await prompt(
+      Array.from({ length: 6 }, (_, index) => ({
+        toolName: "bash",
+        input: {
+          command: `cat "${path.join(directory, `poll-${index % 2}.txt`)}" # poll_attempt_${index}`,
+        },
+      })),
+    );
+    assert.equal(notices(session, "similar").length, 2);
+  });
+});
+
+test("stale failed calls in a mixed parallel batch do not emit delayed warnings after switching tools", async () => {
+  await withLoopSession(config, async ({ directory, session, promptBatch }) => {
+    await fs.writeFile(path.join(directory, "target.ts"), "export const x = 1;\n");
+    await promptBatch([
+      ...Array.from({ length: 5 }, (_, index) => ({
+        toolName: "edit",
+        input: {
+          path: "target.ts",
+          edits: [
+            {
+              oldText: `export const missing_line_value = ${index};`,
+              newText: `export const updated_line_value = ${index};`,
+            },
+          ],
+        },
+      })),
+      { toolName: "bash", input: { command: "echo moved-on" } },
+    ]);
+    assert.equal(notices(session, "similar").length, 0);
+  });
+});

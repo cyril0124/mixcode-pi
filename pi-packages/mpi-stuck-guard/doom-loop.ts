@@ -1,20 +1,23 @@
-import {
-  isReadToolResult,
-  type ExtensionAPI,
-  type ToolCallEventResult,
-} from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ToolCallEventResult } from "@earendil-works/pi-coding-agent";
 import { CycleDetection } from "./cycle-detection.js";
-import { ReadProgress, normalizeReadPath } from "./read-progress.js";
 import {
   DEFAULT_STUCK_GUARD_CONFIG,
   type DoomLoopConfig,
   type StuckGuardConfigLoad,
 } from "./config.js";
+import { bigramCounts, textSimilarity, ToolProgress } from "./tool-progress.js";
 
 const REPEAT_THRESHOLD = 3;
 const SIMILARITY_THRESHOLD = 0.85;
 const SIMILAR_COUNT_LIMIT = 64;
 const STOP_AFTER_BLOCKS = 3;
+
+interface PendingToolCall {
+  readonly tool: string;
+  readonly input: string;
+  readonly generation: number;
+  readonly cycleNotified: boolean;
+}
 
 /** Canonicalize JSON object keys recursively, preserving array order and literal strings. */
 function canonicalizeArgs(value: unknown): string {
@@ -26,31 +29,6 @@ function canonicalizeArgs(value: unknown): string {
     .filter((key) => record[key] !== undefined)
     .map((key) => `${JSON.stringify(key)}:${canonicalizeArgs(record[key])}`);
   return `{${entries.join(",")}}`;
-}
-
-/** Count adjacent character pairs, including multiplicity, in canonical argument JSON. */
-function bigramCounts(text: string): Map<string, number> {
-  const counts = new Map<string, number>();
-  for (let index = 0; index < text.length - 1; index++) {
-    const pair = text.slice(index, index + 2);
-    counts.set(pair, (counts.get(pair) ?? 0) + 1);
-  }
-  return counts;
-}
-
-/** Compare one adjacent pair; the rolling window reuses this score on later calls. */
-function adjacentSimilarity(
-  previous: string,
-  current: string,
-  previousBigrams: ReadonlyMap<string, number>,
-  currentBigrams: ReadonlyMap<string, number>,
-): number {
-  let sharedBigramCount = 0;
-  for (const [pair, count] of previousBigrams) {
-    sharedBigramCount += Math.min(count, currentBigrams.get(pair) ?? 0);
-  }
-  const combinedBigramCount = previous.length + current.length - 2;
-  return combinedBigramCount === 0 ? 1 : (2 * sharedBigramCount) / combinedBigramCount;
 }
 
 /**
@@ -69,20 +47,27 @@ export function wireDoomLoop(pi: ExtensionAPI): (loaded: StuckGuardConfigLoad) =
   let inputs: string[] = [];
   let previousBigrams: Map<string, number> | undefined;
   let adjacentScores: number[] = [];
-  let targets: (string | undefined)[] = [];
   let similarCount = 0;
   let lastNoticeCount = 0;
   let blockedCount = 0;
   const cycles = new CycleDetection();
-  const readProgress = new ReadProgress();
+  const toolProgress = new ToolProgress();
   let similarGeneration = 0;
-  const pendingReads = new Map<string, { generation: number; cycleNotified: boolean }>();
+  const pendingCalls = new Map<string, PendingToolCall>();
+
+  function trackPendingCall(toolCallId: string, entry: PendingToolCall): void {
+    if (entry.generation !== similarGeneration) return;
+    pendingCalls.set(toolCallId, entry);
+    // Bound calls that never reach tool_result, including vetoes by later extensions.
+    if (pendingCalls.size > SIMILAR_COUNT_LIMIT) {
+      pendingCalls.delete(pendingCalls.keys().next().value!);
+    }
+  }
 
   function resetSimilarity(): void {
     inputs = [];
     previousBigrams = undefined;
     adjacentScores = [];
-    targets = [];
     similarCount = 0;
     lastNoticeCount = 0;
   }
@@ -91,8 +76,8 @@ export function wireDoomLoop(pi: ExtensionAPI): (loaded: StuckGuardConfigLoad) =
     resetSimilarity();
     similarGeneration++;
     cycles.reset();
-    readProgress.reset();
-    pendingReads.clear();
+    toolProgress.reset();
+    pendingCalls.clear();
   }
 
   function reset(): void {
@@ -103,40 +88,26 @@ export function wireDoomLoop(pi: ExtensionAPI): (loaded: StuckGuardConfigLoad) =
     resetAdvisories();
   }
 
-  function observeSimilarity(
-    tool: string,
-    input: string,
-    target?: string,
-    suppressNotice = false,
-  ): void {
+  function observeSimilarity(tool: string, input: string, suppressNotice = false): void {
     const previous = inputs.at(-1);
     if (previous !== undefined) {
       const currentBigrams = bigramCounts(input);
       adjacentScores.push(
-        adjacentSimilarity(
-          previous,
-          input,
-          previousBigrams ?? bigramCounts(previous),
-          currentBigrams,
-        ),
+        textSimilarity(previous, input, previousBigrams ?? bigramCounts(previous), currentBigrams),
       );
       previousBigrams = currentBigrams;
     }
     inputs.push(input);
-    targets.push(target);
     if (inputs.length > similarThreshold) {
       inputs.shift();
-      targets.shift();
       adjacentScores.shift();
     }
 
-    const distinctTargets =
-      targets.every((target) => target !== undefined) && new Set(targets).size === targets.length;
     const similarity =
       inputs.length >= similarThreshold
         ? adjacentScores.reduce((sum, score) => sum + score, 0) / adjacentScores.length
         : 0;
-    if (!distinctTargets && similarity >= SIMILARITY_THRESHOLD) {
+    if (similarity >= SIMILARITY_THRESHOLD) {
       similarCount =
         similarCount === 0 ? similarThreshold : Math.min(SIMILAR_COUNT_LIMIT, similarCount + 1);
     } else {
@@ -171,24 +142,25 @@ export function wireDoomLoop(pi: ExtensionAPI): (loaded: StuckGuardConfigLoad) =
     if (event.source !== "extension") resetAdvisories();
   });
   pi.on("tool_result", (event, ctx) => {
-    if (!isReadToolResult(event)) return;
-    const pending = pendingReads.get(event.toolCallId);
-    pendingReads.delete(event.toolCallId);
+    const pending = pendingCalls.get(event.toolCallId);
+    pendingCalls.delete(event.toolCallId);
     if (!pending || configError !== undefined || config.action === "allow") return;
-    const progressed = readProgress.record(event, ctx.cwd);
-    // A late read must not reset or append to a newer tool's similarity window.
-    if (pending.generation !== similarGeneration) return;
-    if (progressed) {
+
+    const isCurrentGeneration = pending.generation === similarGeneration;
+    const action = toolProgress.record(event, ctx.cwd, isCurrentGeneration);
+    // Ignore late results from an earlier tool generation so switched tools stay clean.
+    if (!isCurrentGeneration) return;
+
+    if (action === "clear") {
       resetSimilarity();
       return;
     }
-    observeSimilarity(
-      "read",
-      canonicalizeArgs(event.input),
-      normalizeReadPath(event.input.path, ctx.cwd),
-      pending.cycleNotified,
-    );
+    if (action === "reseed") {
+      resetSimilarity();
+    }
+    observeSimilarity(pending.tool, pending.input, pending.cycleNotified);
   });
+
   pi.on("tool_call", async (event, ctx) => {
     if (configError !== undefined) {
       return {
@@ -202,12 +174,15 @@ export function wireDoomLoop(pi: ExtensionAPI): (loaded: StuckGuardConfigLoad) =
     const input = canonicalizeArgs(event.input);
     if (event.toolName !== lastTool) {
       resetSimilarity();
+      toolProgress.resetTool();
       similarGeneration++;
       lastInput = undefined;
     }
     identicalCount = input === lastInput ? identicalCount + 1 : 1;
     lastTool = event.toolName;
     lastInput = input;
+    const callGeneration = similarGeneration;
+
     const cycle = cycles.record(event.toolName, input);
     if (cycle) {
       pi.sendMessage(
@@ -222,21 +197,16 @@ export function wireDoomLoop(pi: ExtensionAPI): (loaded: StuckGuardConfigLoad) =
         { triggerTurn: false, deliverAs: "steer" },
       );
     }
-    if (event.toolName === "read") {
-      pendingReads.set(event.toolCallId, {
-        generation: similarGeneration,
-        cycleNotified: cycle !== undefined,
-      });
-      // Bound calls that never reach tool_result, including vetoes by later extensions.
-      if (pendingReads.size > SIMILAR_COUNT_LIMIT) {
-        pendingReads.delete(pendingReads.keys().next().value!);
-      }
-    } else {
-      observeSimilarity(event.toolName, input, undefined, cycle !== undefined);
-    }
 
+    const pendingEntry: PendingToolCall = {
+      tool: event.toolName,
+      input,
+      generation: callGeneration,
+      cycleNotified: cycle !== undefined,
+    };
     if (identicalCount < REPEAT_THRESHOLD) {
       blockedCount = 0;
+      trackPendingCall(event.toolCallId, pendingEntry);
       return undefined;
     }
     const reason = `stuck-guard: doom_loop - ${event.toolName} repeated with identical input (${identicalCount} consecutive calls)`;
@@ -259,11 +229,17 @@ export function wireDoomLoop(pi: ExtensionAPI): (loaded: StuckGuardConfigLoad) =
       }
       if (choice !== "Allow once") denial ??= `${reason}; rejected by user`;
     }
+
     if (denial === undefined) {
       blockedCount = 0;
+      trackPendingCall(event.toolCallId, pendingEntry);
       return undefined;
     }
-    pendingReads.delete(event.toolCallId);
+
+    // Blocked calls never reach tool_result; record them directly as non-progressing.
+    if (callGeneration === similarGeneration) {
+      observeSimilarity(event.toolName, input, cycle !== undefined);
+    }
     blockedCount++;
     const terminate = blockedCount >= STOP_AFTER_BLOCKS;
     const blockReason = terminate

@@ -18,19 +18,25 @@
 
 Identical calls use recursively sorted JSON object keys; array order and literal string contents remain significant. The action applies from the third consecutive call with the same tool and canonical arguments. Successful and failed calls both count.
 
-Similar calls use the last `similarCallThreshold` consecutive same-tool calls (default 5, integer 2–64). When mean adjacent character-bigram Dice similarity over canonical arguments reaches 85%, a visible steering reminder is sent. Similarity never blocks calls or opens approval dialogs. A window of `read` calls targeting distinct normalized file paths stays silent; spellings such as `source.txt` and `./source.txt` identify the same target.
+Similar calls use the last `similarCallThreshold` consecutive same-tool calls (default 5, integer 2–64). Similarity is evaluated after `tool_result` arrives (and directly when `doom_loop` blocks a call). When mean adjacent character-bigram Dice similarity over canonical arguments reaches 85% without observed progress, a visible steering reminder is sent. Similarity never blocks calls or opens approval dialogs.
 
-For `read`, similarity is evaluated after the result arrives. A successful text read resets similarity history when at least half its returned lines are outside the recorded coverage of that file. Coverage uses actual returned lines, including byte truncation, and keeps only the latest 64 successful text ranges. Relative and absolute paths are resolved against the session's working directory without extra filesystem access; symlink aliases are not resolved. Failed reads, images, and results without a usable range do not qualify as progress. This also applies to reads inside `codemode`. Changed contents at the same line range are not detected as progress.
+Progress resets similarity history based on tool outcome:
 
-While each rolling window continues to qualify, reminders repeat only at doubled counts and once at the 64-call ceiling. With the default threshold, reminders occur at 5, 10, 20, 40 and 64 calls. A different tool, a window below 85%, or a distinct-file read window resets the similarity episode and reminder gate.
+- `read`: a successful text read clears similarity history when at least half its returned lines are outside the latest 64 recorded text ranges for that normalized path (including byte truncation, without resolving symlinks). An unseen normalized path on a non-error `read` (such as distinct images) starts a fresh baseline. This also applies to reads inside `codemode`. Changed contents at the same line range are not detected as progress.
+- `edit` and `write`: any successful call (`!isError`) clears similarity history; repeated failing calls (`isError`) with near-identical arguments still warn.
+- `grep`, `find`, and `ls`: a non-error call targeting an unseen normalized path (resolved against the working directory; an omitted `path` normalizes to `.`) or returning materially new output starts a fresh baseline. Repeated empty or no-match results on already-seen paths still warn.
+- `bash` and other tools: a non-error call whose trimmed output (sampled from up to 2048 leading and 2048 trailing characters) differs from the latest 16 recorded outputs for that tool (<85% bigram Dice similarity) starts a fresh baseline. Errors, empty outputs, and repeated or oscillating outputs do not count as progress.
+- Stale `tool_result` callbacks from an earlier tool generation (for example earlier edits in a mixed parallel batch that already switched to another tool) are ignored.
+
+While each rolling window continues to qualify, reminders repeat only at doubled counts and once at the 64-call ceiling. With the default threshold, reminders occur at 5, 10, 20, 40 and 64 calls. A different tool, a window below 85%, or observed progress resets the similarity episode and reminder gate.
 
 Cycles use the latest 64 tool calls. A fixed sequence of 2–6 calls repeated at least 3 times emits a visible advisory reminder. Each position must match both the tool and canonical arguments; changing arguments breaks the cycle. Reminders repeat at doubled repetition counts and once at the window ceiling. Rotations of the same sequence share one reminder gate. Cycles never block calls or request approval.
 
 After 3 consecutive blocked identical calls, the result includes `terminate: true` and `run stopped`. The host ends automatic tool continuation when every result in the current batch requests termination. Other allowed calls in a mixed batch can keep that batch running. Allow-once resets the blocked-call count but preserves repetition history.
 
-Similarity measures arguments, not task progress. Legitimate batches with near-identical parameters may warn. Only identical calls use `doomLoop.action`; changing tools or argument contents breaks the identical streak.
+Similarity checks argument similarity together with the outcome signals above, not full semantic intent. Batches with near-identical parameters and near-identical outputs may still warn. Only identical calls use `doomLoop.action`; changing tools or argument contents breaks the identical streak.
 
-`session_start` and `session_shutdown` clear all counters. Settings reload on `session_start` and `before_agent_start`; changing the action or similarity count starts fresh counters. Interactive and RPC user input clear similarity, cycle, and read-coverage history, while preserving identical-call and consecutive-block counters. Extension input and model text do not reset these histories.
+`session_start` and `session_shutdown` clear all counters. Settings reload on `session_start` and `before_agent_start`; changing the action or similarity count starts fresh counters. Interactive and RPC user input clear similarity, cycle, and progress history, while preserving identical-call and consecutive-block counters. Extension input and model text do not reset these histories.
 
 | Action | Result |
 |---|---|

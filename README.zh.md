@@ -14,7 +14,7 @@ MixCode 直接使用 [Pi fork](vendor/pi) 作为 CLI 与交互宿主。当前仓
 - **路径选择器。** 用 `/fzf` 在光标处插入文件或目录的相对路径。[用法](pi-packages/mpi-fzf/README.zh.md)。
 - **提示词历史。** `/prompt-history` 搜索时实时为匹配文字加底色。[用法](pi-packages/mpi-prompt-history/README.zh.md)。
 - **嵌套工具调用转录。** `/transcript chatlog` 显示 `codemode` 等工具内部已记录的调用。[详情](pi-packages/mpi-transcript/README.zh.md#嵌套工具调用)。
-- **循环防护。** 正常分页读取保持安静；反复执行固定调用序列时发送提醒。[详情](pi-packages/mpi-stuck-guard/README.zh.md#doom-loop)。
+- **循环防护。** 正常分页读取、成功编辑写入、新搜索目标及产出新结果的调用保持安静；无进展的重复调用序列会收到提醒。[详情](pi-packages/mpi-stuck-guard/README.zh.md#doom-loop)。
 - **助手响应计时。** footer 显示整次运行耗时与本轮每条助手消息的实时平均响应耗时。[详情](pi-packages/mpi-working-timer/README.zh.md)。
 - **推理速度状态行。** 默认在状态行显示每轮 `tok/s` 与 `TTFT`，支持通过 `/tps` 和 `mpi-tps.json` 自选并排序 `stall`、`duration`、`tokens`、`cost`。[详情](pi-packages/mpi-tps/README.zh.md)。
 - **外部会话同步。** 轮询检测当前会话文件的外部写入，支持用 `/session-sync` 手动重载或按会话定时自动同步。[详情](pi-packages/mpi-session-sync/README.zh.md)。

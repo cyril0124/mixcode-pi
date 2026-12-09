@@ -14,7 +14,7 @@ MixCode runs the [Pi fork](vendor/pi) as its CLI and interactive host. This repo
 - **Path picker.** Use `/fzf` to insert a relative file or directory path at the cursor. [Usage](pi-packages/mpi-fzf/README.md).
 - **Prompt history.** `/prompt-history` adds a highlight background to matching text as you search. [Usage](pi-packages/mpi-prompt-history/README.md).
 - **Nested tool transcript.** `/transcript chatlog` shows recorded calls made inside `codemode` and other tools. [Details](pi-packages/mpi-transcript/README.md#nested-tool-calls).
-- **Loop protection.** Normal read pagination stays quiet; repeated call sequences receive advisory reminders. [Details](pi-packages/mpi-stuck-guard/README.md#doom-loop).
+- **Loop protection.** Normal read pagination, successful edits/writes, new search targets, and distinct outputs stay quiet; repeated non-progressing call sequences receive advisory reminders. [Details](pi-packages/mpi-stuck-guard/README.md#doom-loop).
 - **Assistant response timing.** The footer shows elapsed run time and a live average response time per assistant message in the current run. [Details](pi-packages/mpi-working-timer/README.md).
 - **Inference speed statusline.** Shows configurable per-turn metrics (`tok/s` and `TTFT` by default, plus optional `stall`, `duration`, `tokens`, and `cost`) via `/tps` and `mpi-tps.json`. [Details](pi-packages/mpi-tps/README.md).
 - **External session sync.** Polls the active session file for external writes and reloads it on demand or on a per-session auto-sync timer with `/session-sync`. [Details](pi-packages/mpi-session-sync/README.md).

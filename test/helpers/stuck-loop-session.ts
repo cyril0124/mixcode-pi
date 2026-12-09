@@ -33,6 +33,10 @@ export async function withLoopSession(
       calls: readonly LoopProbeCall[],
       source?: "interactive" | "rpc" | "extension",
     ) => Promise<void>;
+    promptBatch: (
+      calls: readonly LoopProbeCall[],
+      source?: "interactive" | "rpc" | "extension",
+    ) => Promise<void>;
     configure: (config: unknown) => Promise<void>;
   }) => Promise<void>,
 ): Promise<void> {
@@ -79,8 +83,18 @@ export async function withLoopSession(
     const activeSession = created.session;
     session = activeSession;
     await activeSession.bindExtensions({ mode: "print" });
-    activeSession.setActiveToolsByName([...activeSession.getActiveToolNames(), "codemode"]);
+    activeSession.setActiveToolsByName([
+      ...new Set([...activeSession.getActiveToolNames(), "grep", "find", "ls", "codemode"]),
+    ]);
     let nextId = 0;
+    const toToolCall = (call: LoopProbeCall) => {
+      const toolName = call.toolName ?? "loop_probe";
+      const args =
+        toolName === "loop_probe" || toolName === "other_probe"
+          ? { payload: call.input }
+          : call.input;
+      return fauxToolCall(toolName, args, { id: `probe-${++nextId}` });
+    };
     await run({
       directory: dir,
       session: activeSession,
@@ -89,21 +103,17 @@ export async function withLoopSession(
         fs.writeFile(path.join(dir, "mpi-stuck-guard.json"), JSON.stringify(next)),
       prompt: async (calls, source = "interactive") => {
         faux.setResponses([
-          ...calls.map((call) =>
-            fauxAssistantMessage(
-              fauxToolCall(
-                call.toolName ?? "loop_probe",
-                call.toolName === "read" || call.toolName === "codemode"
-                  ? call.input
-                  : { payload: call.input },
-                { id: `probe-${++nextId}` },
-              ),
-              { stopReason: "toolUse" },
-            ),
-          ),
+          ...calls.map((call) => fauxAssistantMessage(toToolCall(call), { stopReason: "toolUse" })),
           fauxAssistantMessage("Probe sequence finished."),
         ]);
         await activeSession.prompt("Execute the probe sequence.", { source });
+      },
+      promptBatch: async (calls, source = "interactive") => {
+        faux.setResponses([
+          fauxAssistantMessage(calls.map(toToolCall), { stopReason: "toolUse" }),
+          fauxAssistantMessage("Probe batch finished."),
+        ]);
+        await activeSession.prompt("Execute the probe batch.", { source });
       },
     });
   } finally {

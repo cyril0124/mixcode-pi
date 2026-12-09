@@ -353,6 +353,9 @@ import stuckGuardStats from "../pi-packages/mpi-stuck-guard/stats.ts" with { typ
 import stuckGuardStatsOverlay from "../pi-packages/mpi-stuck-guard/stats-overlay.ts" with {
   type: "text",
 };
+import stuckGuardToolProgress from "../pi-packages/mpi-stuck-guard/tool-progress.ts" with {
+  type: "text",
+};
 import systemInspectEditor from "../pi-packages/mpi-system-inspect/editor.ts" with { type: "text" };
 import systemInspectIndex from "../pi-packages/mpi-system-inspect/index.ts" with { type: "text" };
 import systemInspectPackageJson from "../pi-packages/mpi-system-inspect/package.json" with {
@@ -734,6 +737,7 @@ if (!(await tryFastMixcodeCliSubcommand())) {
         "index.ts": stuckGuardIndex,
         "doom-loop.ts": stuckGuardDoomLoop,
         "read-progress.ts": stuckGuardReadProgress,
+        "tool-progress.ts": stuckGuardToolProgress,
         "cycle-detection.ts": stuckGuardCycleDetection,
         "README.md": stuckGuardReadme,
         "README.zh.md": stuckGuardReadmeZh,
