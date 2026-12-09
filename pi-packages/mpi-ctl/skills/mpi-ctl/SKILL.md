@@ -52,7 +52,9 @@ mpi ctl --tab <title> wait --timeout 90 --json
 
 **Callback** (`--expect-response`, or your prompt asks for a reply): the peer pushes the result back to your tab. After the ACK, at most one short check (`wait --timeout 5`; on `wait-for-input`, unblock the peer first), then **end your turn** and say you are waiting for that tab's reply. Never sit in a long `wait` for it: the reply is a queued message injected only after your current tool call returns, so a long wait delays your own wake-up and risks a mutual wait.
 
-**Slash commands.** Send with `send-prompt`, and prefer direct argument forms so no overlay opens: `/model <id>`, `/thinking <level>`, `/context-limit <value>`, `/compact`, `/new-session --no-focus <title>` all work in background `--tab` mode. Commands that mutate the mounted UI or open interactive pickers/selectors (including `/close-session yes`, `/delete-session yes`, `/settings`, `/model` without arguments) reject in background `--tab` mode and require `--focus`. Slash execution is asynchronous after ACK; check `wait` and `dump-screen` tail for errors. Before `/model` or `/thinking`, read valid IDs with `mpi --list-models`.
+**Slash commands.** Send with `send-prompt`, and prefer direct argument forms so no overlay opens: `/model <id>`, `/thinking <level>`, `/context-limit <value>`, `/compact`, `/load-extension <path...>`, `/new-session --no-focus <title>` all work in background `--tab` mode. Commands that mutate the mounted UI or open interactive pickers/selectors (including `/close-session yes`, `/delete-session yes`, `/settings`, `/model` without arguments) reject in background `--tab` mode and require `--focus`. Slash execution is asynchronous after ACK; check `wait` and `dump-screen` tail for errors. Before `/model` or `/thinking`, read valid IDs with `mpi --list-models`.
+
+**Dynamic extension loading (`load-extension`).** Use `mpi ctl [--tab <title>] load-extension <path...> [--continue <prompt>] [--json]` to temporarily load local file/directory extensions into one tab without touching `settings.json` or stealing focus. When writing a temporary extension for this, prefer a single self-contained file for easier management and cleanup, and do **not** put it inside `.pi/` (project `.pi/` or `~/.pi/`) unless the user explicitly asks, so Pi does not auto-discover it across other tabs or sessions. If the target tab is currently busy (including loading an extension into **your own** tab via `--tab "$MIXCODE_TAB_TITLE"`), `load-extension` returns immediately with `queued: true`; pass `--continue <prompt>` and **end your turn immediately** (never run `wait` on yourself) so the host reloads the tab at the turn boundary and resumes you with the new extension's tools and skills active.
 
 **STOP: confirm with the user before sending destructive commands.** They affect a live tab a human may be watching and cannot be undone: `/delete-session yes`, `/delete-all-sessions`, `/close-all-sessions`, and `--focus send-keys C-q` + `y` (quits the whole TUI). Re-read the target from `mpi status --json` and get an explicit OK in the same turn. Plain prompts, reads, `wait`, `/model`, and `/thinking` need no confirmation.
 
@@ -87,6 +89,7 @@ Your prompt starts with `This prompt came from another MixCode tab (<title>, pid
 | Pass `--focus` by default | Steals UI focus from the human | Use `--tab` / `--session` without `--focus` |
 | Omit `--role` on `last-message` | `last-message` requires `--role <a\|u>` | Pass `--role a` (assistant) or `--role u` (user) |
 | Send destructive commands without user OK | `/delete-*` and `*-all-sessions` are irreversible | Confirm with the user first |
+| Put ad-hoc `load-extension` files inside `.pi/` without user request | Pi auto-discovers `.pi/` across tabs/sessions | Keep it as a single file outside `.pi/` (e.g., `/tmp/`), unless the user asks for `.pi/` |
 
 ---
 
@@ -131,6 +134,7 @@ agentDir = $PI_CODING_AGENT_DIR   # if set, non-empty; leading ~ is expanded
 | `dump-screen` | `mpi ctl [--tab <title>] [--focus] dump-screen [--ansi] [--width <n>] [--json]` |
 | `send-keys` | `mpi ctl [--tab <title>] [--focus] send-keys [-l\|--literal] [key...] [--json]` |
 | `send-prompt` | `mpi ctl [--tab <title>] [--focus] send-prompt [--expect-response] [text...] [--json]` (omit text or pass `-` to read stdin) |
+| `load-extension` | `mpi ctl [--tab <title>] [--focus] load-extension <path...> [--continue <prompt>] [--json]` (local paths only; queues until turn end when busy) |
 
 ## Output truncation & `--json`
 
@@ -170,4 +174,5 @@ Common envelope: `{ "ok", "op", "pid", "tab", "session", "reason"?, ... }` (plus
 - `last-tool --json`: adds `from`, `to`, `tools: [{ title, status, command?, text, timestamp?, time }]`.
 - `wait --json`: adds `status`, `timeout`, `timedOut`.
 - `dump-screen --json`: adds `width`, `text` (ANSI stripped unless `--ansi`).
+- `load-extension --json`: adds `status` (`"loaded" | "queued"`), `paths`, `queued`, `continued`.
 - `send-prompt --json` / `send-keys --json`: envelope only (`ok: true`).
