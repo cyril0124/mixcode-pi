@@ -1,7 +1,7 @@
 /**
  * Overlay for /auto-rename config.
  * Main list shows model / thinking / onFirstMessage / maxContextChars.
- * Enter on a value opens a picker; Enter on onFirstMessage toggles.
+ * Enter on a value opens a filterable picker; Enter on onFirstMessage toggles.
  * Changes persist immediately via onChange.
  */
 
@@ -22,6 +22,7 @@ type MainRow = "model" | "thinking" | "onFirstMessage" | "maxContextChars";
 
 const MAIN_ROWS: MainRow[] = ["model", "thinking", "onFirstMessage", "maxContextChars"];
 const CONTEXT_CHAR_PRESETS = [1000, 4000, 8000, 16000];
+const CONTROL_CHAR_PATTERN = /[\x00-\x1f\x7f]/;
 
 export interface AutoRenameConfigOverlayOptions {
   theme: ThemeLike;
@@ -48,9 +49,17 @@ export function createAutoRenameConfigOverlay(options: AutoRenameConfigOverlayOp
 
   const modelOptions = uniqueOptions([AUTO_RENAME_INHERIT, ...options.modelOptions]);
 
-  function currentThinkingOptions(): string[] {
-    const extra = options.getThinkingOptions?.(currentModelLabel()) ?? [];
+  function maxVisibleRows(): number {
+    return Math.max(3, options.getMaxVisible?.() ?? 10);
+  }
+
+  function thinkingOptionsFor(modelRef: string): string[] {
+    const extra = options.getThinkingOptions?.(modelRef) ?? [];
     return uniqueOptions([AUTO_RENAME_INHERIT, ...extra]);
+  }
+
+  function currentThinkingOptions(): string[] {
+    return thinkingOptionsFor(currentModelLabel());
   }
 
   function currentModelLabel(): string {
@@ -81,13 +90,23 @@ export function createAutoRenameConfigOverlay(options: AutoRenameConfigOverlayOp
     onChange?.({ ...draft });
   }
 
+  function dropIncompatibleThinking(next: AutoRenameConfig): AutoRenameConfig {
+    if (!next.thinking || next.thinking === AUTO_RENAME_INHERIT) return next;
+    if (!options.getThinkingOptions) return next;
+    const modelLabel = next.model?.trim() || AUTO_RENAME_INHERIT;
+    const allowed = thinkingOptionsFor(modelLabel);
+    if (allowed.includes(next.thinking)) return next;
+    const { thinking: _drop, ...rest } = next;
+    return rest;
+  }
+
   function setModel(value: string): void {
     if (!value || value === AUTO_RENAME_INHERIT) {
       const { model: _drop, ...rest } = draft;
-      commit(rest);
+      commit(dropIncompatibleThinking(rest));
       return;
     }
-    commit({ ...draft, model: value });
+    commit(dropIncompatibleThinking({ ...draft, model: value }));
   }
 
   function setThinking(value: string): void {
@@ -152,13 +171,23 @@ export function createAutoRenameConfigOverlay(options: AutoRenameConfigOverlayOp
       done();
       return;
     }
-    if (matchesKey(data, "up")) {
+    if (matchesKey(data, "up") || data === "k") {
       mainIndex = (mainIndex - 1 + MAIN_ROWS.length) % MAIN_ROWS.length;
       requestRender();
       return;
     }
-    if (matchesKey(data, "down")) {
+    if (matchesKey(data, "down") || data === "j") {
       mainIndex = (mainIndex + 1) % MAIN_ROWS.length;
+      requestRender();
+      return;
+    }
+    if (matchesKey(data, "home") || data === "g") {
+      mainIndex = 0;
+      requestRender();
+      return;
+    }
+    if (matchesKey(data, "end") || data === "G") {
+      mainIndex = MAIN_ROWS.length - 1;
       requestRender();
       return;
     }
@@ -175,21 +204,55 @@ export function createAutoRenameConfigOverlay(options: AutoRenameConfigOverlayOp
   }
 
   function handlePickInput(data: string): void {
-    if (matchesKey(data, "escape") || matchesKey(data, "q") || matchesKey(data, "ctrl+c")) {
+    if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) {
       mode = "main";
       pickQuery = "";
       requestRender();
       return;
     }
-    if (matchesKey(data, "up")) {
+    if (matchesKey(data, "up") || matchesKey(data, "ctrl+k")) {
       const count = filteredPickOptions().length;
       if (count > 0) pickIndex = (pickIndex - 1 + count) % count;
       requestRender();
       return;
     }
-    if (matchesKey(data, "down")) {
+    if (matchesKey(data, "down") || matchesKey(data, "ctrl+j")) {
       const count = filteredPickOptions().length;
       if (count > 0) pickIndex = (pickIndex + 1) % count;
+      requestRender();
+      return;
+    }
+    const isHalfPageDown = matchesKey(data, "ctrl+d");
+    if (isHalfPageDown || matchesKey(data, "ctrl+f") || matchesKey(data, "pageDown")) {
+      const count = filteredPickOptions().length;
+      if (count > 0) {
+        const page = maxVisibleRows();
+        const step = isHalfPageDown ? Math.max(1, Math.floor(page / 2)) : page;
+        pickIndex = Math.min(count - 1, pickIndex + step);
+      }
+      requestRender();
+      return;
+    }
+
+    const isHalfPageUp = matchesKey(data, "ctrl+u");
+    if (isHalfPageUp || matchesKey(data, "ctrl+b") || matchesKey(data, "pageUp")) {
+      const count = filteredPickOptions().length;
+      if (count > 0) {
+        const page = maxVisibleRows();
+        const step = isHalfPageUp ? Math.max(1, Math.floor(page / 2)) : page;
+        pickIndex = Math.max(0, pickIndex - step);
+      }
+      requestRender();
+      return;
+    }
+    if (matchesKey(data, "home")) {
+      pickIndex = 0;
+      requestRender();
+      return;
+    }
+    if (matchesKey(data, "end")) {
+      const count = filteredPickOptions().length;
+      if (count > 0) pickIndex = count - 1;
       requestRender();
       return;
     }
@@ -212,7 +275,7 @@ export function createAutoRenameConfigOverlay(options: AutoRenameConfigOverlayOp
       requestRender();
       return;
     }
-    if (data.length > 0 && !/[\x00-\x1f\x7f]/.test(data)) {
+    if (data.length > 0 && !CONTROL_CHAR_PATTERN.test(data)) {
       pickQuery += data;
       pickIndex = 0;
       requestRender();
@@ -259,7 +322,7 @@ export function createAutoRenameConfigOverlay(options: AutoRenameConfigOverlayOp
       body.push(`${pointer}${label} ${value}`);
     }
     body.push("");
-    body.push(theme.fg("dim", " Esc close"));
+    body.push(theme.fg("dim", " j/k move · Enter edit · Esc/q close"));
     return renderPanel(body, width, "Auto-rename");
   }
 
@@ -271,7 +334,7 @@ export function createAutoRenameConfigOverlay(options: AutoRenameConfigOverlayOp
           ? "Select thinking"
           : "Select max context chars";
     const opts = filteredPickOptions();
-    const maxVisible = Math.max(3, options.getMaxVisible?.() ?? 10);
+    const maxVisible = maxVisibleRows();
     const body: string[] = [
       theme.fg(
         "dim",
@@ -297,7 +360,7 @@ export function createAutoRenameConfigOverlay(options: AutoRenameConfigOverlayOp
       if (end < opts.length) body.push(theme.fg("dim", "  ↓ more"));
     }
     body.push("");
-    body.push(theme.fg("dim", " Enter apply · Esc back"));
+    body.push(theme.fg("dim", " Ctrl+J/K move · Ctrl+D/U scroll · Enter apply · Esc back"));
     return renderPanel(body, width, title);
   }
 

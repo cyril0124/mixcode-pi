@@ -1,19 +1,22 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "Auto-rename config (mpi-auto-rename)",
-  "description": "Session title generation. Unknown keys and invalid values are ignored at load time.",
+  "description": "Session title generation. Unknown keys and invalid values are rejected at load time.",
   "type": "object",
   "properties": {
-    "$schema": { "type": "string" },
+    "$schema": {
+      "type": "string",
+      "minLength": 1
+    },
     "model": {
       "description": "`provider/modelId` used for title generation; omit or \"inherit\" = active session model.",
       "type": "string",
-      "minLength": 1
+      "pattern": "^(inherit|[^/]+/.+)$"
     },
     "thinking": {
       "description": "Thinking level for title generation; omit or \"inherit\" = active session thinking.",
       "type": "string",
-      "minLength": 1
+      "enum": ["inherit", "off", "minimal", "low", "medium", "high", "xhigh", "max"]
     },
     "onFirstMessage": {
       "description": "Generate a title when the session's first user message is sent.",

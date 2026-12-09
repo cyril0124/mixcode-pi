@@ -1,7 +1,7 @@
 /**
  * mpi-auto-rename generates a short kebab-case session title from the current context.
  *
- * Usage: /auto-rename
+ * Usage: /auto-rename [config | help]
  * Force: /auto-rename-force (overwrite an existing title without asking)
  * Cancel: /auto-rename-cancel
  * Config: /auto-rename config
@@ -30,6 +30,7 @@ import {
 } from "@earendil-works/pi-tui";
 import {
   AUTO_RENAME_INHERIT,
+  AUTO_RENAME_THINKING_LEVELS,
   DEFAULT_MAX_CONTEXT_CHARS,
   loadAutoRenameConfig,
   parseAutoRenameModelRef,
@@ -44,8 +45,24 @@ export const RECENT_MESSAGE_WINDOW = 20;
 export const MAX_ATTEMPTS = 5;
 export const MAX_TITLE_LENGTH = 50;
 
+export const AUTO_RENAME_USAGE = [
+  "Usage: /auto-rename [config | help]",
+  "  /auto-rename         Generate a kebab-case session title from recent conversation",
+  "  /auto-rename config  Open settings (model, thinking, onFirstMessage, maxContextChars)",
+  "  /auto-rename help    Show this usage (--help, -h)",
+  "  /auto-rename-force   Generate a title and overwrite any existing title without asking",
+  "  /auto-rename-cancel  Abort an in-flight title generation",
+].join("\n");
+
 const TITLE_SEGMENT = "[a-z0-9]+";
 const TITLE_PATTERN = new RegExp(`^${TITLE_SEGMENT}(?:-${TITLE_SEGMENT}){1,4}$`);
+const SECTION_SEPARATOR = "\n\n";
+const COMPACT_ELLIPSIS = "\n...\n";
+const SECTION_ELLIPSIS = "\n\n...\n\n";
+const WIDE_CONTEXT_THRESHOLD = 60;
+const SINGLE_MESSAGE_HEAD_RATIO = 0.6;
+const OPENING_ANCHOR_BUDGET_RATIO = 0.35;
+const MIN_SPLIT_OVERHEAD = 4;
 
 const SYSTEM_PROMPT = `You name coding-agent sessions.
 
@@ -76,8 +93,76 @@ type SessionMessage = {
   content?: unknown;
 };
 
+type ContextSection = {
+  text: string;
+  isUser: boolean;
+  isCompaction: boolean;
+};
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
+}
+
+function isHelpToken(token: string): boolean {
+  const lower = token.toLowerCase();
+  return lower === "help" || lower === "--help" || lower === "-h";
+}
+
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+function isLowSurrogate(code: number): boolean {
+  return code >= 0xdc00 && code <= 0xdfff;
+}
+
+function sliceHeadSafe(text: string, maxChars: number): string {
+  if (maxChars <= 0) return "";
+  if (text.length <= maxChars) return text;
+  let end = maxChars;
+  if (end > 0 && isHighSurrogate(text.charCodeAt(end - 1))) {
+    end -= 1;
+  }
+  return text.slice(0, end);
+}
+
+function sliceTailSafe(text: string, maxChars: number): string {
+  if (maxChars <= 0) return "";
+  if (text.length <= maxChars) return text;
+  let start = text.length - maxChars;
+  if (start < text.length && isLowSurrogate(text.charCodeAt(start))) {
+    start += 1;
+  }
+  return text.slice(start);
+}
+
+function truncateHeadAndTail(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  if (maxChars <= COMPACT_ELLIPSIS.length + 2) {
+    return sliceHeadSafe(text, maxChars);
+  }
+  const remaining = maxChars - COMPACT_ELLIPSIS.length;
+  const headBudget = Math.ceil(remaining * SINGLE_MESSAGE_HEAD_RATIO);
+  const tailBudget = remaining - headBudget;
+  return `${sliceHeadSafe(text, headBudget)}${COMPACT_ELLIPSIS}${sliceTailSafe(text, tailBudget)}`;
+}
+
+function selectTailSections(
+  sections: readonly ContextSection[],
+  budget: number,
+): { kept: string[]; keptCount: number } {
+  const kept: string[] = [];
+  let used = 0;
+
+  for (let i = sections.length - 1; i >= 0; i--) {
+    const text = sections[i]!.text;
+    const needed = kept.length === 0 ? text.length : text.length + SECTION_SEPARATOR.length;
+    if (used + needed > budget) break;
+    kept.unshift(text);
+    used += needed;
+  }
+
+  return { kept, keptCount: kept.length };
 }
 
 function extractTextBlocks(content: unknown): string[] {
@@ -99,10 +184,12 @@ function extractTextBlocks(content: unknown): string[] {
   return lines;
 }
 
-function entrySection(entry: SessionEntry): string | undefined {
+function entrySection(entry: SessionEntry): ContextSection | undefined {
   if (entry.type === "compaction") {
     const summary = entry.summary.trim();
-    return summary ? `Compaction: ${summary}` : undefined;
+    return summary
+      ? { text: `Compaction: ${summary}`, isUser: false, isCompaction: true }
+      : undefined;
   }
   if (entry.type !== "message") return undefined;
 
@@ -112,8 +199,9 @@ function entrySection(entry: SessionEntry): string | undefined {
   const lines = extractTextBlocks(message.content);
   if (lines.length === 0) return undefined;
 
-  const label = message.role === "user" ? "User" : "Assistant";
-  return `${label}: ${lines.join("\n")}`;
+  const isUser = message.role === "user";
+  const label = isUser ? "User" : "Assistant";
+  return { text: `${label}: ${lines.join("\n")}`, isUser, isCompaction: false };
 }
 
 function hasPriorUserMessage(entries: readonly SessionEntry[]): boolean {
@@ -140,20 +228,76 @@ export function shouldAutoRenameOnFirstMessage(options: {
   );
 }
 
+/**
+ * Build a bounded conversation excerpt preserving the opening user goal and the most recent turns.
+ * Truncation respects UTF-16 surrogate pairs and keeps total length <= maxChars.
+ */
 export function buildConversationContext(
   entries: readonly SessionEntry[],
   maxChars: number = MAX_CONTEXT_CHARS,
 ): string {
-  const sections: string[] = [];
+  if (maxChars <= 0) return "";
+
+  const sections: ContextSection[] = [];
   for (const entry of entries) {
     const section = entrySection(entry);
     if (section) sections.push(section);
   }
+  if (sections.length === 0) return "";
 
-  const recent = sections.slice(-RECENT_MESSAGE_WINDOW);
-  const joined = recent.join("\n\n");
+  const recentStart = Math.max(0, sections.length - RECENT_MESSAGE_WINDOW);
+  const recent = sections.slice(recentStart);
+  const firstUserIdx = sections.findIndex((section) => section.isUser);
+  const hasCompactionInRecent = recent.some((section) => section.isCompaction);
+  const prependedOpeningUser =
+    firstUserIdx >= 0 && firstUserIdx < recentStart && !hasCompactionInRecent;
+
+  const candidates: ContextSection[] = prependedOpeningUser
+    ? [sections[firstUserIdx]!, ...recent]
+    : recent;
+
+  if (candidates.length === 1) {
+    return truncateHeadAndTail(candidates[0]!.text, maxChars);
+  }
+
+  const joined = candidates.map((section) => section.text).join(SECTION_SEPARATOR);
   if (joined.length <= maxChars) return joined;
-  return joined.slice(-maxChars);
+
+  const anchorIdx = Math.max(
+    0,
+    candidates.findIndex((section) => section.isUser),
+  );
+  const anchor = candidates[anchorIdx]!;
+  const tailCandidates = candidates.slice(anchorIdx + 1);
+  if (tailCandidates.length === 0) {
+    return truncateHeadAndTail(anchor.text, maxChars);
+  }
+
+  const gap = maxChars >= WIDE_CONTEXT_THRESHOLD ? SECTION_ELLIPSIS : COMPACT_ELLIPSIS;
+  if (maxChars <= gap.length + MIN_SPLIT_OVERHEAD) {
+    return sliceTailSafe(tailCandidates.at(-1)!.text, maxChars);
+  }
+
+  const maxAnchorBudget = Math.max(
+    1,
+    Math.floor((maxChars - gap.length) * OPENING_ANCHOR_BUDGET_RATIO),
+  );
+  const anchorText =
+    anchor.text.length <= maxAnchorBudget
+      ? anchor.text
+      : sliceHeadSafe(anchor.text, maxAnchorBudget);
+  const tailBudget = maxChars - anchorText.length - gap.length;
+
+  const { kept: keptTail, keptCount } = selectTailSections(tailCandidates, tailBudget);
+  if (keptTail.length === 0) {
+    const newest = tailCandidates.at(-1)!.text;
+    return `${anchorText}${gap}${truncateHeadAndTail(newest, tailBudget)}`;
+  }
+
+  const droppedBetween =
+    keptCount < tailCandidates.length || (prependedOpeningUser && anchorIdx === 0);
+  const connector = droppedBetween ? gap : SECTION_SEPARATOR;
+  return `${anchorText}${connector}${keptTail.join(SECTION_SEPARATOR)}`;
 }
 
 export function parseCandidateTitle(raw: string): string {
@@ -180,7 +324,11 @@ export function titleValidationError(title: string): string | undefined {
   return undefined;
 }
 
-export function buildTitlePrompt(conversationContext: string, previous?: TitleFailure): string {
+export function buildTitlePrompt(
+  conversationContext: string,
+  previous?: TitleFailure,
+  rejectedTitles?: readonly string[],
+): string {
   const lines = [
     "Generate a session title for this conversation.",
     "",
@@ -188,6 +336,12 @@ export function buildTitlePrompt(conversationContext: string, previous?: TitleFa
     conversationContext || "No conversation context was available.",
     "</conversation_context>",
   ];
+  if (rejectedTitles && rejectedTitles.length > 0) {
+    lines.push(
+      "",
+      `Previously rejected titles (do not repeat any of these): ${rejectedTitles.join(", ")}`,
+    );
+  }
   if (previous) {
     lines.push(
       "",
@@ -307,10 +461,12 @@ function startAutoRenameProgressWidget(
   ctx.ui.setWidget(
     WIDGET_KEY,
     (tui, theme) => {
+      if (timer) clearInterval(timer);
       timer = setInterval(() => {
         frame += 1;
         tui.requestRender();
       }, 120);
+      timer.unref?.();
       return {
         render: (width?: number) =>
           renderAutoRenameProgressLines(
@@ -390,8 +546,6 @@ function startAutoRenameProgressWidget(
   };
 }
 
-const FALLBACK_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
-
 function listModelOptions(ctx: ExtensionCommandContext): string[] {
   const registry = ctx.modelRegistry as {
     getAvailable?: () => Array<{ provider: string; id: string }>;
@@ -422,8 +576,27 @@ function listThinkingOptions(model: unknown): string[] {
   const levels =
     model && typeof model === "object"
       ? getSupportedThinkingLevels(model as Model<string>)
-      : FALLBACK_THINKING_LEVELS;
+      : AUTO_RENAME_THINKING_LEVELS;
   return [AUTO_RENAME_INHERIT, ...new Set(levels)];
+}
+
+/** Clamp requested thinking level to what the target model supports, preferring lower levels. */
+export function resolveSupportedThinkingLevel(model: Model<string>, requested: string): string {
+  const supported = getSupportedThinkingLevels(model);
+  if (supported.length === 0) return "off";
+
+  const supportedSet = new Set<string>(supported);
+  if (supportedSet.has(requested)) return requested;
+
+  const order: readonly string[] = AUTO_RENAME_THINKING_LEVELS;
+  const requestedIdx = order.indexOf(requested);
+  if (requestedIdx === -1) return supported[0] ?? "off";
+
+  for (let i = requestedIdx - 1; i >= 0; i--) {
+    const candidate = order[i]!;
+    if (supportedSet.has(candidate)) return candidate;
+  }
+  return supported[0] ?? "off";
 }
 
 export async function generateValidTitle(options: {
@@ -433,8 +606,10 @@ export async function generateValidTitle(options: {
   modelRegistry: ExtensionContext["modelRegistry"];
   signal?: AbortSignal;
   previous?: TitleFailure;
+  rejectedTitles?: readonly string[];
 }): Promise<AutoRenameResult> {
   let previous: TitleFailure | undefined = options.previous;
+  const rejectedSet = new Set(options.rejectedTitles ?? []);
 
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     if (options.signal?.aborted) return { ok: false, reason: "cancelled" };
@@ -456,7 +631,14 @@ export async function generateValidTitle(options: {
               {
                 role: "user",
                 content: [
-                  { type: "text", text: buildTitlePrompt(options.conversationContext, previous) },
+                  {
+                    type: "text",
+                    text: buildTitlePrompt(
+                      options.conversationContext,
+                      previous,
+                      options.rejectedTitles,
+                    ),
+                  },
                 ],
                 timestamp: Date.now(),
               },
@@ -482,7 +664,11 @@ export async function generateValidTitle(options: {
       .replace(/[_\s]+/g, "-")
       .replace(/-+/g, "-")
       .replace(/^-|-$/g, "");
-    const error = titleValidationError(candidate);
+    const error =
+      titleValidationError(candidate) ??
+      (rejectedSet.has(candidate)
+        ? "must be different from previously rejected titles"
+        : undefined);
     if (!error) return { ok: true, title: candidate };
 
     previous = { raw: raw || candidate || "(empty)", error };
@@ -550,11 +736,17 @@ export async function runAutoRename(options: {
   seedPrompt?: string;
   /** Replace an existing session title without asking for confirmation. */
   overwrite?: boolean;
+  /** Silently abort without prompting if the session already has a title before or after generation. */
+  skipIfNamed?: boolean;
 }): Promise<AutoRenameResult> {
   const { ctx } = options;
   const notify = (message: string, level: "info" | "warning" | "error" = "info") => {
     ctx.ui.notify(message, level);
   };
+
+  if (options.skipIfNamed && ctx.sessionManager.getSessionName()) {
+    return { ok: false, reason: "already_named" };
+  }
 
   const agentDir = options.agentDir ?? getAgentDir();
   const loaded = loadAutoRenameConfig(agentDir);
@@ -565,17 +757,21 @@ export async function runAutoRename(options: {
   const config = loaded.config;
 
   const activeModel = ctx.model;
-  if (!activeModel && !config.model) {
+  if (!activeModel && (!config.model || config.model === AUTO_RENAME_INHERIT)) {
     notify("No model selected", "error");
     return { ok: false, reason: "no_model" };
   }
 
+  const maxContextChars = resolveMaxContextChars(config);
   const fromSession = buildConversationContext(
     ctx.sessionManager.buildContextEntries(),
-    resolveMaxContextChars(config),
+    maxContextChars,
   );
   const seed = options.seedPrompt?.trim();
-  const conversationContext = fromSession || (seed ? `User: ${seed}` : "");
+  let conversationContext = fromSession;
+  if (!conversationContext && seed) {
+    conversationContext = truncateHeadAndTail(`User: ${seed}`, maxContextChars);
+  }
   if (!conversationContext.trim()) {
     notify("No conversation context available to rename", "error");
     return { ok: false, reason: "empty_context" };
@@ -615,8 +811,11 @@ export async function runAutoRename(options: {
       return { ok: false, reason: "cancelled" };
     }
 
-    const thinkingLevel = target.thinkingLevel;
-    const generateTitle = async (previous?: TitleFailure): Promise<AutoRenameResult> => {
+    const thinkingLevel = resolveSupportedThinkingLevel(model, target.thinkingLevel);
+    const generateTitle = async (
+      previous?: TitleFailure,
+      rejectedTitles?: readonly string[],
+    ): Promise<AutoRenameResult> => {
       const stopProgress = ctx.hasUI
         ? startAutoRenameProgressWidget(
             ctx,
@@ -637,6 +836,7 @@ export async function runAutoRename(options: {
           thinkingLevel,
           signal: abort.signal,
           previous,
+          rejectedTitles,
         });
       } catch (error: unknown) {
         return abort.signal.aborted
@@ -652,8 +852,9 @@ export async function runAutoRename(options: {
     };
 
     let previous: TitleFailure | undefined;
+    const rejectedTitles: string[] = [];
     for (;;) {
-      const result = await generateTitle(previous);
+      const result = await generateTitle(previous, rejectedTitles);
       if (abort.signal.aborted) return { ok: false, reason: "cancelled" };
       if (!result.ok) {
         if (result.reason === "cancelled") notify("Cancelled", "info");
@@ -662,30 +863,38 @@ export async function runAutoRename(options: {
       }
 
       const currentName = ctx.sessionManager.getSessionName();
-      if (currentName && !options.overwrite) {
-        // MixCode select shows title only; preview + question go in the title.
-        let choice: string | undefined;
-        try {
-          choice = await ctx.ui.select(
-            `${currentName} -> ${result.title}\nOverwrite the current session title?`,
-            ["Yes", "No", "Regenerate"],
-          );
-        } catch (error) {
-          // Session replacement can reject an open dialog after aborting this run.
+      if (currentName) {
+        if (options.skipIfNamed) {
+          return { ok: false, reason: "already_named" };
+        }
+        if (!options.overwrite) {
+          // MixCode select shows title only; preview + question go in the title.
+          let choice: string | undefined;
+          try {
+            choice = await ctx.ui.select(
+              `${currentName} -> ${result.title}\nOverwrite the current session title?`,
+              ["Yes", "No", "Regenerate"],
+            );
+          } catch (error) {
+            // Session replacement can reject an open dialog after aborting this run.
+            if (abort.signal.aborted) return { ok: false, reason: "cancelled" };
+            throw error;
+          }
           if (abort.signal.aborted) return { ok: false, reason: "cancelled" };
-          throw error;
-        }
-        if (abort.signal.aborted) return { ok: false, reason: "cancelled" };
-        if (choice === "Regenerate") {
-          previous = {
-            raw: result.title,
-            error: "user rejected this title; generate a different one",
-          };
-          continue;
-        }
-        if (choice !== "Yes") {
-          notify("Kept existing title", "info");
-          return { ok: false, reason: "declined" };
+          if (choice === "Regenerate") {
+            if (!rejectedTitles.includes(result.title)) {
+              rejectedTitles.push(result.title);
+            }
+            previous = {
+              raw: result.title,
+              error: "user rejected this title; generate a different one",
+            };
+            continue;
+          }
+          if (choice !== "Yes") {
+            notify("Kept existing title", "info");
+            return { ok: false, reason: "declined" };
+          }
         }
       }
 
@@ -727,6 +936,7 @@ export function tryAutoRenameOnFirstMessage(options: {
     abortSlot: options.abortSlot,
     agentDir,
     seedPrompt: options.prompt,
+    skipIfNamed: true,
   });
 }
 
@@ -750,8 +960,8 @@ const autoRename: ExtensionFactory = (pi) => {
   });
 
   pi.registerCommand("auto-rename", {
-    description: "Generate a kebab-case session title; config opens the settings list",
-    ...({ argumentHint: "[config]" } as Record<string, unknown>),
+    description: "Generate a kebab-case session title (config|help)",
+    ...({ argumentHint: "[config|help]" } as Record<string, unknown>),
     getArgumentCompletions: (prefix: string) => {
       const items = [
         {
@@ -759,28 +969,65 @@ const autoRename: ExtensionFactory = (pi) => {
           label: "config",
           description: "Open settings list (model / thinking / first message / max context chars)",
         },
+        {
+          value: "help",
+          label: "help",
+          description: "Show /auto-rename usage",
+        },
       ];
       const filtered = items.filter((item) => item.value.startsWith(prefix));
       return filtered.length > 0 ? filtered : null;
     },
     handler: async (args, ctx) => {
-      const sub = args.trim().split(/\s+/)[0]?.toLowerCase() ?? "";
+      const tokens = args.trim() ? args.trim().split(/\s+/) : [];
+      if (tokens.length === 0) {
+        void runAutoRename({
+          ctx,
+          setSessionName: (name) => pi.setSessionName(name),
+          getThinkingLevel: () => pi.getThinkingLevel(),
+          abortSlot,
+        });
+        return;
+      }
+      const rawSub = tokens[0]!;
+      const sub = rawSub.toLowerCase();
+      if (isHelpToken(sub)) {
+        ctx.ui.notify(AUTO_RENAME_USAGE, "info");
+        return;
+      }
       if (sub === "config") {
+        if (tokens.length > 1) {
+          ctx.ui.notify(
+            "/auto-rename config takes no arguments. Use /auto-rename help for usage.",
+            "error",
+          );
+          return;
+        }
         await runAutoRenameConfig({ ctx });
         return;
       }
-      void runAutoRename({
-        ctx,
-        setSessionName: (name) => pi.setSessionName(name),
-        getThinkingLevel: () => pi.getThinkingLevel(),
-        abortSlot,
-      });
+      ctx.ui.notify(
+        `Unknown /auto-rename argument "${rawSub}". Use /auto-rename help for usage.`,
+        "error",
+      );
     },
   });
 
   pi.registerCommand("auto-rename-force", {
     description: "Generate a kebab-case session title and overwrite the existing title",
-    handler: async (_args, ctx) => {
+    handler: async (args, ctx) => {
+      const trimmed = args.trim();
+      if (trimmed) {
+        if (isHelpToken(trimmed)) {
+          ctx.ui.notify(AUTO_RENAME_USAGE, "info");
+          return;
+        }
+        ctx.ui.notify(
+          "/auto-rename-force takes no arguments. Use /auto-rename help for usage.",
+          "error",
+        );
+        return;
+      }
       void runAutoRename({
         ctx,
         setSessionName: (name) => pi.setSessionName(name),
@@ -793,7 +1040,19 @@ const autoRename: ExtensionFactory = (pi) => {
 
   pi.registerCommand("auto-rename-cancel", {
     description: "Abort in-flight /auto-rename title generation",
-    handler: async (_args, ctx) => {
+    handler: async (args, ctx) => {
+      const trimmed = args.trim();
+      if (trimmed) {
+        if (isHelpToken(trimmed)) {
+          ctx.ui.notify(AUTO_RENAME_USAGE, "info");
+          return;
+        }
+        ctx.ui.notify(
+          "/auto-rename-cancel takes no arguments. Use /auto-rename help for usage.",
+          "error",
+        );
+        return;
+      }
       notifyAutoRenameCancel(ctx, abortSlot);
     },
   });

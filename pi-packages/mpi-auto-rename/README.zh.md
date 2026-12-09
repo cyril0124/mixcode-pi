@@ -10,10 +10,13 @@
 /auto-rename                 # 根据最近对话生成标题
 /auto-rename-force           # 生成标题并直接覆盖已有标题（不询问）
 /auto-rename config          # 设置列表：模型、thinking、首条消息自动触发、上下文字符上限
+/auto-rename help            # 查看命令用法（支持 --help、-h）
 /auto-rename-cancel          # 中止进行中的生成
 ```
 
-会话已有标题时，`/auto-rename` 会询问：选 **Yes** 覆盖、**No** 保留，或 **Regenerate** 重新生成。`/auto-rename-force` 跳过询问，直接覆盖。
+传入未识别的子命令或多余参数时直接报用法错误。
+
+会话已有标题时，`/auto-rename` 会询问：选 **Yes** 覆盖、**No** 保留，或 **Regenerate** 重新生成。本轮所有被拒绝的标题都会累积记录，避免多次重试时在几个标题之间来回打转。`/auto-rename-force` 跳过询问，直接覆盖。
 
 Pi 模型注册表通过所选模型的已配置 provider 发送请求。每次尝试，包括标题格式重试，都会重新解析认证，处理 OAuth 刷新，并应用认证返回的 base URL、请求头和环境设置。本地 provider 可以不使用 API Key。
 
@@ -21,7 +24,7 @@ Pi 模型注册表通过所选模型的已配置 provider 发送请求。每次�
 
 ## 配置（`<agentDir>/mpi-auto-rename.json`）
 
-包内随带 `mpi-auto-rename.schema.json`（安装于 `<agentDir>/extensions/mpi-auto-rename/`），可在配置中用 `$schema` 键引用以获得编辑器补全；该键被接受并在写回时保留。
+包内随带 `mpi-auto-rename.schema.json`（安装于 `<agentDir>/extensions/mpi-auto-rename/`），可在配置中用 `$schema` 键引用以获得编辑器补全；该键在写回时会保留。未知字段、类型错误、格式非法的 `model` 或无效的 `thinking` 值会在加载时直接报错。
 
 ```json
 {
@@ -34,9 +37,9 @@ Pi 模型注册表通过所选模型的已配置 provider 发送请求。每次�
 
 | 字段 | 默认 | 说明 |
 | --- | --- | --- |
-| `model` | 继承当前会话模型 | `provider/modelId` |
-| `thinking` | 继承当前会话 thinking | 所选模型支持的级别，如 `off`、`low`、`high` |
-| `onFirstMessage` | `false`（省略） | 为 `true` 时，在该 session 发出第一条用户消息时生成标题。已有标题、后续轮次或后台命令通知等自定义消息启动的回合不自动触发。 |
-| `maxContextChars` | `4000`（省略） | 正整数。先取最近 20 段 user/assistant，再截到该字符数（留尾巴）。 |
+| `model` | 继承当前会话模型 | `"inherit"` 或 `"provider/modelId"` |
+| `thinking` | 继承当前会话 thinking | 可选 `inherit`、`off`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`；运行时会按目标模型支持范围自动向下收敛。 |
+| `onFirstMessage` | `false`（省略） | 为 `true` 时，在会话发出第一条用户消息时后台生成标题。已有标题（包括生成期间用户手动命名的情况）、后续轮次或后台命令通知等自定义消息触发的回合会自动跳过，不弹出覆盖确认框。 |
+| `maxContextChars` | `4000`（省略） | 正整数。同时限制对话摘录（超长时优先保留首条用户意图与最近消息）和首条消息触发时的输入长度。 |
 
-`/auto-rename config` 打开设置列表。Enter 编辑该项（`onFirstMessage` 为开关；`maxContextChars` 选 `1000` / `4000` / `8000` / `16000`）；Esc 关闭。改动立即写入。省略 `model` / `thinking`（或设为 `"inherit"`）则跟随当前会话。省略 `maxContextChars`（或设为 `4000`）即用默认值。JSON 可写任意正整数。
+`/auto-rename config` 打开设置列表。主列表支持方向键与 `j`/`k`/`g`/`G` 移动，`Enter` 或 `Space` 编辑或切换，`Esc`/`q` 关闭。进入选项列表后可直接输入过滤，用方向键或 `Ctrl+J`/`Ctrl+K` 移动，`Ctrl+D`/`Ctrl+U` 或 `Ctrl+F`/`Ctrl+B` 翻页，`Enter` 应用，`Esc` 返回。切换 `model` 时，若原 `thinking` 级别不被新模型支持，会自动重置为 `inherit`。改动立即写入。省略 `model` / `thinking`（或设为 `"inherit"`）则跟随当前会话；省略 `maxContextChars`（或设为 `4000`）使用默认值，JSON 中可写任意正整数。

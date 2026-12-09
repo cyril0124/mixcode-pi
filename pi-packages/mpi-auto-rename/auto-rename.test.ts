@@ -14,6 +14,7 @@ import {
 } from "./config.js";
 import { createAutoRenameConfigOverlay } from "./config-overlay.js";
 import autoRename, {
+  AUTO_RENAME_USAGE,
   MAX_ATTEMPTS,
   MAX_CONTEXT_CHARS,
   RECENT_MESSAGE_WINDOW,
@@ -21,6 +22,7 @@ import autoRename, {
   buildTitlePrompt,
   cancelAutoRename,
   parseCandidateTitle,
+  resolveSupportedThinkingLevel,
   runAutoRename as runAutoRenameRequest,
   runAutoRenameConfig,
   shouldAutoRenameOnFirstMessage,
@@ -73,7 +75,7 @@ function messageEntry(
   };
 }
 
-test("buildConversationContext keeps recent visible dialog and tails to the char budget", () => {
+test("buildConversationContext preserves opening user intent and recent tail within budget", () => {
   const entries = [];
   for (let i = 0; i < RECENT_MESSAGE_WINDOW + 5; i++) {
     entries.push(messageEntry(i % 2 === 0 ? "user" : "assistant", `msg-${i}-${"x".repeat(80)}`));
@@ -106,17 +108,37 @@ test("buildConversationContext keeps recent visible dialog and tails to the char
   const context = buildConversationContext(entries as never);
   assert.ok(context.length <= MAX_CONTEXT_CHARS);
   assert.equal(MAX_CONTEXT_CHARS, 4000);
+  assert.match(context, /msg-0-/);
   assert.match(context, /final answer text/);
   assert.doesNotMatch(context, /secret chain of thought/);
   assert.doesNotMatch(context, /tool dump should not appear/);
   assert.doesNotMatch(context, /Tool call/);
-  // Window + tail means the oldest padded messages drop first.
-  assert.doesNotMatch(context, /msg-0-/);
+  // Middle turns outside the recent window drop before the opening user goal or final answer.
+  assert.doesNotMatch(context, /msg-1-/);
 
   const tight = buildConversationContext(entries as never, 80);
-  assert.equal(tight.length, 80);
+  assert.ok(tight.length <= 80);
+  assert.match(tight, /msg-0-/);
   assert.match(tight, /final answer text/);
   assert.doesNotMatch(tight, /msg-1-/);
+
+  // Opening user goal survives a verbose assistant reply that exceeds the full budget.
+  const longAssistant = buildConversationContext(
+    [
+      messageEntry("user", "Fix oauth token refresh race"),
+      messageEntry("assistant", `verbose-start ${"y".repeat(500)} verbose-end`),
+    ] as never,
+    120,
+  );
+  assert.ok(longAssistant.length <= 120);
+  assert.match(longAssistant, /Fix oauth token refresh race/);
+  assert.match(longAssistant, /verbose-end/);
+
+  // Truncation never leaves lone UTF-16 surrogates.
+  const surrogatePairText = String.fromCodePoint(0x10400).repeat(50);
+  const sliced = buildConversationContext([messageEntry("user", surrogatePairText)] as never, 35);
+  assert.ok(sliced.length <= 35);
+  assert.equal(sliced.isWellFormed(), true);
 });
 
 test("titleValidationError accepts 2-5 kebab segments under 50 chars", () => {
@@ -529,31 +551,46 @@ test("resolveAutoRenameTarget inherits session unless config overrides", () => {
   assert.deepEqual(resolveAutoRenameTarget(active, { model: "bad" }), active);
 });
 
-test("parseAutoRenameConfig keeps non-empty model and thinking fields", () => {
-  assert.deepEqual(
-    parseAutoRenameConfig({ model: "  acme/cheap  ", thinking: " low ", extra: 1 }),
-    {
-      model: "acme/cheap",
-      thinking: "low",
-    },
-  );
-  assert.deepEqual(parseAutoRenameConfig({ model: "   ", thinking: "   " }), {});
-  assert.deepEqual(parseAutoRenameConfig(null), {});
+test("parseAutoRenameConfig validates model, thinking, and rejects unknown keys", () => {
+  assert.deepEqual(parseAutoRenameConfig({ model: "  acme/cheap  ", thinking: " low " }), {
+    ok: true,
+    config: { model: "acme/cheap", thinking: "low" },
+  });
+  assert.deepEqual(parseAutoRenameConfig({ model: "inherit", thinking: "inherit" }), {
+    ok: true,
+    config: { model: "inherit", thinking: "inherit" },
+  });
+  assert.equal(parseAutoRenameConfig({ model: "acme/cheap", extra: 1 }).ok, false);
+  assert.equal(parseAutoRenameConfig({ model: "bare-model" }).ok, false);
+  assert.equal(parseAutoRenameConfig({ model: "   " }).ok, false);
+  assert.equal(parseAutoRenameConfig({ thinking: "banana" }).ok, false);
+  assert.equal(parseAutoRenameConfig({ thinking: "   " }).ok, false);
+  assert.equal(parseAutoRenameConfig(null).ok, false);
+  assert.equal(parseAutoRenameConfig([]).ok, false);
 });
 
 test("parseAutoRenameConfig keeps boolean onFirstMessage only", () => {
-  assert.deepEqual(parseAutoRenameConfig({ onFirstMessage: true }), { onFirstMessage: true });
-  assert.deepEqual(parseAutoRenameConfig({ onFirstMessage: false }), { onFirstMessage: false });
-  assert.deepEqual(parseAutoRenameConfig({ onFirstMessage: "true" }), {});
-  assert.deepEqual(parseAutoRenameConfig({ onFirstMessage: 1 }), {});
+  assert.deepEqual(parseAutoRenameConfig({ onFirstMessage: true }), {
+    ok: true,
+    config: { onFirstMessage: true },
+  });
+  assert.deepEqual(parseAutoRenameConfig({ onFirstMessage: false }), {
+    ok: true,
+    config: { onFirstMessage: false },
+  });
+  assert.equal(parseAutoRenameConfig({ onFirstMessage: "true" }).ok, false);
+  assert.equal(parseAutoRenameConfig({ onFirstMessage: 1 }).ok, false);
 });
 
 test("parseAutoRenameConfig keeps positive integer maxContextChars only", () => {
-  assert.deepEqual(parseAutoRenameConfig({ maxContextChars: 1000 }), { maxContextChars: 1000 });
-  assert.deepEqual(parseAutoRenameConfig({ maxContextChars: 0 }), {});
-  assert.deepEqual(parseAutoRenameConfig({ maxContextChars: -8 }), {});
-  assert.deepEqual(parseAutoRenameConfig({ maxContextChars: 4000.5 }), {});
-  assert.deepEqual(parseAutoRenameConfig({ maxContextChars: "4000" }), {});
+  assert.deepEqual(parseAutoRenameConfig({ maxContextChars: 1000 }), {
+    ok: true,
+    config: { maxContextChars: 1000 },
+  });
+  assert.equal(parseAutoRenameConfig({ maxContextChars: 0 }).ok, false);
+  assert.equal(parseAutoRenameConfig({ maxContextChars: -8 }).ok, false);
+  assert.equal(parseAutoRenameConfig({ maxContextChars: 4000.5 }).ok, false);
+  assert.equal(parseAutoRenameConfig({ maxContextChars: "4000" }).ok, false);
 });
 
 test("runAutoRename shows a one-line aboveEditor widget and clears it", async () => {
@@ -747,8 +784,10 @@ test("$schema: accepted, ignored by resolution, preserved through write/load rou
       $schema: "./mpi-auto-rename.schema.json",
       model: "acme/cheap",
     });
-    assert.equal(parsed.schemaRef, "./mpi-auto-rename.schema.json");
-    assert.equal(writeAutoRenameConfig(dir, parsed).ok, true);
+    assert.equal(parsed.ok, true);
+    if (!parsed.ok) return;
+    assert.equal(parsed.config.schemaRef, "./mpi-auto-rename.schema.json");
+    assert.equal(writeAutoRenameConfig(dir, parsed.config).ok, true);
     const raw = JSON.parse(await fs.readFile(path.join(dir, "mpi-auto-rename.json"), "utf8"));
     assert.deepEqual(Object.keys(raw), ["$schema", "model"]);
     const loaded = loadAutoRenameConfig(dir);
@@ -1141,7 +1180,7 @@ test("runAutoRename uses seedPrompt when the session has no context", async () =
   assert.match(prompts[0] ?? "", /please rename this session about auth/);
 });
 
-test("runAutoRename tails conversation context to configured maxContextChars", async () => {
+test("runAutoRename bounds single-message conversation context to configured maxContextChars", async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "mpi-auto-rename-context-budget-"));
   try {
     writeAutoRenameConfig(dir, { maxContextChars: 40 });
@@ -1173,8 +1212,9 @@ test("runAutoRename tails conversation context to configured maxContextChars", a
     });
 
     assert.equal(result.ok, true);
+    assert.match(prompts[0] ?? "", /HEAD-/);
     assert.match(prompts[0] ?? "", /TAIL-MARKER/);
-    assert.doesNotMatch(prompts[0] ?? "", /HEAD-/);
+    assert.doesNotMatch(prompts[0] ?? "", /x{40}/);
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }
@@ -1385,4 +1425,310 @@ test("clicking the progress widget highlights on hover and cancels the in-flight
   assert.deepEqual(names, []);
   assert.equal(mounted, undefined);
   assert.ok(notices.some((entry) => entry.message === "Cancelled"));
+});
+
+test("config overlay picker types q into filter, supports vim navigation, and drops incompatible thinking on model switch", () => {
+  const changes: Array<Record<string, unknown>> = [];
+  let closed = false;
+  const view = createAutoRenameConfigOverlay({
+    theme: plainTheme(),
+    requestRender: () => undefined,
+    done: () => {
+      closed = true;
+    },
+    onChange: (config) => {
+      changes.push({ ...config });
+    },
+    initial: { model: "anthropic/opus", thinking: "high" },
+    modelOptions: [
+      "anthropic/opus",
+      "openai/gpt-4o",
+      "openai/gpt-4o-mini",
+      "qwen/qwen3-coder",
+      "qwen/qwen3-max",
+    ],
+    getThinkingOptions: (modelRef) =>
+      modelRef.startsWith("qwen/") ? ["inherit", "off"] : ["inherit", "off", "low", "high"],
+    getMaxVisible: () => 3,
+  });
+
+  // Main list supports j/k/g/G.
+  view.handleInput("G");
+  view.handleInput("g");
+  assert.equal(closed, false);
+
+  // Typing "q" in the picker filters options rather than closing it.
+  view.handleInput("\r");
+  view.handleInput("q");
+  view.handleInput("w");
+  view.handleInput("e");
+  view.handleInput("n");
+  const filtered = view.render(60).join("\n");
+  assert.match(filtered, /Select model/);
+  assert.match(filtered, /Filter: qwen/);
+  assert.match(filtered, /qwen\/qwen3-coder/);
+  assert.doesNotMatch(filtered, /anthropic\/opus/);
+
+  // Ctrl+J selects the second matching qwen model; applying drops incompatible thinking="high".
+  view.handleInput("\x0a");
+  view.handleInput("\r");
+  assert.deepEqual(changes.at(-1), { model: "qwen/qwen3-max" });
+  assert.match(view.render(60).join("\n"), /Thinking\s+inherit/);
+
+  // Open picker again and exercise Ctrl+D / Ctrl+U scroll + Esc back.
+  view.handleInput("\r");
+  view.handleInput("\x04");
+  view.handleInput("\x15");
+  view.handleInput("\x1b");
+  assert.match(view.render(60).join("\n"), /Auto-rename/);
+
+  // Bare q closes the main list.
+  view.handleInput("q");
+  assert.equal(closed, true);
+});
+
+test("runAutoRename enforces maxContextChars on seedPrompt", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "mpi-auto-rename-seed-budget-"));
+  try {
+    writeAutoRenameConfig(dir, { maxContextChars: 60 });
+    const prompts: string[] = [];
+    const result = await runAutoRename({
+      setSessionName: () => undefined,
+      getThinkingLevel: () => "off",
+      agentDir: dir,
+      seedPrompt: `START-GOAL ${"z".repeat(400)} END-DETAIL`,
+      complete: async (_model, context) => {
+        prompts.push(JSON.stringify(context));
+        return {
+          role: "assistant",
+          content: [{ type: "text", text: "fix-seed-budget" }],
+          stopReason: "stop",
+        } as never;
+      },
+      ctx: {
+        model: { provider: "test", id: "model", api: "openai-completions" },
+        sessionManager: {
+          buildContextEntries: () => [],
+          getSessionName: () => undefined,
+        },
+        ui: { notify: () => undefined },
+        hasUI: false,
+      } as unknown as ExtensionCommandContext,
+    });
+
+    assert.equal(result.ok, true);
+    assert.match(prompts[0] ?? "", /START-GOAL/);
+    assert.match(prompts[0] ?? "", /END-DETAIL/);
+    assert.doesNotMatch(prompts[0] ?? "", /z{60}/);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("tryAutoRenameOnFirstMessage skips silently if session is named while in-flight", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "mpi-auto-rename-first-race-"));
+  try {
+    writeAutoRenameConfig(dir, { onFirstMessage: true });
+    let currentName: string | undefined;
+    let selectCalled = false;
+    const names: string[] = [];
+    const { promise: entered, resolve: markEntered } = Promise.withResolvers<void>();
+    const { promise: release, resolve: releaseComplete } = Promise.withResolvers<void>();
+    const { registry } = await createAuxModelRegistry({
+      models: [{ provider: "test", id: "model" }],
+      complete: async () => {
+        markEntered();
+        await release;
+        return {
+          role: "assistant",
+          content: [{ type: "text", text: "auto-generated-title" }],
+          stopReason: "stop",
+        } as never;
+      },
+    });
+    const ctx = {
+      model: registry.find("test", "model"),
+      modelRegistry: registry,
+      sessionManager: {
+        buildContextEntries: () => [],
+        getSessionName: () => currentName,
+      },
+      ui: {
+        notify: () => undefined,
+        setWidget: () => undefined,
+        select: async () => {
+          selectCalled = true;
+          return "Yes";
+        },
+      },
+      hasUI: true,
+    } as unknown as ExtensionCommandContext;
+
+    const pending = tryAutoRenameOnFirstMessage({
+      prompt: "investigate memory leak",
+      ctx,
+      setSessionName: (name) => names.push(name),
+      getThinkingLevel: () => "off",
+      agentDir: dir,
+    });
+    assert.ok(pending);
+    await entered;
+    currentName = "manual-user-title";
+    releaseComplete();
+
+    const result = await pending;
+    assert.deepEqual(result, { ok: false, reason: "already_named" });
+    assert.equal(selectCalled, false);
+    assert.deepEqual(names, []);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("commands support help and reject unknown or extra arguments without invoking the model", async () => {
+  type Handler = (args: string, ctx: ExtensionCommandContext) => Promise<void>;
+  const handlers = new Map<string, Handler>();
+  let completions: Array<{ value: string }> = [];
+  autoRename({
+    on: () => undefined,
+    registerCommand: (
+      name: string,
+      opts: {
+        handler: Handler;
+        getArgumentCompletions?: (prefix: string) => Array<{ value: string }> | null;
+      },
+    ) => {
+      handlers.set(name, opts.handler);
+      if (name === "auto-rename") {
+        completions = opts.getArgumentCompletions?.("") ?? [];
+      }
+    },
+    setSessionName: () => undefined,
+    getThinkingLevel: () => "off",
+  } as unknown as ExtensionAPI);
+
+  assert.deepEqual(
+    completions.map((item) => item.value),
+    ["config", "help"],
+  );
+
+  const notices: Array<{ message: string; level?: string }> = [];
+  const ctx = {
+    model: undefined,
+    sessionManager: { buildContextEntries: () => [], getSessionName: () => undefined },
+    ui: { notify: (message: string, level?: string) => notices.push({ message, level }) },
+    hasUI: false,
+  } as unknown as ExtensionCommandContext;
+
+  await handlers.get("auto-rename")!("help", ctx);
+  await handlers.get("auto-rename")!("--help", ctx);
+  await handlers.get("auto-rename")!("-h", ctx);
+  assert.equal(notices.length, 3);
+  assert.ok(notices.every((n) => n.level === "info" && n.message === AUTO_RENAME_USAGE));
+
+  notices.length = 0;
+  await handlers.get("auto-rename")!("confg", ctx);
+  await handlers.get("auto-rename")!("config extra", ctx);
+  await handlers.get("auto-rename-force")!("extra", ctx);
+  await handlers.get("auto-rename-cancel")!("extra", ctx);
+  assert.equal(notices.length, 4);
+  assert.ok(notices.every((n) => n.level === "error" && /\/auto-rename help/.test(n.message)));
+});
+
+test("runAutoRename clamps unsupported thinking levels and rejects invalid config fields", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "mpi-auto-rename-thinking-clamp-"));
+  try {
+    // Non-reasoning model clamps requested "high" to "off" (no reasoning param sent).
+    const usedReasoning: Array<string | undefined> = [];
+    const { registry } = await createAuxModelRegistry({
+      models: [{ provider: "fast", id: "non-reasoning", reasoning: false } as never],
+      complete: async (_model, _context, options) => {
+        usedReasoning.push(options?.reasoning);
+        return {
+          role: "assistant",
+          content: [{ type: "text", text: "fast-non-reasoning" }],
+          stopReason: "stop",
+        } as never;
+      },
+    });
+    const nonReasoningModel = registry.find("fast", "non-reasoning")!;
+    assert.equal(resolveSupportedThinkingLevel(nonReasoningModel, "high"), "off");
+
+    const okResult = await runAutoRenameRequest({
+      agentDir: dir,
+      getThinkingLevel: () => "high",
+      setSessionName: () => undefined,
+      ctx: {
+        model: nonReasoningModel,
+        modelRegistry: registry,
+        sessionManager: {
+          buildContextEntries: () => [messageEntry("user", "quick question")],
+          getSessionName: () => undefined,
+        },
+        ui: { notify: () => undefined },
+        hasUI: false,
+      } as unknown as ExtensionCommandContext,
+    });
+    assert.equal(okResult.ok, true);
+    assert.deepEqual(usedReasoning, [undefined]);
+
+    // Invalid config field is rejected explicitly without calling the model.
+    await fs.writeFile(
+      path.join(dir, "mpi-auto-rename.json"),
+      JSON.stringify({ model: "missing-provider-slash" }),
+      "utf8",
+    );
+    const notices: Array<{ message: string; level?: string }> = [];
+    const badResult = await runAutoRenameRequest({
+      agentDir: dir,
+      getThinkingLevel: () => "off",
+      setSessionName: () => undefined,
+      ctx: {
+        model: nonReasoningModel,
+        modelRegistry: registry,
+        sessionManager: {
+          buildContextEntries: () => [messageEntry("user", "quick question")],
+          getSessionName: () => undefined,
+        },
+        ui: { notify: (message: string, level?: string) => notices.push({ message, level }) },
+        hasUI: false,
+      } as unknown as ExtensionCommandContext,
+    });
+    assert.deepEqual(badResult, { ok: false, reason: "bad_config" });
+    assert.ok(notices.some((n) => n.level === "error" && /Invalid "model"/.test(n.message)));
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("Regenerate accumulates all rejected titles and retries if the model repeats one", async () => {
+  const names: string[] = [];
+  const notices: string[] = [];
+  const prompts: string[] = [];
+  const candidates = ["title-alpha", "title-beta", "title-alpha", "title-gamma"];
+  let call = 0;
+
+  const result = await runAutoRename(
+    namedRenameCtx({
+      names,
+      notices,
+      complete: async (_model, context) => {
+        prompts.push(JSON.stringify(context));
+        const text = candidates[call++] ?? "fallback-title";
+        return {
+          role: "assistant",
+          content: [{ type: "text", text }],
+          stopReason: "stop",
+        } as never;
+      },
+      select: async (title) => (title.includes("title-gamma") ? "Yes" : "Regenerate"),
+    }),
+  );
+
+  assert.equal(result.ok, true);
+  assert.deepEqual(names, ["title-gamma"]);
+  // 3rd call returned already-rejected "title-alpha", so 4th call retried automatically.
+  assert.equal(call, 4);
+  assert.match(prompts[2] ?? "", /title-alpha, title-beta/);
+  assert.match(prompts[3] ?? "", /must be different from previously rejected titles/);
 });
