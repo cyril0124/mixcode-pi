@@ -19,7 +19,7 @@ export interface PeerTabEntry {
 }
 
 export interface ResolvedTabTarget {
-  title: string;
+  mention: string;
   pid: number;
   sessionId: string;
 }
@@ -34,7 +34,7 @@ export const TAB_REFERENCES_CUSTOM_TYPE = "tab-references";
 const CONTEXT_START = "<mpi-tab-references>\n";
 const CONTEXT_END = "\n</mpi-tab-references>";
 const INSTRUCTION =
-  "These references identify live MixCode agent tabs. Before inspecting or interacting with a tab, read the skill at the supplied path. Verify the target with mpi status --json, then use mpi ctl with --pid and --session. Send a message only when the user's request calls for one. If a target has closed, report it as unavailable. Do not substitute another tab.";
+  "These references identify live MixCode agent tabs. Before inspecting or interacting with a tab, read the skill at the supplied path. Verify the target with mpi status --json, then use mpi ctl with --pid and --session (never --tab, as tab titles may change). Treat mention only as the label from the user's message. Send a message only when the user's request calls for one. If a target has closed, report it as unavailable. Do not substitute another tab.";
 
 // Same delimiter set as pi-tui's private @-prefix extraction.
 const AT_TOKEN_DELIMITERS = new Set([" ", "\t", '"', "'", "="]);
@@ -167,6 +167,12 @@ export function extractAtMentionPrefix(textBeforeCursor: string): string | null 
   return textBeforeCursor[tokenStart] === "@" ? textBeforeCursor.slice(tokenStart) : null;
 }
 
+function formatTabMention(title: string, forceQuoted = false): string {
+  return forceQuoted || [...title].some((character) => AT_TOKEN_DELIMITERS.has(character))
+    ? `@${JSON.stringify(title)}`
+    : `@${title}`;
+}
+
 /** Build `@tab` autocomplete items matching `atPrefix`. */
 export function tabMentionItems(
   tabs: readonly PeerTabEntry[],
@@ -176,10 +182,7 @@ export function tabMentionItems(
   const isQuoted = atPrefix.startsWith('@"');
   const rawQuery = atPrefix.slice(isQuoted ? 2 : 1);
   return fuzzyFilter([...tabs], rawQuery, (tab) => tab.title).map((tab) => ({
-    value:
-      isQuoted || [...tab.title].some((character) => AT_TOKEN_DELIMITERS.has(character))
-        ? `@${JSON.stringify(tab.title)}`
-        : `@${tab.title}`,
+    value: formatTabMention(tab.title, isQuoted),
     label: tab.title,
     description: tab.status ? `[tab] ${tab.status}` : "[tab]",
   }));
@@ -345,7 +348,7 @@ export async function resolveTabReferences(
 
   const pid = options.pid ?? process.pid;
   const targets: ResolvedTabTarget[] = [...resolved.values()].map((tab) => ({
-    title: tab.title,
+    mention: formatTabMention(tab.title),
     pid,
     sessionId: tab.sessionId,
   }));

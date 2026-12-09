@@ -215,9 +215,12 @@ describe("mpi-ctl skill and @tab references", () => {
       expect(ok.targets).toHaveLength(2);
       expect(ok.content).toStartWith("<mpi-tab-references>\n");
       expect(ok.content).toEndWith("\n</mpi-tab-references>");
+      expect(ok.content).toContain('"mention": "@Agent-02"');
       expect(ok.content).toContain("\\u003cX\\u003e");
       expect(ok.content).toContain('"pid": 4242');
       expect(ok.content).toContain('"sessionId": "s2"');
+      expect(ok.content).toContain("never --tab");
+      expect(ok.content).not.toContain('"title":');
     }
 
     // Duplicate tab titles fail explicitly
