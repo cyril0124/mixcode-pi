@@ -1,17 +1,17 @@
 // +---------------------------------------------------------------------------+
-// |  tool-block core                                                          |
+// |  tool-toggle core                                                         |
 // |  Parse config files (global + project union; session replaces),           |
 // |  plan active set.                                                         |
 // +---------------------------------------------------------------------------+
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-export const TOOL_BLOCK_CONFIG_FILENAME = "mpi-tool-block.json";
+export const TOOL_TOGGLE_CONFIG_FILENAME = "mpi-tool-toggle.json";
 
 /** Config used for a layer that has no file yet. */
-export const EMPTY_TOOL_BLOCK_CONFIG: ToolBlockConfig = { enabled: true, hidden: [] };
+export const EMPTY_TOOL_TOGGLE_CONFIG: ToolToggleConfig = { enabled: true, hidden: [] };
 
-export type ToolBlockConfig = {
+export type ToolToggleConfig = {
   /** `false` keeps `hidden` and makes this layer contribute no hides. */
   enabled: boolean;
   /** Tool names removed from the active set while enabled. Names are globally unique. */
@@ -30,18 +30,18 @@ type SourceLike = {
   path?: string;
 };
 
-export type ToolBlockLayer = "global" | "project" | "session";
+export type ToolToggleLayer = "global" | "project" | "session";
 
-export type ToolBlockRow =
+export type ToolToggleRow =
   | { kind: "layer" }
   | { kind: "enabled" }
   | { kind: "header"; label: string }
   | { kind: "tool"; name: string; plugin: string; hidden: boolean; inactive?: boolean };
 
-type ToolBlockToolState = "hidden" | "visible" | "inactive";
+type ToolToggleToolState = "hidden" | "visible" | "inactive";
 
 export type ConfigLoadResult =
-  | { ok: true; config: ToolBlockConfig; path: string; missing?: false }
+  | { ok: true; config: ToolToggleConfig; path: string; missing?: false }
   | { ok: true; config: null; path: string; missing: true }
   | { ok: false; path: string; error: string };
 
@@ -50,18 +50,18 @@ const ALLOWED_ROOT_KEYS = new Set(["enabled", "hidden", "$schema"]);
 /** Header for hidden names that are no longer registered (renamed or removed plugin). */
 const ORPHAN_HIDDEN_LABEL = "not registered";
 
-/** Config lives at `<agentDir>/mpi-tool-block.json`. */
-export function toolBlockConfigPath(agentDir: string): string {
-  return path.join(agentDir, TOOL_BLOCK_CONFIG_FILENAME);
+/** Config lives at `<agentDir>/mpi-tool-toggle.json`. */
+export function toolToggleConfigPath(agentDir: string): string {
+  return path.join(agentDir, TOOL_TOGGLE_CONFIG_FILENAME);
 }
 
-/** Project config lives at `<cwd>/<configDirName>/mpi-tool-block.json` (e.g. `.pi`). */
-export function projectToolBlockConfigPath(cwd: string, configDirName: string): string {
-  return path.join(cwd, configDirName, TOOL_BLOCK_CONFIG_FILENAME);
+/** Project config lives at `<cwd>/<configDirName>/mpi-tool-toggle.json` (e.g. `.pi`). */
+export function projectToolToggleConfigPath(cwd: string, configDirName: string): string {
+  return path.join(cwd, configDirName, TOOL_TOGGLE_CONFIG_FILENAME);
 }
 
 /** Missing config or `enabled !== false` means rules apply. */
-export function isToolBlockEnabled(config: ToolBlockConfig | null | undefined): boolean {
+export function isToolToggleEnabled(config: ToolToggleConfig | null | undefined): boolean {
   if (!config) return true;
   return config.enabled !== false;
 }
@@ -70,10 +70,10 @@ export function isToolBlockEnabled(config: ToolBlockConfig | null | undefined): 
  * Union of the hidden names of every enabled layer.
  * A layer with `enabled: false` contributes nothing, so it never cancels another layer.
  */
-export function mergeToolBlockConfigs(layers: readonly ToolBlockConfig[]): ToolBlockConfig {
+export function mergeToolToggleConfigs(layers: readonly ToolToggleConfig[]): ToolToggleConfig {
   const hidden = new Set<string>();
   for (const layer of layers) {
-    if (!isToolBlockEnabled(layer)) continue;
+    if (!isToolToggleEnabled(layer)) continue;
     for (const name of layer.hidden) hidden.add(name);
   }
   return { enabled: true, hidden: sortHidden([...hidden]) };
@@ -102,10 +102,10 @@ export function toToolRefs(
   }));
 }
 
-/** Parse and validate mpi-tool-block.json body. Unknown keys fail loud. */
-export function parseToolBlockConfig(
+/** Parse and validate mpi-tool-toggle.json body. Unknown keys fail loud. */
+export function parseToolToggleConfig(
   raw: unknown,
-): { ok: true; config: ToolBlockConfig } | { ok: false; error: string } {
+): { ok: true; config: ToolToggleConfig } | { ok: false; error: string } {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     return { ok: false, error: "config root must be an object" };
   }
@@ -151,7 +151,7 @@ export function parseToolBlockConfig(
   };
 }
 
-export function loadToolBlockConfig(filePath: string): ConfigLoadResult {
+export function loadToolToggleConfig(filePath: string): ConfigLoadResult {
   try {
     const text = fs.readFileSync(filePath, "utf8");
     let raw: unknown;
@@ -164,7 +164,7 @@ export function loadToolBlockConfig(filePath: string): ConfigLoadResult {
         error: `invalid JSON: ${err instanceof Error ? err.message : String(err)}`,
       };
     }
-    const parsed = parseToolBlockConfig(raw);
+    const parsed = parseToolToggleConfig(raw);
     if (!parsed.ok) return { ok: false, path: filePath, error: parsed.error };
     return { ok: true, config: parsed.config, path: filePath };
   } catch (err) {
@@ -176,13 +176,13 @@ export function loadToolBlockConfig(filePath: string): ConfigLoadResult {
   }
 }
 
-export function writeToolBlockConfig(
+export function writeToolToggleConfig(
   filePath: string,
-  config: ToolBlockConfig,
+  config: ToolToggleConfig,
 ):
-  | { ok: true; path: string; config: ToolBlockConfig }
+  | { ok: true; path: string; config: ToolToggleConfig }
   | { ok: false; path: string; error: string } {
-  const normalized: ToolBlockConfig = {
+  const normalized: ToolToggleConfig = {
     enabled: config.enabled !== false,
     hidden: sortHidden(config.hidden),
     ...(config.schemaRef !== undefined ? { schemaRef: config.schemaRef } : {}),
@@ -203,8 +203,8 @@ export function writeToolBlockConfig(
 }
 
 /** Hidden tool names when rules apply; empty when disabled or missing. */
-export function deniedToolNames(config: ToolBlockConfig | null | undefined): string[] {
-  if (!isToolBlockEnabled(config) || !config) return [];
+export function deniedToolNames(config: ToolToggleConfig | null | undefined): string[] {
+  if (!isToolToggleEnabled(config) || !config) return [];
   return [...config.hidden];
 }
 
@@ -213,16 +213,16 @@ export function deniedToolNames(config: ToolBlockConfig | null | undefined): str
  * merge: the hidden set is their union, so a project file adds hides without
  * restating the global list. `project` is null unless the project is trusted.
  */
-export function effectiveToolBlockConfig(input: {
-  global: ToolBlockConfig | null;
-  project?: ToolBlockConfig | null;
-  session?: ToolBlockConfig | null;
-}): ToolBlockConfig | null {
+export function effectiveToolToggleConfig(input: {
+  global: ToolToggleConfig | null;
+  project?: ToolToggleConfig | null;
+  session?: ToolToggleConfig | null;
+}): ToolToggleConfig | null {
   if (input.session) return input.session;
   const layers = [input.global, input.project ?? null].filter(
-    (layer): layer is ToolBlockConfig => layer !== null,
+    (layer): layer is ToolToggleConfig => layer !== null,
   );
-  return layers.length > 0 ? mergeToolBlockConfigs(layers) : null;
+  return layers.length > 0 ? mergeToolToggleConfigs(layers) : null;
 }
 
 /**
@@ -261,9 +261,9 @@ export function sameToolNames(left: readonly string[], right: readonly string[])
 }
 
 /** Overlay display state. Hidden wins over active/inactive. */
-export function toolBlockRowState(
-  row: Extract<ToolBlockRow, { kind: "tool" }>,
-): ToolBlockToolState {
+export function toolToggleRowState(
+  row: Extract<ToolToggleRow, { kind: "tool" }>,
+): ToolToggleToolState {
   if (row.hidden) return "hidden";
   if (row.inactive) return "inactive";
   return "visible";
@@ -275,14 +275,14 @@ export function toolBlockRowState(
  * Tool names are globally unique in the Pi registry, so hiding is keyed by name alone;
  * the plugin tag is only a display label, never part of the persisted config.
  */
-export function buildToolBlockRows(
+export function buildToolToggleRows(
   tools: readonly ToolRef[],
-  config: ToolBlockConfig,
+  config: ToolToggleConfig,
   active: readonly string[],
-): ToolBlockRow[] {
+): ToolToggleRow[] {
   const hiddenByName = new Set(config.hidden);
   const activeSet = new Set(active);
-  const rows: ToolBlockRow[] = [{ kind: "layer" }, { kind: "enabled" }];
+  const rows: ToolToggleRow[] = [{ kind: "layer" }, { kind: "enabled" }];
   const seen = new Set<string>();
   const ungrouped: ToolRef[] = [];
   const grouped = new Map<string, ToolRef[]>();
@@ -322,11 +322,14 @@ export function buildToolBlockRows(
 }
 
 /** Keep matching tools and their plugin headers. Empty query returns all rows. Layer stays visible. */
-export function filterToolBlockRows(rows: readonly ToolBlockRow[], query: string): ToolBlockRow[] {
+export function filterToolToggleRows(
+  rows: readonly ToolToggleRow[],
+  query: string,
+): ToolToggleRow[] {
   const q = query.trim().toLowerCase();
   if (!q) return [...rows];
-  const out: ToolBlockRow[] = [];
-  let header: Extract<ToolBlockRow, { kind: "header" }> | undefined;
+  const out: ToolToggleRow[] = [];
+  let header: Extract<ToolToggleRow, { kind: "header" }> | undefined;
   for (const row of rows) {
     if (row.kind === "layer") {
       out.push(row);
@@ -341,7 +344,7 @@ export function filterToolBlockRows(rows: readonly ToolBlockRow[], query: string
       header = row;
       continue;
     }
-    const state = toolBlockRowState(row);
+    const state = toolToggleRowState(row);
     if (
       row.name.toLowerCase().includes(q) ||
       row.plugin.toLowerCase().includes(q) ||
@@ -358,10 +361,10 @@ export function filterToolBlockRows(rows: readonly ToolBlockRow[], query: string
 }
 
 /** Flip enabled or one tool's hidden flag. */
-export function toggleToolBlockRow(
-  config: ToolBlockConfig,
+export function toggleToolToggleRow(
+  config: ToolToggleConfig,
   row: { kind: "enabled" } | { kind: "tool"; name: string },
-): ToolBlockConfig {
+): ToolToggleConfig {
   if (row.kind === "enabled") {
     return { ...config, enabled: !config.enabled, hidden: [...config.hidden] };
   }
@@ -379,7 +382,7 @@ function toolRow(
   plugin: string,
   hiddenByName: Set<string>,
   activeSet: Set<string>,
-): Extract<ToolBlockRow, { kind: "tool" }> {
+): Extract<ToolToggleRow, { kind: "tool" }> {
   const hidden = hiddenByName.has(name);
   return { kind: "tool", name, plugin, hidden, inactive: !hidden && !activeSet.has(name) };
 }

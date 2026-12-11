@@ -1,17 +1,17 @@
 import { Key, matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import {
-  buildToolBlockRows,
-  EMPTY_TOOL_BLOCK_CONFIG,
-  filterToolBlockRows,
-  isToolBlockEnabled,
-  mergeToolBlockConfigs,
-  type ToolBlockConfig,
-  type ToolBlockLayer,
-  type ToolBlockRow,
+  buildToolToggleRows,
+  EMPTY_TOOL_TOGGLE_CONFIG,
+  filterToolToggleRows,
+  isToolToggleEnabled,
+  mergeToolToggleConfigs,
   type ToolRef,
-  toggleToolBlockRow,
-  toolBlockRowState,
-} from "./tool-block-core.js";
+  type ToolToggleConfig,
+  type ToolToggleLayer,
+  type ToolToggleRow,
+  toggleToolToggleRow,
+  toolToggleRowState,
+} from "./tool-toggle-core.js";
 
 type ThemeLike = {
   fg(color: string, text: string): string;
@@ -19,86 +19,86 @@ type ThemeLike = {
   bold(text: string): string;
 };
 
-interface ToolBlockOverlayOptions {
+interface ToolToggleOverlayOptions {
   theme: ThemeLike;
   requestRender: () => void;
   done: () => void;
   tools: readonly ToolRef[];
-  initial: ToolBlockConfig;
-  session?: ToolBlockConfig | null;
+  initial: ToolToggleConfig;
+  session?: ToolToggleConfig | null;
   /** Project layer; omitted when the project is untrusted. */
-  project?: ToolBlockConfig | null;
+  project?: ToolToggleConfig | null;
   /** Project config path; the Layer row offers Project only when it is set. */
   projectPath?: string;
-  initialLayer?: ToolBlockLayer;
+  initialLayer?: ToolToggleLayer;
   configPath: string;
   persist: (
-    config: ToolBlockConfig,
-    layer: ToolBlockLayer,
-  ) => { ok: true; config: ToolBlockConfig } | { ok: false; error: string };
+    config: ToolToggleConfig,
+    layer: ToolToggleLayer,
+  ) => { ok: true; config: ToolToggleConfig } | { ok: false; error: string };
   getActiveNames: () => readonly string[];
   onError?: (message: string) => void;
   getMaxVisible?: () => number;
 }
 
-export function createToolBlockOverlay(options: ToolBlockOverlayOptions): {
+export function createToolToggleOverlay(options: ToolToggleOverlayOptions): {
   render(width: number): string[];
   invalidate(): void;
   handleInput(data: string): void;
 } {
   const { theme, requestRender, done, tools } = options;
   /** Layer cycle for the Layer row; the project layer needs a trusted project path. */
-  const layerOrder: ToolBlockLayer[] = options.projectPath
+  const layerOrder: ToolToggleLayer[] = options.projectPath
     ? ["global", "project", "session"]
     : ["global", "session"];
-  let layer: ToolBlockLayer =
+  let layer: ToolToggleLayer =
     options.initialLayer === "session" && options.session ? "session" : "global";
   let globalDraft = options.initial;
-  let projectDraft: ToolBlockConfig | null = options.project ?? null;
-  let sessionDraft: ToolBlockConfig | null = options.session ?? null;
+  let projectDraft: ToolToggleConfig | null = options.project ?? null;
+  let sessionDraft: ToolToggleConfig | null = options.session ?? null;
   let draft = layer === "session" && sessionDraft ? sessionDraft : globalDraft;
   let query = "";
   let selected = 0;
 
   /** Config a layer edits before it has a file of its own. */
-  function draftFor(target: ToolBlockLayer): ToolBlockConfig {
-    if (target === "project") return projectDraft ?? EMPTY_TOOL_BLOCK_CONFIG;
+  function draftFor(target: ToolToggleLayer): ToolToggleConfig {
+    if (target === "project") return projectDraft ?? EMPTY_TOOL_TOGGLE_CONFIG;
     if (target === "session") return sessionDraft ?? effectiveDrafts();
     return globalDraft;
   }
 
   /** Global and project union: the effective set while no session override exists. */
-  function effectiveDrafts(): ToolBlockConfig {
-    return mergeToolBlockConfigs(
-      [globalDraft, projectDraft].filter((config): config is ToolBlockConfig => config !== null),
+  function effectiveDrafts(): ToolToggleConfig {
+    return mergeToolToggleConfigs(
+      [globalDraft, projectDraft].filter((config): config is ToolToggleConfig => config !== null),
     );
   }
 
-  function nextLayer(current: ToolBlockLayer): ToolBlockLayer {
+  function nextLayer(current: ToolToggleLayer): ToolToggleLayer {
     return layerOrder[(layerOrder.indexOf(current) + 1) % layerOrder.length] ?? "global";
   }
 
-  function rows(): ToolBlockRow[] {
-    return filterToolBlockRows(buildToolBlockRows(tools, draft, options.getActiveNames()), query);
+  function rows(): ToolToggleRow[] {
+    return filterToolToggleRows(buildToolToggleRows(tools, draft, options.getActiveNames()), query);
   }
 
   function selectable(
-    list: ToolBlockRow[],
-  ): Extract<ToolBlockRow, { kind: "layer" | "enabled" | "tool" }>[] {
+    list: ToolToggleRow[],
+  ): Extract<ToolToggleRow, { kind: "layer" | "enabled" | "tool" }>[] {
     return list.filter(
-      (row): row is Extract<ToolBlockRow, { kind: "layer" | "enabled" | "tool" }> =>
+      (row): row is Extract<ToolToggleRow, { kind: "layer" | "enabled" | "tool" }> =>
         row.kind !== "header",
     );
   }
 
-  function remember(next: ToolBlockConfig, target: ToolBlockLayer): void {
+  function remember(next: ToolToggleConfig, target: ToolToggleLayer): void {
     draft = next;
     if (target === "session") sessionDraft = next;
     else if (target === "project") projectDraft = next;
     else globalDraft = next;
   }
 
-  function snapshotConfig(config: ToolBlockConfig): ToolBlockConfig {
+  function snapshotConfig(config: ToolToggleConfig): ToolToggleConfig {
     return { ...config, hidden: [...config.hidden] };
   }
 
@@ -138,7 +138,7 @@ export function createToolBlockOverlay(options: ToolBlockOverlayOptions): {
         requestRender();
         return;
       }
-      const next = toggleToolBlockRow(draft, current);
+      const next = toggleToolToggleRow(draft, current);
       const written = options.persist(next, layer);
       if (!written.ok) {
         options.onError?.(written.error);
@@ -182,7 +182,7 @@ export function createToolBlockOverlay(options: ToolBlockOverlayOptions): {
       clampSelected();
       const list = rows();
       const picks = selectable(list);
-      const enabled = isToolBlockEnabled(draft);
+      const enabled = isToolToggleEnabled(draft);
       const bodyBudget = Math.max(6, options.getMaxVisible?.() ?? 12);
       const inner = Math.max(1, width - 2);
       const clip = (text: string) => truncateToWidth(text, inner, "…");
@@ -212,25 +212,25 @@ export function createToolBlockOverlay(options: ToolBlockOverlayOptions): {
       );
       const windowed = windowLines(painted, indexOfSelectable(list, selected), listBudget, dim);
       const body = fitBody([...chrome, ...windowed], footer, bodyBudget, pathLine);
-      return renderPanel(body, width, " Tool Block ", theme);
+      return renderPanel(body, width, " Tool Toggle ", theme);
     },
   };
 }
 
-function paintToolState(row: Extract<ToolBlockRow, { kind: "tool" }>): string {
-  const state = toolBlockRowState(row);
+function paintToolState(row: Extract<ToolToggleRow, { kind: "tool" }>): string {
+  const state = toolToggleRowState(row);
   if (state === "hidden") return "Hidden";
   if (state === "inactive") return "Inactive";
   return "Visible";
 }
 
 function paintRow(
-  row: ToolBlockRow,
+  row: ToolToggleRow,
   selected: boolean,
   theme: ThemeLike,
   innerWidth: number,
   enabled: boolean,
-  layer: ToolBlockLayer,
+  layer: ToolToggleLayer,
 ): string {
   if (row.kind === "header") {
     const left = ` ${truncateToWidth(row.label, Math.max(1, innerWidth - 3), "…")} `;
@@ -264,7 +264,7 @@ function paintRow(
         ? enabled
           ? theme.fg("accent", valueText)
           : theme.fg("dim", valueText)
-        : toolBlockRowState(row) === "hidden"
+        : toolToggleRowState(row) === "hidden"
           ? theme.fg("accent", valueText)
           : theme.fg("dim", valueText);
   const labelPadded = labelText + " ".repeat(Math.max(0, labelCol - visibleWidth(labelText)));
@@ -273,7 +273,7 @@ function paintRow(
   return line;
 }
 
-function indexOfSelectable(list: readonly ToolBlockRow[], selectableIndex: number): number {
+function indexOfSelectable(list: readonly ToolToggleRow[], selectableIndex: number): number {
   let seen = 0;
   for (let i = 0; i < list.length; i++) {
     if (list[i]!.kind === "header") continue;

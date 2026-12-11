@@ -5,24 +5,24 @@ import * as path from "node:path";
 import { afterEach, describe, test } from "node:test";
 import { loadSkills } from "@earendil-works/pi-coding-agent";
 import {
-  buildToolBlockRows,
+  buildToolToggleRows,
   deniedToolNames,
-  effectiveToolBlockConfig,
-  filterToolBlockRows,
-  isToolBlockEnabled,
-  loadToolBlockConfig,
-  mergeToolBlockConfigs,
-  parseToolBlockConfig,
+  effectiveToolToggleConfig,
+  filterToolToggleRows,
+  isToolToggleEnabled,
+  loadToolToggleConfig,
+  mergeToolToggleConfigs,
+  parseToolToggleConfig,
   planActiveTools,
   pluginTag,
-  projectToolBlockConfigPath,
+  projectToolToggleConfigPath,
   sameToolNames,
-  type ToolBlockConfig,
   type ToolRef,
-  toggleToolBlockRow,
-  toolBlockConfigPath,
-  writeToolBlockConfig,
-} from "./tool-block-core.js";
+  type ToolToggleConfig,
+  toggleToolToggleRow,
+  toolToggleConfigPath,
+  writeToolToggleConfig,
+} from "./tool-toggle-core.js";
 
 const tmpDirs: string[] = [];
 
@@ -33,40 +33,40 @@ afterEach(() => {
 });
 
 function tmpDir(): string {
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), "mpi-tool-block-"));
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), "mpi-tool-toggle-"));
   tmpDirs.push(d);
   return d;
 }
 
-describe("parseToolBlockConfig", () => {
+describe("parseToolToggleConfig", () => {
   test("$schema: accepted as string, preserved through toggle and file round-trip", () => {
-    const parsed = parseToolBlockConfig({
-      $schema: "./mpi-tool-block.schema.json",
+    const parsed = parseToolToggleConfig({
+      $schema: "./mpi-tool-toggle.schema.json",
       hidden: ["grep"],
     });
     assert.equal(parsed.ok, true);
     if (!parsed.ok) return;
-    assert.equal(parsed.config.schemaRef, "./mpi-tool-block.schema.json");
-    assert.equal(parseToolBlockConfig({ $schema: 42 }).ok, false);
+    assert.equal(parsed.config.schemaRef, "./mpi-tool-toggle.schema.json");
+    assert.equal(parseToolToggleConfig({ $schema: 42 }).ok, false);
 
-    const toggled = toggleToolBlockRow(parsed.config, {
+    const toggled = toggleToolToggleRow(parsed.config, {
       kind: "tool",
       name: "find",
     });
     const dir = tmpDir();
-    const written = writeToolBlockConfig(toolBlockConfigPath(dir), toggled);
+    const written = writeToolToggleConfig(toolToggleConfigPath(dir), toggled);
     assert.equal(written.ok, true);
-    const raw = JSON.parse(fs.readFileSync(path.join(dir, "mpi-tool-block.json"), "utf8"));
+    const raw = JSON.parse(fs.readFileSync(path.join(dir, "mpi-tool-toggle.json"), "utf8"));
     assert.equal(Object.keys(raw)[0], "$schema");
-    const loaded = loadToolBlockConfig(toolBlockConfigPath(dir));
+    const loaded = loadToolToggleConfig(toolToggleConfigPath(dir));
     assert.equal(loaded.ok, true);
     if (!loaded.ok || !loaded.config) return;
-    assert.equal(loaded.config.schemaRef, "./mpi-tool-block.schema.json");
+    assert.equal(loaded.config.schemaRef, "./mpi-tool-toggle.schema.json");
     assert.deepEqual(loaded.config.hidden, ["find", "grep"]);
   });
 
   test("accepts enabled + hidden tool entries", () => {
-    const parsed = parseToolBlockConfig({
+    const parsed = parseToolToggleConfig({
       enabled: true,
       hidden: ["browser_navigate"],
     });
@@ -79,29 +79,29 @@ describe("parseToolBlockConfig", () => {
   });
 
   test("defaults omitted enabled/hidden", () => {
-    const parsed = parseToolBlockConfig({});
+    const parsed = parseToolToggleConfig({});
     assert.equal(parsed.ok, true);
     if (!parsed.ok) return;
     assert.deepEqual(parsed.config, { enabled: true, hidden: [] });
   });
 
   test("accepts hidden entries with only a tool name", () => {
-    const parsed = parseToolBlockConfig({ hidden: ["bash"] });
+    const parsed = parseToolToggleConfig({ hidden: ["bash"] });
     assert.equal(parsed.ok, true);
     if (!parsed.ok) return;
     assert.deepEqual(parsed.config.hidden, ["bash"]);
   });
 
   test("rejects invalid JSON shapes fail-loud", () => {
-    assert.equal(parseToolBlockConfig([]).ok, false);
-    assert.equal(parseToolBlockConfig("x").ok, false);
-    assert.equal(parseToolBlockConfig({ enabled: "yes" }).ok, false);
-    assert.equal(parseToolBlockConfig({ hidden: "bash" }).ok, false);
-    assert.equal(parseToolBlockConfig({ hidden: [""] }).ok, false);
-    assert.equal(parseToolBlockConfig({ hidden: [7] }).ok, false);
-    assert.equal(parseToolBlockConfig({ extra: true }).ok, false);
+    assert.equal(parseToolToggleConfig([]).ok, false);
+    assert.equal(parseToolToggleConfig("x").ok, false);
+    assert.equal(parseToolToggleConfig({ enabled: "yes" }).ok, false);
+    assert.equal(parseToolToggleConfig({ hidden: "bash" }).ok, false);
+    assert.equal(parseToolToggleConfig({ hidden: [""] }).ok, false);
+    assert.equal(parseToolToggleConfig({ hidden: [7] }).ok, false);
+    assert.equal(parseToolToggleConfig({ extra: true }).ok, false);
     assert.equal(
-      parseToolBlockConfig({
+      parseToolToggleConfig({
         hidden: ["bash", "bash"],
       }).ok,
       false,
@@ -109,7 +109,7 @@ describe("parseToolBlockConfig", () => {
   });
 
   test("rejects the removed { tool } entry shape fail-loud", () => {
-    const parsed = parseToolBlockConfig({ hidden: [{ tool: "bash" }] });
+    const parsed = parseToolToggleConfig({ hidden: [{ tool: "bash" }] });
     assert.equal(parsed.ok, false);
     if (parsed.ok) return;
     assert.match(parsed.error, /hidden\[0\] must be a non-empty tool name/);
@@ -117,7 +117,7 @@ describe("parseToolBlockConfig", () => {
 });
 
 describe("deniedToolNames / planActiveTools", () => {
-  const config: ToolBlockConfig = {
+  const config: ToolToggleConfig = {
     enabled: true,
     hidden: ["browser_navigate", "create_goal"],
   };
@@ -127,27 +127,27 @@ describe("deniedToolNames / planActiveTools", () => {
   });
 
   test("session config replaces global while present", () => {
-    const globalCfg: ToolBlockConfig = {
+    const globalCfg: ToolToggleConfig = {
       enabled: true,
       hidden: ["bash"],
     };
-    const sessionCfg: ToolBlockConfig = {
+    const sessionCfg: ToolToggleConfig = {
       enabled: true,
       hidden: ["read"],
     };
-    assert.deepEqual(effectiveToolBlockConfig({ global: globalCfg }), globalCfg);
+    assert.deepEqual(effectiveToolToggleConfig({ global: globalCfg }), globalCfg);
     assert.deepEqual(
-      effectiveToolBlockConfig({ global: globalCfg, session: sessionCfg }),
+      effectiveToolToggleConfig({ global: globalCfg, session: sessionCfg }),
       sessionCfg,
     );
-    assert.equal(effectiveToolBlockConfig({ global: null }), null);
+    assert.equal(effectiveToolToggleConfig({ global: null }), null);
     assert.deepEqual(
-      deniedToolNames(effectiveToolBlockConfig({ global: globalCfg, session: sessionCfg })),
+      deniedToolNames(effectiveToolToggleConfig({ global: globalCfg, session: sessionCfg })),
       ["read"],
     );
     assert.deepEqual(
       deniedToolNames(
-        effectiveToolBlockConfig({
+        effectiveToolToggleConfig({
           global: globalCfg,
           session: { enabled: false, hidden: ["read"] },
         }),
@@ -157,23 +157,23 @@ describe("deniedToolNames / planActiveTools", () => {
   });
 
   test("project merges with global and replaces it only when it is the session override", () => {
-    const globalCfg: ToolBlockConfig = { enabled: true, hidden: ["create_goal", "bash"] };
-    const projectCfg: ToolBlockConfig = { enabled: true, hidden: ["browser_navigate", "bash"] };
+    const globalCfg: ToolToggleConfig = { enabled: true, hidden: ["create_goal", "bash"] };
+    const projectCfg: ToolToggleConfig = { enabled: true, hidden: ["browser_navigate", "bash"] };
 
-    assert.deepEqual(effectiveToolBlockConfig({ global: globalCfg, project: projectCfg }), {
+    assert.deepEqual(effectiveToolToggleConfig({ global: globalCfg, project: projectCfg }), {
       enabled: true,
       hidden: ["bash", "browser_navigate", "create_goal"],
     });
-    assert.deepEqual(effectiveToolBlockConfig({ global: null, project: projectCfg }), {
+    assert.deepEqual(effectiveToolToggleConfig({ global: null, project: projectCfg }), {
       enabled: true,
       hidden: ["bash", "browser_navigate"],
     });
-    assert.deepEqual(effectiveToolBlockConfig({ global: globalCfg, project: null }), {
+    assert.deepEqual(effectiveToolToggleConfig({ global: globalCfg, project: null }), {
       enabled: true,
       hidden: ["bash", "create_goal"],
     });
     assert.deepEqual(
-      effectiveToolBlockConfig({
+      effectiveToolToggleConfig({
         global: globalCfg,
         project: projectCfg,
         session: { enabled: true, hidden: ["read"] },
@@ -183,18 +183,18 @@ describe("deniedToolNames / planActiveTools", () => {
   });
 
   test("a disabled layer contributes nothing without cancelling the other", () => {
-    const disabledProject: ToolBlockConfig = { enabled: false, hidden: ["browser_navigate"] };
+    const disabledProject: ToolToggleConfig = { enabled: false, hidden: ["browser_navigate"] };
     assert.deepEqual(
-      mergeToolBlockConfigs([{ enabled: true, hidden: ["bash"] }, disabledProject]),
+      mergeToolToggleConfigs([{ enabled: true, hidden: ["bash"] }, disabledProject]),
       { enabled: true, hidden: ["bash"] },
     );
-    assert.deepEqual(mergeToolBlockConfigs([]), { enabled: true, hidden: [] });
+    assert.deepEqual(mergeToolToggleConfigs([]), { enabled: true, hidden: [] });
   });
 
   test("project config path follows the distribution config directory", () => {
     assert.equal(
-      projectToolBlockConfigPath("/repo", ".pi"),
-      path.join("/repo", ".pi", "mpi-tool-block.json"),
+      projectToolToggleConfigPath("/repo", ".pi"),
+      path.join("/repo", ".pi", "mpi-tool-toggle.json"),
     );
   });
 
@@ -270,8 +270,8 @@ describe("pluginTag / items / toggle", () => {
     );
   });
 
-  test("buildToolBlockRows groups by plugin and marks hidden tools", () => {
-    const rows = buildToolBlockRows(
+  test("buildToolToggleRows groups by plugin and marks hidden tools", () => {
+    const rows = buildToolToggleRows(
       tools,
       {
         enabled: true,
@@ -293,7 +293,7 @@ describe("pluginTag / items / toggle", () => {
   });
 
   test("marks registered tools inactive when they are not in the active set", () => {
-    const rows = buildToolBlockRows(
+    const rows = buildToolToggleRows(
       [...tools, { name: "grep", plugin: "" }],
       { enabled: true, hidden: ["create_goal"] },
       ["bash"],
@@ -313,7 +313,7 @@ describe("pluginTag / items / toggle", () => {
   });
 
   test("keeps orphan hidden tools in the list under a not-registered header", () => {
-    const rows = buildToolBlockRows(
+    const rows = buildToolToggleRows(
       tools,
       {
         enabled: true,
@@ -327,13 +327,13 @@ describe("pluginTag / items / toggle", () => {
     assert.ok(rows.some((row) => row.kind === "header" && row.label === "not registered"));
   });
 
-  test("filterToolBlockRows keeps plugin headers for matches", () => {
-    const rows = buildToolBlockRows(tools, { enabled: true, hidden: [] }, [
+  test("filterToolToggleRows keeps plugin headers for matches", () => {
+    const rows = buildToolToggleRows(tools, { enabled: true, hidden: [] }, [
       "bash",
       "create_goal",
       "browser_navigate",
     ]);
-    const filtered = filterToolBlockRows(rows, "goal");
+    const filtered = filterToolToggleRows(rows, "goal");
     assert.equal(filtered[0]?.kind, "layer");
     assert.ok(filtered.some((row) => row.kind === "header" && row.label === "mpi-goal"));
     assert.ok(filtered.some((row) => row.kind === "tool" && row.name === "create_goal"));
@@ -343,20 +343,20 @@ describe("pluginTag / items / toggle", () => {
     );
   });
 
-  test("filterToolBlockRows matches hidden/visible/inactive state words", () => {
-    const rows = buildToolBlockRows(
+  test("filterToolToggleRows matches hidden/visible/inactive state words", () => {
+    const rows = buildToolToggleRows(
       [...tools, { name: "grep", plugin: "" }],
       { enabled: true, hidden: ["create_goal"] },
       ["bash"],
     );
-    const inactive = filterToolBlockRows(rows, "inactive");
+    const inactive = filterToolToggleRows(rows, "inactive");
     assert.equal(inactive[0]?.kind, "layer");
     assert.ok(inactive.some((row) => row.kind === "tool" && row.name === "grep"));
     assert.equal(
       inactive.some((row) => row.kind === "tool" && row.name === "bash"),
       false,
     );
-    const hidden = filterToolBlockRows(rows, "hidden");
+    const hidden = filterToolToggleRows(rows, "hidden");
     assert.ok(hidden.some((row) => row.kind === "tool" && row.name === "create_goal"));
     assert.equal(
       hidden.some((row) => row.kind === "tool" && row.name === "grep"),
@@ -365,7 +365,7 @@ describe("pluginTag / items / toggle", () => {
   });
 
   test("toggle hides, unhides, and flips enabled without dropping other rows", () => {
-    let next = toggleToolBlockRow(
+    let next = toggleToolToggleRow(
       { enabled: true, hidden: [] },
       {
         kind: "tool",
@@ -373,10 +373,10 @@ describe("pluginTag / items / toggle", () => {
       },
     );
     assert.deepEqual(next.hidden, ["create_goal"]);
-    next = toggleToolBlockRow(next, { kind: "enabled" });
-    assert.equal(isToolBlockEnabled(next), false);
+    next = toggleToolToggleRow(next, { kind: "enabled" });
+    assert.equal(isToolToggleEnabled(next), false);
     assert.equal(next.hidden.length, 1);
-    next = toggleToolBlockRow(next, {
+    next = toggleToolToggleRow(next, {
       kind: "tool",
       name: "create_goal",
     });
@@ -385,26 +385,26 @@ describe("pluginTag / items / toggle", () => {
   });
 });
 
-describe("load / write mpi-tool-block.json", () => {
+describe("load / write mpi-tool-toggle.json", () => {
   test("missing file is a no-op config", () => {
     const dir = tmpDir();
-    const loaded = loadToolBlockConfig(toolBlockConfigPath(dir));
+    const loaded = loadToolToggleConfig(toolToggleConfigPath(dir));
     assert.equal(loaded.ok, true);
     if (!loaded.ok) return;
     assert.equal(loaded.missing, true);
     assert.equal(loaded.config, null);
-    assert.equal(loaded.path, toolBlockConfigPath(dir));
+    assert.equal(loaded.path, toolToggleConfigPath(dir));
   });
 
   test("round-trips a written config and fail-louds invalid files", () => {
     const dir = tmpDir();
-    const written = writeToolBlockConfig(toolBlockConfigPath(dir), {
+    const written = writeToolToggleConfig(toolToggleConfigPath(dir), {
       enabled: true,
       hidden: ["bash"],
     });
     assert.equal(written.ok, true);
     if (!written.ok) return;
-    const loaded = loadToolBlockConfig(toolBlockConfigPath(dir));
+    const loaded = loadToolToggleConfig(toolToggleConfigPath(dir));
     assert.equal(loaded.ok, true);
     if (!loaded.ok) return;
     assert.deepEqual(loaded.config, {
@@ -412,25 +412,25 @@ describe("load / write mpi-tool-block.json", () => {
       hidden: ["bash"],
     });
 
-    fs.writeFileSync(toolBlockConfigPath(dir), "{", "utf8");
-    const bad = loadToolBlockConfig(toolBlockConfigPath(dir));
+    fs.writeFileSync(toolToggleConfigPath(dir), "{", "utf8");
+    const bad = loadToolToggleConfig(toolToggleConfigPath(dir));
     assert.equal(bad.ok, false);
   });
 
   test("writes a project file at the given path without touching a global directory", () => {
     const cwd = tmpDir();
-    const filePath = projectToolBlockConfigPath(cwd, ".pi");
-    const written = writeToolBlockConfig(filePath, { enabled: true, hidden: ["bash"] });
+    const filePath = projectToolToggleConfigPath(cwd, ".pi");
+    const written = writeToolToggleConfig(filePath, { enabled: true, hidden: ["bash"] });
     assert.equal(written.ok, true);
     assert.equal(written.path, filePath);
-    const loaded = loadToolBlockConfig(filePath);
+    const loaded = loadToolToggleConfig(filePath);
     assert.equal(loaded.ok, true);
     if (!loaded.ok) return;
     assert.deepEqual(loaded.config?.hidden, ["bash"]);
   });
 });
 
-describe("tool-block overlay", () => {
+describe("tool-toggle overlay", () => {
   const tools: ToolRef[] = [
     { name: "bash", plugin: "" },
     { name: "create_goal", plugin: "mpi-goal" },
@@ -438,23 +438,23 @@ describe("tool-block overlay", () => {
   const allActive = () => tools.map((tool) => tool.name);
 
   test("renders settings-style rows, title, and config path", async () => {
-    const { createToolBlockOverlay } = await import("./tool-block-overlay.js");
+    const { createToolToggleOverlay } = await import("./tool-toggle-overlay.js");
     const theme = {
       fg: (_c: string, text: string) => text,
       bg: (_c: string, text: string) => text,
       bold: (text: string) => text,
     };
-    let draft: ToolBlockConfig = {
+    let draft: ToolToggleConfig = {
       enabled: true,
       hidden: ["create_goal"],
     };
-    const view = createToolBlockOverlay({
+    const view = createToolToggleOverlay({
       theme,
       requestRender: () => undefined,
       done: () => undefined,
       tools,
       initial: draft,
-      configPath: "/tmp/agent/mpi-tool-block.json",
+      configPath: "/tmp/agent/mpi-tool-toggle.json",
       persist: (config) => {
         draft = config;
         return { ok: true, config };
@@ -463,7 +463,7 @@ describe("tool-block overlay", () => {
     });
     const text = view.render(60).join("\n");
     const lines = text.split("\n");
-    assert.match(lines[0] ?? "", /^┌.*Tool Block.*┐$/);
+    assert.match(lines[0] ?? "", /^┌.*Tool Toggle.*┐$/);
     assert.match(lines.at(-1) ?? "", /^└─+┘$/);
     assert.ok(lines.slice(1, -1).every((line) => line.startsWith("│") && line.endsWith("│")));
     assert.doesNotMatch(text, /builtin/i);
@@ -476,24 +476,24 @@ describe("tool-block overlay", () => {
     assert.match(text, /Hidden/);
     assert.match(text, /bash/);
     assert.match(text, /Visible/);
-    assert.match(text, /\/tmp\/agent\/mpi-tool-block.json/);
+    assert.match(text, /\/tmp\/agent\/mpi-tool-toggle.json/);
   });
 
   test("space toggles a tool and persist writes the next config", async () => {
-    const { createToolBlockOverlay } = await import("./tool-block-overlay.js");
+    const { createToolToggleOverlay } = await import("./tool-toggle-overlay.js");
     const theme = {
       fg: (_c: string, text: string) => text,
       bg: (_c: string, text: string) => text,
       bold: (text: string) => text,
     };
-    const writes: Array<{ config: ToolBlockConfig; layer: string }> = [];
-    const view = createToolBlockOverlay({
+    const writes: Array<{ config: ToolToggleConfig; layer: string }> = [];
+    const view = createToolToggleOverlay({
       theme,
       requestRender: () => undefined,
       done: () => undefined,
       tools,
       initial: { enabled: true, hidden: [] },
-      configPath: "/tmp/agent/mpi-tool-block.json",
+      configPath: "/tmp/agent/mpi-tool-toggle.json",
       persist: (config, layer) => {
         writes.push({ config, layer });
         return { ok: true, config };
@@ -509,24 +509,24 @@ describe("tool-block overlay", () => {
   });
 
   test("layer switch snapshots global into session and later tool toggles stay in-memory", async () => {
-    const { createToolBlockOverlay } = await import("./tool-block-overlay.js");
+    const { createToolToggleOverlay } = await import("./tool-toggle-overlay.js");
     const theme = {
       fg: (_c: string, text: string) => text,
       bg: (_c: string, text: string) => text,
       bold: (text: string) => text,
     };
-    const writes: Array<{ config: ToolBlockConfig; layer: string }> = [];
-    const global: ToolBlockConfig = {
+    const writes: Array<{ config: ToolToggleConfig; layer: string }> = [];
+    const global: ToolToggleConfig = {
       enabled: true,
       hidden: ["create_goal"],
     };
-    const view = createToolBlockOverlay({
+    const view = createToolToggleOverlay({
       theme,
       requestRender: () => undefined,
       done: () => undefined,
       tools,
       initial: global,
-      configPath: "/tmp/agent/mpi-tool-block.json",
+      configPath: "/tmp/agent/mpi-tool-toggle.json",
       persist: (config, layer) => {
         writes.push({ config, layer });
         return { ok: true, config };
@@ -550,7 +550,7 @@ describe("tool-block overlay", () => {
     view.handleInput(" "); // Layer -> Global, session stays
     assert.match(
       view.render(60).join("\n"),
-      /session override · \/tmp\/agent\/mpi-tool-block.json/,
+      /session override · \/tmp\/agent\/mpi-tool-toggle.json/,
     );
     const beforeGlobalEdit = writes.length;
     view.handleInput("\x1b[B"); // enabled
@@ -562,21 +562,21 @@ describe("tool-block overlay", () => {
   });
 
   test("renders inactive for registered tools that are not in the active set", async () => {
-    const { createToolBlockOverlay } = await import("./tool-block-overlay.js");
+    const { createToolToggleOverlay } = await import("./tool-toggle-overlay.js");
     const theme = {
       fg: (_c: string, text: string) => text,
       bg: (_c: string, text: string) => text,
       bold: (text: string) => text,
     };
     const listed: ToolRef[] = [...tools, { name: "grep", plugin: "" }];
-    let hidden: ToolBlockConfig["hidden"] = [];
-    const view = createToolBlockOverlay({
+    let hidden: ToolToggleConfig["hidden"] = [];
+    const view = createToolToggleOverlay({
       theme,
       requestRender: () => undefined,
       done: () => undefined,
       tools: listed,
       initial: { enabled: true, hidden },
-      configPath: "/tmp/agent/mpi-tool-block.json",
+      configPath: "/tmp/agent/mpi-tool-toggle.json",
       persist: (config) => {
         hidden = config.hidden;
         return { ok: true, config };
@@ -605,7 +605,7 @@ describe("tool-block overlay", () => {
   });
 
   test("windows the list when the overlay body budget is short", async () => {
-    const { createToolBlockOverlay } = await import("./tool-block-overlay.js");
+    const { createToolToggleOverlay } = await import("./tool-toggle-overlay.js");
     const theme = {
       fg: (_c: string, text: string) => text,
       bg: (_c: string, text: string) => text,
@@ -615,13 +615,13 @@ describe("tool-block overlay", () => {
       name: `tool_${String(i).padStart(2, "0")}`,
       plugin: "",
     }));
-    const view = createToolBlockOverlay({
+    const view = createToolToggleOverlay({
       theme,
       requestRender: () => undefined,
       done: () => undefined,
       tools: many,
       initial: { enabled: true, hidden: [] },
-      configPath: "/tmp/agent/mpi-tool-block.json",
+      configPath: "/tmp/agent/mpi-tool-toggle.json",
       persist: (config) => ({ ok: true, config }),
       getActiveNames: () => many.map((tool) => tool.name),
       getMaxVisible: () => 8,
@@ -629,7 +629,7 @@ describe("tool-block overlay", () => {
     for (let i = 0; i < 21; i++) view.handleInput("\x1b[B");
     const lines = view.render(60).join("\n").split("\n");
     assert.ok(lines.length <= 10, `height ${lines.length} should stay near the 8-line body budget`);
-    assert.match(lines[0] ?? "", /┌.*Tool Block/);
+    assert.match(lines[0] ?? "", /┌.*Tool Toggle/);
     assert.match(lines.at(-1) ?? "", /└─+┘/);
     assert.match(lines.join("\n"), /tool_19/);
   });
@@ -647,17 +647,17 @@ describe("project layer", () => {
   ];
 
   test("layer row cycles through Project and persists project edits there", async () => {
-    const { createToolBlockOverlay } = await import("./tool-block-overlay.js");
-    const writes: Array<{ config: ToolBlockConfig; layer: string }> = [];
-    const view = createToolBlockOverlay({
+    const { createToolToggleOverlay } = await import("./tool-toggle-overlay.js");
+    const writes: Array<{ config: ToolToggleConfig; layer: string }> = [];
+    const view = createToolToggleOverlay({
       theme,
       requestRender: () => undefined,
       done: () => undefined,
       tools,
       initial: { enabled: true, hidden: ["create_goal"] },
       project: { enabled: true, hidden: [] },
-      projectPath: "/tmp/repo/.pi/mpi-tool-block.json",
-      configPath: "/tmp/agent/mpi-tool-block.json",
+      projectPath: "/tmp/repo/.pi/mpi-tool-toggle.json",
+      configPath: "/tmp/agent/mpi-tool-toggle.json",
       persist: (config, layer) => {
         writes.push({ config, layer });
         return { ok: true, config };
@@ -668,7 +668,7 @@ describe("project layer", () => {
     view.handleInput(" "); // Global -> Project
     const projectView = view.render(60).join("\n");
     assert.match(projectView, /Layer[\s\S]*Project/);
-    assert.match(projectView, /\/tmp\/repo\/\.pi\/mpi-tool-block\.json/);
+    assert.match(projectView, /\/tmp\/repo\/\.pi\/mpi-tool-toggle\.json/);
 
     view.handleInput("\x1b[B"); // enabled
     view.handleInput("\x1b[B"); // bash
@@ -684,18 +684,18 @@ describe("project layer", () => {
   });
 
   test("a failed session-snapshot persist keeps the previous layer and draft", async () => {
-    const { createToolBlockOverlay } = await import("./tool-block-overlay.js");
+    const { createToolToggleOverlay } = await import("./tool-toggle-overlay.js");
     const errors: string[] = [];
-    const writes: Array<{ config: ToolBlockConfig; layer: string }> = [];
-    const view = createToolBlockOverlay({
+    const writes: Array<{ config: ToolToggleConfig; layer: string }> = [];
+    const view = createToolToggleOverlay({
       theme,
       requestRender: () => undefined,
       done: () => undefined,
       tools,
       initial: { enabled: true, hidden: ["create_goal"] },
       project: { enabled: true, hidden: [] },
-      projectPath: "/tmp/repo/.pi/mpi-tool-block.json",
-      configPath: "/tmp/agent/mpi-tool-block.json",
+      projectPath: "/tmp/repo/.pi/mpi-tool-toggle.json",
+      configPath: "/tmp/agent/mpi-tool-toggle.json",
       persist: (config, layer) => {
         if (layer === "session") return { ok: false, error: "Error: failed to snapshot" };
         writes.push({ config, layer });
@@ -719,14 +719,14 @@ describe("project layer", () => {
     assert.deepEqual(writes.at(-1)?.config.hidden, ["bash"]);
   });
 
-  test("/tool-block names a broken project file and refuses to open", async () => {
-    const { default: toolBlockExtension } = await import("./index.js");
+  test("/tool-toggle names a broken project file and refuses to open", async () => {
+    const { default: toolToggleExtension } = await import("./index.js");
     const root = tmpDir();
     const agentDir = path.join(root, "agent");
     const cwd = path.join(root, "repo");
     fs.mkdirSync(agentDir, { recursive: true });
     fs.mkdirSync(path.join(cwd, ".pi"), { recursive: true });
-    const brokenProjectPath = projectToolBlockConfigPath(cwd, ".pi");
+    const brokenProjectPath = projectToolToggleConfigPath(cwd, ".pi");
     fs.writeFileSync(brokenProjectPath, "{", "utf8");
 
     const previous = process.env.PI_CODING_AGENT_DIR;
@@ -735,7 +735,7 @@ describe("project layer", () => {
       let handler: ((args: string, ctx: unknown) => Promise<void>) | undefined;
       const notifications: string[] = [];
       let customCalls = 0;
-      toolBlockExtension({
+      toolToggleExtension({
         on() {},
         registerCommand(
           _name: string,
@@ -748,7 +748,7 @@ describe("project layer", () => {
         setActiveTools() {},
       } as never);
 
-      assert.ok(handler, "tool-block command must be registered");
+      assert.ok(handler, "tool-toggle command must be registered");
       await handler("", {
         cwd,
         hasUI: true,
@@ -764,7 +764,7 @@ describe("project layer", () => {
       assert.equal(customCalls, 0);
       assert.equal(notifications.length, 1);
       assert.ok(notifications[0]?.includes(brokenProjectPath));
-      assert.match(notifications[0] ?? "", /^Error: tool-block config error/);
+      assert.match(notifications[0] ?? "", /^Error: tool-toggle config error/);
     } finally {
       if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
       else process.env.PI_CODING_AGENT_DIR = previous;
@@ -772,19 +772,19 @@ describe("project layer", () => {
   });
 
   test("an untrusted project is left out of the effective set", async () => {
-    const { default: toolBlockExtension } = await import("./index.js");
+    const { default: toolToggleExtension } = await import("./index.js");
     const root = tmpDir();
     const agentDir = path.join(root, "agent");
     const cwd = path.join(root, "repo");
     fs.mkdirSync(agentDir, { recursive: true });
     fs.mkdirSync(path.join(cwd, ".pi"), { recursive: true });
     fs.writeFileSync(
-      toolBlockConfigPath(agentDir),
+      toolToggleConfigPath(agentDir),
       JSON.stringify({ enabled: true, hidden: ["bash"] }),
       "utf8",
     );
     fs.writeFileSync(
-      projectToolBlockConfigPath(cwd, ".pi"),
+      projectToolToggleConfigPath(cwd, ".pi"),
       JSON.stringify({ enabled: true, hidden: ["read"] }),
       "utf8",
     );
@@ -794,7 +794,7 @@ describe("project layer", () => {
     try {
       const applied: string[][] = [];
       let sessionStart: ((event: unknown, ctx: unknown) => void) | undefined;
-      toolBlockExtension({
+      toolToggleExtension({
         on(event: string, handler: (event: unknown, ctx: unknown) => void) {
           if (event === "session_start") sessionStart = handler;
         },
@@ -814,7 +814,7 @@ describe("project layer", () => {
       assert.deepEqual(applied, [["read", "write"], ["write"]]);
 
       // A broken project file drops that layer only; the global layer keeps applying.
-      fs.writeFileSync(projectToolBlockConfigPath(cwd, ".pi"), "{", "utf8");
+      fs.writeFileSync(projectToolToggleConfigPath(cwd, ".pi"), "{", "utf8");
       sessionStart({}, { cwd, isProjectTrusted: () => true });
       assert.deepEqual(applied, [["read", "write"], ["write"], ["read", "write"]]);
     } finally {
@@ -826,9 +826,9 @@ describe("project layer", () => {
 
 describe("bundled skill", () => {
   test("resources_discover exposes a loadable manual-only skill", async () => {
-    const { default: toolBlockExtension } = await import("./index.js");
+    const { default: toolToggleExtension } = await import("./index.js");
     const handlers = new Map<string, () => unknown>();
-    toolBlockExtension({
+    toolToggleExtension({
       on(event: string, handler: () => unknown) {
         handlers.set(event, handler);
       },
@@ -851,7 +851,7 @@ describe("bundled skill", () => {
     assert.deepEqual(diagnostics, []);
     assert.deepEqual(
       skills.map((skill) => [skill.name, skill.disableModelInvocation]),
-      [["mpi-tool-block", true]],
+      [["mpi-tool-toggle", true]],
     );
   });
 });

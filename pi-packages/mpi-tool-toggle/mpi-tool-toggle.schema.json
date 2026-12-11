@@ -1,6 +1,6 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "title": "Tool block config (mpi-tool-block)",
+  "title": "Tool toggle config (mpi-tool-toggle)",
   "description": "Hide selected tools from the model. Unknown keys are rejected at load time.",
   "type": "object",
   "properties": {

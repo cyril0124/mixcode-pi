@@ -373,18 +373,6 @@ import systemInspectTokenBreakdown from "../pi-packages/mpi-system-inspect/token
 import systemInspectTokenEstimate from "../pi-packages/mpi-system-inspect/token-estimate.ts" with {
   type: "text",
 };
-import toolBlockIndex from "../pi-packages/mpi-tool-block/index.ts" with { type: "text" };
-import toolBlockSchemaJson from "../pi-packages/mpi-tool-block/mpi-tool-block.schema.json" with {
-  type: "text",
-};
-import toolBlockPackageJson from "../pi-packages/mpi-tool-block/package.json" with { type: "text" };
-import toolBlockSkillMd from "../pi-packages/mpi-tool-block/skills/mpi-tool-block/SKILL.md" with {
-  type: "text",
-};
-import toolBlockCore from "../pi-packages/mpi-tool-block/tool-block-core.ts" with { type: "text" };
-import toolBlockOverlay from "../pi-packages/mpi-tool-block/tool-block-overlay.ts" with {
-  type: "text",
-};
 import toolDisplayAnsiUtils from "../pi-packages/mpi-tool-display/ansi-utils.ts" with {
   type: "text",
 };
@@ -444,6 +432,22 @@ import toolDisplayToolSummaries from "../pi-packages/mpi-tool-display/tool-summa
 };
 import toolDisplayTypes from "../pi-packages/mpi-tool-display/types.ts" with { type: "text" };
 import toolDisplayWriteDisplayUtils from "../pi-packages/mpi-tool-display/write-display-utils.ts" with {
+  type: "text",
+};
+import toolToggleIndex from "../pi-packages/mpi-tool-toggle/index.ts" with { type: "text" };
+import toolToggleSchemaJson from "../pi-packages/mpi-tool-toggle/mpi-tool-toggle.schema.json" with {
+  type: "text",
+};
+import toolTogglePackageJson from "../pi-packages/mpi-tool-toggle/package.json" with {
+  type: "text",
+};
+import toolToggleSkillMd from "../pi-packages/mpi-tool-toggle/skills/mpi-tool-toggle/SKILL.md" with {
+  type: "text",
+};
+import toolToggleCore from "../pi-packages/mpi-tool-toggle/tool-toggle-core.ts" with {
+  type: "text",
+};
+import toolToggleOverlay from "../pi-packages/mpi-tool-toggle/tool-toggle-overlay.ts" with {
   type: "text",
 };
 import tpsConfig from "../pi-packages/mpi-tps/config.ts" with { type: "text" };
@@ -842,13 +846,13 @@ if (!(await tryFastMixcodeCliSubcommand())) {
         "package.json": modelAttachPackageJson,
         "mpi-model-attach.schema.json": modelAttachSchemaJson,
       },
-      "mpi-tool-block": {
-        "index.ts": toolBlockIndex,
-        "tool-block-core.ts": toolBlockCore,
-        "tool-block-overlay.ts": toolBlockOverlay,
-        "package.json": toolBlockPackageJson,
-        "mpi-tool-block.schema.json": toolBlockSchemaJson,
-        "skills/mpi-tool-block/SKILL.md": toolBlockSkillMd,
+      "mpi-tool-toggle": {
+        "index.ts": toolToggleIndex,
+        "tool-toggle-core.ts": toolToggleCore,
+        "tool-toggle-overlay.ts": toolToggleOverlay,
+        "package.json": toolTogglePackageJson,
+        "mpi-tool-toggle.schema.json": toolToggleSchemaJson,
+        "skills/mpi-tool-toggle/SKILL.md": toolToggleSkillMd,
       },
       "mpi-working-timer": {
         "index.ts": workingTimerIndex,

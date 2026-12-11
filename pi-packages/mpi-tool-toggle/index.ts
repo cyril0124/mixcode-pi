@@ -1,13 +1,13 @@
 // +---------------------------------------------------------------------------+
-// |  tool-block extension                                                     |
+// |  tool-toggle extension                                                    |
 // |  Hide selected tools from the model (active set).                         |
 // |                                                                           |
-// |  Config: <agentDir>/mpi-tool-block.json (global)                          |
-// |          <cwd>/<CONFIG_DIR_NAME>/mpi-tool-block.json (project, trusted)   |
+// |  Config: <agentDir>/mpi-tool-toggle.json (global)                         |
+// |          <cwd>/<CONFIG_DIR_NAME>/mpi-tool-toggle.json (project, trusted)  |
 // |          session override (in-memory)                                     |
 // |  Apply:  session_start + before_agent_start                               |
 // |  Gate:   tool_call rejects hidden direct and nested calls                 |
-// |  UI:     /tool-block overlay (Layer: Global | Project | Session)          |
+// |  UI:     /tool-toggle overlay (Layer: Global | Project | Session)         |
 // +---------------------------------------------------------------------------+
 
 import * as path from "node:path";
@@ -16,23 +16,23 @@ import { CONFIG_DIR_NAME, getAgentDir } from "@earendil-works/pi-coding-agent";
 import {
   type ConfigLoadResult,
   deniedToolNames,
-  EMPTY_TOOL_BLOCK_CONFIG,
-  effectiveToolBlockConfig,
-  loadToolBlockConfig,
+  EMPTY_TOOL_TOGGLE_CONFIG,
+  effectiveToolToggleConfig,
+  loadToolToggleConfig,
   planActiveTools,
-  projectToolBlockConfigPath,
+  projectToolToggleConfigPath,
   sameToolNames,
-  type ToolBlockConfig,
-  toolBlockConfigPath,
+  type ToolToggleConfig,
+  toolToggleConfigPath,
   toToolRefs,
-  writeToolBlockConfig,
-} from "./tool-block-core.js";
-import { createToolBlockOverlay } from "./tool-block-overlay.js";
+  writeToolToggleConfig,
+} from "./tool-toggle-core.js";
+import { createToolToggleOverlay } from "./tool-toggle-overlay.js";
 
 type CachedConfig =
   | { status: "missing"; path: string }
   | { status: "error"; path: string; error: string }
-  | { status: "ok"; path: string; config: ToolBlockConfig };
+  | { status: "ok"; path: string; config: ToolToggleConfig };
 
 type BrokenConfig = Extract<CachedConfig, { status: "error" }>;
 
@@ -42,11 +42,11 @@ function cacheFromLoad(loaded: ConfigLoadResult): CachedConfig {
   return { status: "ok", path: loaded.path, config: loaded.config };
 }
 
-export default function toolBlockExtension(pi: ExtensionAPI) {
+export default function toolToggleExtension(pi: ExtensionAPI) {
   let cached: CachedConfig = { status: "missing", path: "" };
   let cachedProject: CachedConfig | null = null;
   let projectPath = "";
-  let sessionConfig: ToolBlockConfig | null = null;
+  let sessionConfig: ToolToggleConfig | null = null;
   let previouslyRemoved: string[] = [];
 
   // Built-in packages live under agentDir/extensions instead of Pi package
@@ -60,24 +60,24 @@ export default function toolBlockExtension(pi: ExtensionAPI) {
    * its parse errors.
    */
   function reload(ctx: Pick<ExtensionContext, "cwd" | "isProjectTrusted">): CachedConfig {
-    cached = cacheFromLoad(loadToolBlockConfig(toolBlockConfigPath(getAgentDir())));
+    cached = cacheFromLoad(loadToolToggleConfig(toolToggleConfigPath(getAgentDir())));
     const trusted = ctx.isProjectTrusted();
-    projectPath = trusted ? projectToolBlockConfigPath(ctx.cwd, CONFIG_DIR_NAME) : "";
-    cachedProject = trusted ? cacheFromLoad(loadToolBlockConfig(projectPath)) : null;
+    projectPath = trusted ? projectToolToggleConfigPath(ctx.cwd, CONFIG_DIR_NAME) : "";
+    cachedProject = trusted ? cacheFromLoad(loadToolToggleConfig(projectPath)) : null;
     return cached;
   }
 
-  function currentConfig(): ToolBlockConfig | null {
+  function currentConfig(): ToolToggleConfig | null {
     return cached.status === "ok" ? cached.config : null;
   }
 
-  function currentProjectConfig(): ToolBlockConfig | null {
+  function currentProjectConfig(): ToolToggleConfig | null {
     return cachedProject?.status === "ok" ? cachedProject.config : null;
   }
 
   function currentDeniedToolNames(): string[] {
     return deniedToolNames(
-      effectiveToolBlockConfig({
+      effectiveToolToggleConfig({
         global: currentConfig(),
         project: currentProjectConfig(),
         session: sessionConfig,
@@ -120,14 +120,14 @@ export default function toolBlockExtension(pi: ExtensionAPI) {
     if (!currentDeniedToolNames().includes(event.toolName)) return undefined;
     return {
       block: true,
-      reason: `tool-block: ${event.toolName} is hidden by the effective configuration`,
+      reason: `tool-toggle: ${event.toolName} is hidden by the effective configuration`,
     };
   });
 
-  pi.registerCommand("tool-block", {
+  pi.registerCommand("tool-toggle", {
     description: "Hide tools from the model (global file, project file, or this session)",
     handler: async (_args, ctx) => {
-      await openToolBlockOverlay(pi, ctx, {
+      await openToolToggleOverlay(pi, ctx, {
         reload,
         setCached: (layer, next) => {
           if (layer === "project") cachedProject = next;
@@ -146,7 +146,7 @@ export default function toolBlockExtension(pi: ExtensionAPI) {
   });
 }
 
-async function openToolBlockOverlay(
+async function openToolToggleOverlay(
   pi: ExtensionAPI,
   ctx: ExtensionContext,
   hooks: {
@@ -154,34 +154,34 @@ async function openToolBlockOverlay(
     setCached: (layer: "global" | "project", next: CachedConfig) => void;
     brokenLayer: () => BrokenConfig | null;
     getProjectPath: () => string;
-    getProject: () => ToolBlockConfig | null;
-    getSession: () => ToolBlockConfig | null;
-    setSession: (next: ToolBlockConfig) => void;
+    getProject: () => ToolToggleConfig | null;
+    getSession: () => ToolToggleConfig | null;
+    setSession: (next: ToolToggleConfig) => void;
     sync: () => void;
   },
 ): Promise<void> {
   if (!ctx.hasUI) {
-    ctx.ui.notify("Error: tool-block requires interactive UI", "error");
+    ctx.ui.notify("Error: tool-toggle requires interactive UI", "error");
     return;
   }
 
   const snap = hooks.reload(ctx);
   const broken = snap.status === "error" ? snap : hooks.brokenLayer();
   if (broken) {
-    ctx.ui.notify(`Error: tool-block config error (${broken.path}): ${broken.error}`, "error");
+    ctx.ui.notify(`Error: tool-toggle config error (${broken.path}): ${broken.error}`, "error");
     return;
   }
 
   const agentDir = getAgentDir();
-  const configPath = toolBlockConfigPath(agentDir);
+  const configPath = toolToggleConfigPath(agentDir);
   const projectPath = hooks.getProjectPath();
   const tools = toToolRefs(pi.getAllTools());
-  const initial = snap.status === "ok" ? snap.config : EMPTY_TOOL_BLOCK_CONFIG;
+  const initial = snap.status === "ok" ? snap.config : EMPTY_TOOL_TOGGLE_CONFIG;
   const session = hooks.getSession();
 
   await ctx.ui.custom(
     (tui, theme, _kb, done) =>
-      createToolBlockOverlay({
+      createToolToggleOverlay({
         theme,
         requestRender: () => tui.requestRender(),
         done: () => done(undefined),
@@ -199,7 +199,7 @@ async function openToolBlockOverlay(
             hooks.sync();
             return { ok: true, config: next };
           }
-          const written = writeToolBlockConfig(
+          const written = writeToolToggleConfig(
             layer === "project" ? projectPath : configPath,
             next,
           );

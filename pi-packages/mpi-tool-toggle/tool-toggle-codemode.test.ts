@@ -11,19 +11,19 @@ import {
   SessionManager,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import toolBlockExtension from "./index.js";
+import toolToggleExtension from "./index.js";
 
 test("codemode cannot execute a hidden tool while other nested tools still run", async () => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "tool-block-codemode-"));
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "tool-toggle-codemode-"));
   const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = dir;
   const executed: string[] = [];
   try {
     await fs.writeFile(
-      path.join(dir, "mpi-tool-block.json"),
+      path.join(dir, "mpi-tool-toggle.json"),
       JSON.stringify({ enabled: true, hidden: ["blocked_probe"] }),
     );
-    const faux = createFauxCore({ models: [{ id: "tool-block-test" }] });
+    const faux = createFauxCore({ models: [{ id: "tool-toggle-test" }] });
     const services = await createAgentSessionServices({
       cwd: dir,
       agentDir: dir,
@@ -31,7 +31,7 @@ test("codemode cannot execute a hidden tool while other nested tools still run",
         noExtensions: true,
         noSkills: true,
         extensionFactories: [
-          toolBlockExtension,
+          toolToggleExtension,
           createCodemodeExtension(),
           (pi) => {
             for (const name of ["blocked_probe", "allowed_probe"]) {
@@ -102,7 +102,7 @@ test("codemode cannot execute a hidden tool while other nested tools still run",
         .filter((block) => block.type === "text")
         .map((block) => block.text)
         .join("\n");
-      assert.match(output, /tool-block:.*blocked_probe/);
+      assert.match(output, /tool-toggle:.*blocked_probe/);
       assert.match(output, /allowed:allowed_probe executed/);
     } finally {
       session.dispose();

@@ -1,4 +1,4 @@
-# mpi-tool-block
+# mpi-tool-toggle
 
 Remove selected tools from the model's active declarations and reject their direct and nested calls before execution, including calls made through codemode. Definitions stay registered.
 
@@ -6,16 +6,16 @@ Remove selected tools from the model's active declarations and reject their dire
 
 ## Skill
 
-`$mpi-tool-block` or `/skill:mpi-tool-block` loads the configuration cookbook. It stays out of the system prompt (`disable-model-invocation`). Pi loads `pi.skills` on a normal package install; MixCode installs the built-in under `<agentDir>/extensions/`, and `index.ts` contributes the same `skills/` tree through `resources_discover`. `$` completion scans that tree. Package skills are not copied into `<agentDir>/skills`.
+`$mpi-tool-toggle` or `/skill:mpi-tool-toggle` loads the configuration cookbook. It stays out of the system prompt (`disable-model-invocation`). Pi loads `pi.skills` on a normal package install; MixCode installs the built-in under `<agentDir>/extensions/`, and `index.ts` contributes the same `skills/` tree through `resources_discover`. `$` completion scans that tree. Package skills are not copied into `<agentDir>/skills`.
 
-Cookbook: [skills/mpi-tool-block/SKILL.md](skills/mpi-tool-block/SKILL.md).
+Cookbook: [skills/mpi-tool-toggle/SKILL.md](skills/mpi-tool-toggle/SKILL.md).
 
 ## Command
 
-`/tool-block` opens a settings-style overlay of every registered tool. Layer chooses where edits go. The value column is Visible, Hidden, or Inactive.
+`/tool-toggle` opens a settings-style overlay of every registered tool. Layer chooses where edits go. The value column is Visible, Hidden, or Inactive.
 
 ```text
-┌─ Tool Block ───────────────────────────────────┐
+┌─ Tool Toggle ──────────────────────────────────┐
 │  filter: type to filter                        │
 │  session (in-memory)                           │
 │  › Layer                           Session     │
@@ -35,8 +35,8 @@ Cookbook: [skills/mpi-tool-block/SKILL.md](skills/mpi-tool-block/SKILL.md).
 
 | Layer | Persist | Location line |
 |-------|---------|---------------|
-| Global | `<agentDir>/mpi-tool-block.json` immediately | file path; if a session override exists, prefixed with `session override ·` |
-| Project | `<cwd>/<CONFIG_DIR_NAME>/mpi-tool-block.json` (e.g. `.pi`) immediately, only while the project is trusted | project file path |
+| Global | `<agentDir>/mpi-tool-toggle.json` immediately | file path; if a session override exists, prefixed with `session override ·` |
+| Project | `<cwd>/<CONFIG_DIR_NAME>/mpi-tool-toggle.json` (e.g. `.pi`) immediately, only while the project is trusted | project file path |
 | Session | in-memory for this MixCode tab | `session (in-memory)` |
 
 The Layer row cycles Global → Project → Session, and skips Project while the project is untrusted.
@@ -59,11 +59,11 @@ Toggling Inactive writes `hidden[]` (pre-hide) but does not activate the tool. U
 
 ## Config
 
-Global file: `<agentDir>/mpi-tool-block.json` (`$PI_CODING_AGENT_DIR`, default `~/.pi/agent`). Created on the first Global-layer toggle; survives restart.
+Global file: `<agentDir>/mpi-tool-toggle.json` (`$PI_CODING_AGENT_DIR`, default `~/.pi/agent`). Created on the first Global-layer toggle; survives restart.
 
-Project file: `<cwd>/<CONFIG_DIR_NAME>/mpi-tool-block.json` (e.g. `.pi/mpi-tool-block.json`), read only while Pi trusts the project. An untrusted checkout contributes nothing, including its parse errors. Created on the first Project-layer toggle.
+Project file: `<cwd>/<CONFIG_DIR_NAME>/mpi-tool-toggle.json` (e.g. `.pi/mpi-tool-toggle.json`), read only while Pi trusts the project. An untrusted checkout contributes nothing, including its parse errors. Created on the first Project-layer toggle.
 
-The package ships `mpi-tool-block.schema.json` (installed to `<agentDir>/extensions/mpi-tool-block/`); reference it via a `$schema` key for editor completion. The key survives overlay writes. The path resolves relative to the file holding it, so a project file needs an absolute path or an editor schema mapping.
+The package ships `mpi-tool-toggle.schema.json` (installed to `<agentDir>/extensions/mpi-tool-toggle/`); reference it via a `$schema` key for editor completion. The key survives overlay writes. The path resolves relative to the file holding it, so a project file needs an absolute path or an editor schema mapping.
 
 Session config uses the same shape in memory. It is not written to disk.
 
@@ -79,7 +79,7 @@ Session config uses the same shape in memory. It is not written to disk.
 | `enabled` | boolean | Default `true`. `false` = do not hide. |
 | `hidden[]` | string | Exact tool name. Names are global and unique, so each name appears at most once. |
 
-Missing file = no-op for that layer. Invalid JSON, unknown keys, or a non-string entry fail loud: `/tool-block` names the file and does not open, and the file is not overwritten. A broken global file hides nothing; a broken project file contributes nothing while the global layer keeps applying.
+Missing file = no-op for that layer. Invalid JSON, unknown keys, or a non-string entry fail loud: `/tool-toggle` names the file and does not open, and the file is not overwritten. A broken global file hides nothing; a broken project file contributes nothing while the global layer keeps applying.
 
 `session_start` and `before_agent_start` re-read both files and re-apply the effective config. They do not clear an existing in-memory session override. MixCode `/reload` rebuilds the extension instance and drops the session override.
 

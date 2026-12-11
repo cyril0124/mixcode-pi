@@ -1,4 +1,4 @@
-# mpi-tool-block
+# mpi-tool-toggle
 
 把勾选的 tool 从模型的 active 声明中移除，并在执行前拒绝这些 tool 的直接和嵌套调用，包括通过 codemode 发起的调用。定义仍注册。
 
@@ -6,16 +6,16 @@
 
 ## Skill
 
-`$mpi-tool-block` 或 `/skill:mpi-tool-block` 载入配置手册。它不进 system prompt（`disable-model-invocation`）。正常安装时 Pi 读取 `pi.skills`；MixCode 把内置包装在 `<agentDir>/extensions/` 下，由 `index.ts` 通过 `resources_discover` 贡献同一份 `skills/` 目录。`$` 补全扫描该目录。包内 skill 不会拷进 `<agentDir>/skills`。
+`$mpi-tool-toggle` 或 `/skill:mpi-tool-toggle` 载入配置手册。它不进 system prompt（`disable-model-invocation`）。正常安装时 Pi 读取 `pi.skills`；MixCode 把内置包装在 `<agentDir>/extensions/` 下，由 `index.ts` 通过 `resources_discover` 贡献同一份 `skills/` 目录。`$` 补全扫描该目录。包内 skill 不会拷进 `<agentDir>/skills`。
 
-手册：[skills/mpi-tool-block/SKILL.md](skills/mpi-tool-block/SKILL.md)。
+手册：[skills/mpi-tool-toggle/SKILL.md](skills/mpi-tool-toggle/SKILL.md)。
 
 ## 命令
 
-`/tool-block` 弹出 settings 风格的 overlay，列出全部已注册 tool。Layer 决定改动写到哪里。值列是 Visible、Hidden 或 Inactive。
+`/tool-toggle` 弹出 settings 风格的 overlay，列出全部已注册 tool。Layer 决定改动写到哪里。值列是 Visible、Hidden 或 Inactive。
 
 ```text
-┌─ Tool Block ───────────────────────────────────┐
+┌─ Tool Toggle ──────────────────────────────────┐
 │  filter: type to filter                        │
 │  session (in-memory)                           │
 │  › Layer                           Session     │
@@ -35,8 +35,8 @@
 
 | Layer | 持久化 | 路径行 |
 |-------|--------|--------|
-| Global | 立刻写入 `<agentDir>/mpi-tool-block.json` | 文件路径；若 session 覆盖仍在，前缀 `session override ·` |
-| Project | 立刻写入 `<cwd>/<CONFIG_DIR_NAME>/mpi-tool-block.json`（如 `.pi`），仅限受信任的项目 | 项目文件路径 |
+| Global | 立刻写入 `<agentDir>/mpi-tool-toggle.json` | 文件路径；若 session 覆盖仍在，前缀 `session override ·` |
+| Project | 立刻写入 `<cwd>/<CONFIG_DIR_NAME>/mpi-tool-toggle.json`（如 `.pi`），仅限受信任的项目 | 项目文件路径 |
 | Session | 当前 MixCode tab 内存 | `session (in-memory)` |
 
 Layer 行按 Global → Project → Session 循环；项目不受信任时跳过 Project。
@@ -59,11 +59,11 @@ session 配置存在时整体取代这个合并结果。多藏、解藏、`enabl
 
 ## 配置
 
-全局文件：`<agentDir>/mpi-tool-block.json`（`$PI_CODING_AGENT_DIR`，默认 `~/.pi/agent`）。第一次在 Global 层勾选时创建，重启后仍生效。
+全局文件：`<agentDir>/mpi-tool-toggle.json`（`$PI_CODING_AGENT_DIR`，默认 `~/.pi/agent`）。第一次在 Global 层勾选时创建，重启后仍生效。
 
-项目文件：`<cwd>/<CONFIG_DIR_NAME>/mpi-tool-block.json`（例如 `.pi/mpi-tool-block.json`），仅在 Pi 信任该项目时读取。不受信任的仓库不贡献任何内容，包括它的解析错误。第一次在 Project 层勾选时创建。
+项目文件：`<cwd>/<CONFIG_DIR_NAME>/mpi-tool-toggle.json`（例如 `.pi/mpi-tool-toggle.json`），仅在 Pi 信任该项目时读取。不受信任的仓库不贡献任何内容，包括它的解析错误。第一次在 Project 层勾选时创建。
 
-包内随带 `mpi-tool-block.schema.json`（安装于 `<agentDir>/extensions/mpi-tool-block/`），可在配置中用 `$schema` 键引用以获得编辑器补全；该键被接受并在写回时保留。路径相对于所在文件解析，所以项目文件需要绝对路径或编辑器 schema 映射。
+包内随带 `mpi-tool-toggle.schema.json`（安装于 `<agentDir>/extensions/mpi-tool-toggle/`），可在配置中用 `$schema` 键引用以获得编辑器补全；该键被接受并在写回时保留。路径相对于所在文件解析，所以项目文件需要绝对路径或编辑器 schema 映射。
 
 Session 配置形状相同，只存在于内存，不写盘。
 
@@ -79,7 +79,7 @@ Session 配置形状相同，只存在于内存，不写盘。
 | `enabled` | boolean | 默认 `true`。`false` = 不隐藏。 |
 | `hidden[]` | string | 精确 tool 名。名字全局唯一，所以同一名字最多出现一次。 |
 
-缺文件 = 该层零操作。非法 JSON、未知字段或非字符串条目 fail loud：`/tool-block` 报出文件名且不打开 overlay，不覆盖文件。全局文件坏掉则什么都不藏；项目文件坏掉则该项目层不贡献内容，全局层照常生效。
+缺文件 = 该层零操作。非法 JSON、未知字段或非字符串条目 fail loud：`/tool-toggle` 报出文件名且不打开 overlay，不覆盖文件。全局文件坏掉则什么都不藏；项目文件坏掉则该项目层不贡献内容，全局层照常生效。
 
 `session_start` 和 `before_agent_start` 会重读两份文件并应用生效配置，不会清掉已有的内存 session 覆盖。MixCode `/reload` 会重建 extension 实例，从而丢掉 session 覆盖。
 
