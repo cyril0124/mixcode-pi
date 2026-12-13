@@ -1,12 +1,13 @@
 #!/bin/sh
 # Stays bash-free: minimal images (Alpine, busybox) ship no bash.
 set -eu
+unset CDPATH
 
 # MixCode Pi installer — compile to standalone single binary
 # Usage: ./install.sh [--prefix ~/.local] [--name mpi]
 
 INSTALL_NAME="mpi"
-REPO_DIR="$(cd "$(dirname "$0")" && pwd)"
+REPO_DIR="$(cd "$(dirname "$0")" && pwd -P)"
 
 # --- Helpers ---
 
@@ -19,6 +20,7 @@ command_exists() { command -v "$1" >/dev/null 2>&1; }
 # --- Parse args ---
 
 PREFIX="${MIXCODE_INSTALL_PREFIX:-$HOME/.local}"
+VENDOR_PI_INPUT="${VENDOR_PI:-}"
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -43,6 +45,7 @@ Options:
 
 Environment variables:
   MIXCODE_INSTALL_PREFIX  Same as --prefix
+  VENDOR_PI               Path to the Pi fork directory (default: vendor/pi)
 EOF
       exit 0
       ;;
@@ -57,6 +60,26 @@ esac
 # Strip trailing slashes for consistent PATH matching
 PREFIX="${PREFIX%/}"
 BIN_DIR="$PREFIX/bin"
+
+# Resolve VENDOR_PI before changing into REPO_DIR so relative paths
+# are interpreted against the caller's working directory.
+DEFAULT_VENDOR_PI_DIR="$REPO_DIR/vendor/pi"
+if [ -d "$DEFAULT_VENDOR_PI_DIR" ]; then
+  DEFAULT_VENDOR_PI_DIR="$(cd "$DEFAULT_VENDOR_PI_DIR" && pwd -P)"
+fi
+
+USE_CUSTOM_VENDOR_PI=0
+if [ -n "$VENDOR_PI_INPUT" ]; then
+  VENDOR_PI_DIR="$(cd "$VENDOR_PI_INPUT" 2>/dev/null && pwd -P)" \
+    || error "VENDOR_PI directory does not exist: $VENDOR_PI_INPUT"
+  [ -f "$VENDOR_PI_DIR/package.json" ] \
+    || error "VENDOR_PI does not contain package.json: $VENDOR_PI_DIR"
+  if [ "$VENDOR_PI_DIR" != "$DEFAULT_VENDOR_PI_DIR" ]; then
+    USE_CUSTOM_VENDOR_PI=1
+  fi
+else
+  VENDOR_PI_DIR="$DEFAULT_VENDOR_PI_DIR"
+fi
 
 # --- Preflight ---
 
@@ -95,33 +118,60 @@ command_exists npm || error "npm is required to build the Pi fork"
 
 cd "$REPO_DIR"
 
-if [ ! -f vendor/pi/package.json ]; then
+if [ -z "$VENDOR_PI_INPUT" ] && [ ! -f "$VENDOR_PI_DIR/package.json" ]; then
   command_exists git || error "git is required to initialize the Pi fork submodule"
   git submodule update --init vendor/pi || error "Pi fork submodule checkout failed"
+  VENDOR_PI_DIR="$(cd "$REPO_DIR/vendor/pi" && pwd -P)"
+fi
+
+if [ "$USE_CUSTOM_VENDOR_PI" -eq 1 ]; then
+  info "Using Pi fork at $VENDOR_PI_DIR"
 fi
 
 info "Preparing Pi fork dependencies..."
-sh scripts/ensure-fork-dependencies.sh || error "Pi fork dependency install failed"
+sh scripts/ensure-fork-dependencies.sh "$VENDOR_PI_DIR" || error "Pi fork dependency install failed"
 
 info "Building the Pi fork..."
-sh scripts/ensure-fork-model-data.sh || error "Pi fork model data preparation failed"
-(cd vendor/pi && npm run build:offline) || error "Pi fork build failed"
-bun scripts/generate-fork-docs.ts || error "Pi fork documentation packaging failed"
-bun scripts/generate-fork-examples.ts || error "Pi fork example packaging failed"
+sh scripts/ensure-fork-model-data.sh "$VENDOR_PI_DIR" || error "Pi fork model data preparation failed"
+(cd "$VENDOR_PI_DIR" && npm run build:offline) || error "Pi fork build failed"
 
 # --- Compile ---
 
 BUILD_TMPDIR=$(mktemp -d)
 trap 'rm -rf "$BUILD_TMPDIR"' EXIT
 
+if [ "$USE_CUSTOM_VENDOR_PI" -eq 1 ]; then
+  # Stage real entrypoint/script files alongside a vendor/pi symlink so Bun
+  # resolves ../vendor/pi imports against the custom fork without modifying
+  # tracked repo files or generated manifests.
+  BUILD_ROOT="$BUILD_TMPDIR/stage"
+  mkdir -p "$BUILD_ROOT/vendor" "$BUILD_ROOT/scripts" "$BUILD_ROOT/src/utils" "$BUILD_ROOT/src/extensions/codemode"
+  ln -s "$VENDOR_PI_DIR" "$BUILD_ROOT/vendor/pi"
+  ln -s "$REPO_DIR/pi-packages" "$BUILD_ROOT/pi-packages"
+  cp "$REPO_DIR/scripts/fork-binary-entry.ts" \
+    "$REPO_DIR/scripts/fork-binary-assets.ts" \
+    "$REPO_DIR/scripts/ensure-package-extensions.ts" \
+    "$REPO_DIR/scripts/generate-fork-docs.ts" \
+    "$REPO_DIR/scripts/generate-fork-examples.ts" \
+    "$BUILD_ROOT/scripts/"
+  cp "$REPO_DIR/src/utils/image-resize-worker.ts" "$BUILD_ROOT/src/utils/image-resize-worker.ts"
+  cp "$REPO_DIR/src/extensions/codemode/worker.ts" "$BUILD_ROOT/src/extensions/codemode/worker.ts"
+else
+  BUILD_ROOT="$REPO_DIR"
+fi
+
+(cd "$BUILD_ROOT" && bun scripts/generate-fork-docs.ts) || error "Pi fork documentation packaging failed"
+(cd "$BUILD_ROOT" && bun scripts/generate-fork-examples.ts) || error "Pi fork example packaging failed"
+
+binary="$BUILD_TMPDIR/mpi"
 info "Compiling standalone binary..."
-bun build scripts/fork-binary-entry.ts \
+(cd "$BUILD_ROOT" && bun build scripts/fork-binary-entry.ts \
   src/utils/image-resize-worker.ts \
   src/extensions/codemode/worker.ts \
   --compile --packages bundle --no-compile-autoload-bunfig --no-compile-autoload-dotenv \
-  --outfile "$BUILD_TMPDIR/$INSTALL_NAME"
+  --outfile "$binary")
 
-if [ ! -f "$BUILD_TMPDIR/$INSTALL_NAME" ]; then
+if [ ! -f "$binary" ]; then
   error "Compilation failed"
 fi
 
@@ -130,8 +180,8 @@ fi
 mkdir -p "$BIN_DIR"
 
 info "Installing to $BIN_DIR/$INSTALL_NAME..."
-mv -f "$BUILD_TMPDIR/$INSTALL_NAME" "$BIN_DIR/$INSTALL_NAME" 2>/dev/null \
-  || cp "$BUILD_TMPDIR/$INSTALL_NAME" "$BIN_DIR/$INSTALL_NAME"
+mv -f "$binary" "$BIN_DIR/$INSTALL_NAME" 2>/dev/null \
+  || cp "$binary" "$BIN_DIR/$INSTALL_NAME"
 chmod +x "$BIN_DIR/$INSTALL_NAME"
 
 # --- PATH check ---

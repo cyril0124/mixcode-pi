@@ -16,7 +16,7 @@
 ## Build And Dependencies
 
 - `install.sh` installs one executable at `<prefix>/bin/<name>` (default `mpi`); `release.sh` cross-compiles it; `run.sh` rebuilds locally when inputs change. Bun and Node/npm are build-only, not runtime, prerequisites. `run.sh`, `install.sh` and both `scripts/ensure-*.sh` run on POSIX `sh` (`#!/bin/sh`, no `pipefail`, arrays or `BASH_SOURCE`) so bash-less images work; `release.sh` keeps bash for its target arrays.
-- The fork uses `npm ci --ignore-scripts` with `vendor/pi/package-lock.json`. Root extension checks use `bun install --ignore-scripts` with `bun.lock`; root overrides must resolve all Pi SDK packages, transitive included, to the pinned fork.
+- Run `npm ci --ignore-scripts` in the fork being built. Only `install.sh` accepts `VENDOR_PI` to override `vendor/pi`. Root extension checks use `bun install --ignore-scripts` with `bun.lock`; root overrides must resolve all Pi SDK packages, transitive included, to the pinned fork.
 - `scripts/ensure-fork-dependencies.sh` reuses installed fork dependencies only when `tsc` exists and the lockfile SHA-256 matches the successful-install stamp in ignored `dist/`. Release and root checks force `npm ci`.
 - `scripts/ensure-fork-model-data.sh` refreshes and validates the fork model catalog online on every fork build. Build, install, release and development share this step; a failed refresh stops the build.
 - `scripts/generate-fork-docs.ts` and `scripts/generate-fork-examples.ts` generate ignored import manifests from fork docs and coding-agent examples; run both before bundling. `scripts/fork-binary-entry.ts` embeds docs, examples, themes, workers and built-in packages; `scripts/fork-binary-assets.ts` extracts them at runtime.

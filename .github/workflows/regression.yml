@@ -44,4 +44,12 @@ jobs:
           sudo ln -sf "$(command -v fdfind)" /usr/local/bin/fd
 
       - name: Verify fork-backed build and extension tests
-        run: bun run check
+        run: VENDOR_PI="$RUNNER_TEMP/absent-pi" bun run check
+
+      - name: Install from a caller-relative fork without a bundled submodule
+        run: |
+          dest="$RUNNER_TEMP/installer"
+          mkdir -p "$dest"
+          git archive HEAD | tar -x -C "$dest"
+          CDPATH="$PWD" VENDOR_PI=vendor/pi sh "$dest/install.sh" --prefix "$dest" --name stage
+          "$dest/bin/stage" --version

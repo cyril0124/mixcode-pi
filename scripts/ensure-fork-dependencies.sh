@@ -2,12 +2,31 @@
 # Stays bash-free: minimal images (Alpine, busybox) ship no bash.
 set -eu
 
-repo_dir="$(cd "$(dirname "$0")/.." && pwd)"
-fork_dir="$repo_dir/vendor/pi"
-stamp="$repo_dir/dist/fork-lock.sha256"
+repo_dir="$(cd "$(dirname "$0")/.." && pwd -P)"
+default_fork_dir="$repo_dir/vendor/pi"
+if [ -d "$default_fork_dir" ]; then
+  default_fork_dir="$(cd "$default_fork_dir" && pwd -P)"
+fi
+
+case "${1:-}" in
+  /*) fork_dir="$1"; shift ;;
+  *) fork_dir="$default_fork_dir" ;;
+esac
+
+if [ ! -f "$fork_dir/package-lock.json" ]; then
+  echo "Error: Pi fork package-lock.json not found in $fork_dir" >&2
+  exit 1
+fi
+
+if [ "$fork_dir" = "$default_fork_dir" ]; then
+  stamp="$repo_dir/dist/fork-lock.sha256"
+else
+  fork_key=$(node -e 'const { createHash } = require("node:crypto"); process.stdout.write(createHash("sha256").update(process.argv[1]).digest("hex").slice(0, 16))' "$fork_dir")
+  stamp="$repo_dir/dist/fork-lock-${fork_key}.sha256"
+fi
 mode="${1:-}"
 if [ "$#" -gt 1 ] || { [ -n "$mode" ] && [ "$mode" != "--force" ]; }; then
-  echo "Usage: ensure-fork-dependencies.sh [--force]" >&2
+  echo "Usage: ensure-fork-dependencies.sh [/absolute/fork/path] [--force]" >&2
   exit 2
 fi
 

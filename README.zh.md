@@ -30,7 +30,7 @@ git submodule update --init vendor/pi
 ~/.local/bin/mpi
 ```
 
-可用 `./install.sh --prefix /自定义目录` 安装到 `/自定义目录/bin/mpi`；加上 `--name custom-mpi` 则安装到 `/自定义目录/bin/custom-mpi`。该选项只更改文件名，不更改程序内部的 `mpi` 标识。构建需要 Bun、Node.js >= 22.19 和 npm。每次构建 fork 都需联网刷新模型目录，刷新失败则停止构建。装好的二进制不依赖源码目录，也不用在旁边放资源文件。Linux 启动时将运行资源解包到 `$XDG_CACHE_HOME/mpi/tmp/mixcode-pi-*`（未设置或不是绝对路径时默认 `~/.cache/mpi/tmp/mixcode-pi-*`），正常退出会删除本次随机子目录；macOS 和 Windows 仍使用系统临时目录。内置扩展与 fork 专用文档分别保存在 Pi agent 目录（`PI_CODING_AGENT_DIR`，默认 `~/.pi/agent`）下的 `extensions/` 和 `mixcode-docs/`；coding-agent 文档及示例只解包到每次启动的运行目录，退出后清理。
+可用 `./install.sh --prefix /自定义目录` 安装到 `/自定义目录/bin/mpi`；加上 `--name custom-mpi` 则安装到 `/自定义目录/bin/custom-mpi`。该选项只更改文件名，不更改程序内部的 `mpi` 标识。需要改用其他本地 Pi fork 目录时，可通过环境变量 `VENDOR_PI=/path/to/pi` 指定，默认使用 `vendor/pi`。构建需要 Bun、Node.js >= 22.19 和 npm。每次构建 fork 都需联网刷新模型目录，刷新失败则停止构建。装好的二进制不依赖源码目录，也不用在旁边放资源文件。Linux 启动时将运行资源解包到 `$XDG_CACHE_HOME/mpi/tmp/mixcode-pi-*`（未设置或不是绝对路径时默认 `~/.cache/mpi/tmp/mixcode-pi-*`），正常退出会删除本次随机子目录；macOS 和 Windows 仍使用系统临时目录。内置扩展与 fork 专用文档分别保存在 Pi agent 目录（`PI_CODING_AGENT_DIR`，默认 `~/.pi/agent`）下的 `extensions/` 和 `mixcode-docs/`；coding-agent 文档及示例只解包到每次启动的运行目录，退出后清理。
 
 ## 本地开发
 
