@@ -12,6 +12,7 @@ const CLIENT_ORIGINATOR = "codex_cli_rs";
 // max_context_window advertised for these models by the relay catalog.
 const MAX_CONTEXT_WINDOW = 872_000;
 const MODEL_IDS = [
+  "gpt-6.3-astra",
   "gpt-6.2-sol",
   "gpt-6.2-astra",
   "gpt-6.1-sol",
