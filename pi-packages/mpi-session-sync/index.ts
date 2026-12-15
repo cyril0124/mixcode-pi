@@ -209,11 +209,20 @@ const extension: ExtensionFactory = (pi: ExtensionAPI) => {
     ctx.ui.setStatus(SESSION_SYNC_STATUS_KEY, state.dirty ? EXTERNAL_UPDATE_STATUS : undefined);
   };
 
+  const entryCountOf = (ctx: ExtensionContext): number => {
+    const manager = ctx.sessionManager as typeof ctx.sessionManager & {
+      getEntryCount?: () => number;
+    };
+    return typeof manager.getEntryCount === "function"
+      ? manager.getEntryCount()
+      : manager.getEntries().length;
+  };
+
   const resetBaseline = (ctx: ExtensionContext, state: SessionSyncState): void => {
     const sessionFile = ctx.sessionManager.getSessionFile();
     state.sessionFile = sessionFile;
     state.baseline = statFile(sessionFile);
-    state.entryCount = ctx.sessionManager.getEntries().length;
+    state.entryCount = entryCountOf(ctx);
     state.leafId = ctx.sessionManager.getLeafId();
     state.dirty = false;
     state.syncInFlight = false;
@@ -225,7 +234,13 @@ const extension: ExtensionFactory = (pi: ExtensionAPI) => {
     stopPolling(state);
     const auto = activeAutoConfig(sessionIdOf(ctx));
     const cadenceMs = auto ? auto.intervalMs : POLL_INTERVAL_MS;
-    const timer = setInterval(() => pollSession(ctx), cadenceMs);
+    const timer = setInterval(() => {
+      try {
+        pollSession(ctx);
+      } catch {
+        stopPolling(state);
+      }
+    }, cadenceMs);
     // Keep polling non-blocking on process exit.
     timer.unref?.();
     state.timer = timer;
@@ -235,7 +250,7 @@ const extension: ExtensionFactory = (pi: ExtensionAPI) => {
     const state = states.get(sessionIdOf(ctx));
     if (!state || state.dirty) return;
     const sessionFile = ctx.sessionManager.getSessionFile();
-    const entryCount = ctx.sessionManager.getEntries().length;
+    const entryCount = entryCountOf(ctx);
     const leafId = ctx.sessionManager.getLeafId();
     if (
       sessionFile === state.sessionFile &&
@@ -268,7 +283,7 @@ const extension: ExtensionFactory = (pi: ExtensionAPI) => {
     if (!state || !ctx.isIdle()) return;
 
     const sessionFile = ctx.sessionManager.getSessionFile();
-    const entryCount = ctx.sessionManager.getEntries().length;
+    const entryCount = entryCountOf(ctx);
     const leafId = ctx.sessionManager.getLeafId();
 
     // Local metadata changes (/name, /label, model changes, or completed turns)

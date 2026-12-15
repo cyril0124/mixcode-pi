@@ -14,6 +14,7 @@ import {
   createTabCompletionWrapper,
   formatSessionInfo,
   isMixCodeHost,
+  mentionedTabTitles,
   readCurrentInstanceTabs,
   resolveTabReferences,
   TAB_REFERENCES_CUSTOM_TYPE,
@@ -115,46 +116,74 @@ export default function mpiCtlExtension(pi: ExtensionAPI): void {
 
   pi.on("context", async (event, ctx) => {
     if (!isMixCodeHost()) return;
-    const hasMention = event.messages.some(
-      (message) => message.role === "user" && extractUserMessageText(message.content).includes("@"),
-    );
-    if (!hasMention) return;
-
-    const existingBlocks = new Set(
-      event.messages.flatMap((message) =>
-        message.role === "custom" &&
-        message.customType === TAB_REFERENCES_CUSTOM_TYPE &&
-        typeof message.content === "string"
-          ? [message.content]
-          : [],
-      ),
-    );
-    const tabs = await readPeerTabs(ctx);
-    if (tabs.length === 0) return;
-
-    const messages: typeof event.messages = [];
-    let changed = false;
-    for (const message of event.messages) {
-      messages.push(message);
+    const candidates: Array<{
+      index: number;
+      text: string;
+      titles: Set<string>;
+      timestamp: number;
+    }> = [];
+    for (let i = 0; i < event.messages.length; i++) {
+      const message = event.messages[i]!;
       if (message.role !== "user") continue;
       const text = extractUserMessageText(message.content);
       if (!text.includes("@")) continue;
-      const result = await resolveTabReferences(text, tabs, {
+      const titles = mentionedTabTitles(text);
+      if (titles.size === 0) continue;
+      candidates.push({ index: i, text, titles, timestamp: message.timestamp });
+    }
+    if (candidates.length === 0) return;
+
+    const tabs = await readPeerTabs(ctx);
+    if (tabs.length === 0) return;
+
+    const peerTitles = new Set(tabs.map((tab) => tab.title));
+    const matchedCandidates = candidates.filter((candidate) => {
+      for (const title of candidate.titles) {
+        if (peerTitles.has(title)) return true;
+      }
+      return false;
+    });
+    if (matchedCandidates.length === 0) return;
+
+    const existingBlocks = new Set<string>();
+    for (const message of event.messages) {
+      if (
+        message.role === "custom" &&
+        message.customType === TAB_REFERENCES_CUSTOM_TYPE &&
+        typeof message.content === "string"
+      ) {
+        existingBlocks.add(message.content);
+      }
+    }
+
+    const insertions = new Map<number, { content: string; timestamp: number }>();
+    const excludeSessionId = ctx.sessionManager.getSessionId();
+    for (const candidate of matchedCandidates) {
+      const result = await resolveTabReferences(candidate.text, tabs, {
         cwd: ctx.cwd,
         skillPath: SKILL_PATH,
-        excludeSessionId: ctx.sessionManager.getSessionId(),
+        excludeSessionId,
       });
       if (result.kind !== "ok" || existingBlocks.has(result.content)) continue;
       existingBlocks.add(result.content);
-      messages.push({
-        role: "custom",
-        customType: TAB_REFERENCES_CUSTOM_TYPE,
-        content: result.content,
-        display: false,
-        timestamp: message.timestamp,
-      });
-      changed = true;
+      insertions.set(candidate.index, { content: result.content, timestamp: candidate.timestamp });
     }
-    if (changed) return { messages };
+    if (insertions.size === 0) return;
+
+    const messages: typeof event.messages = [];
+    for (let i = 0; i < event.messages.length; i++) {
+      messages.push(event.messages[i]!);
+      const insert = insertions.get(i);
+      if (insert) {
+        messages.push({
+          role: "custom",
+          customType: TAB_REFERENCES_CUSTOM_TYPE,
+          content: insert.content,
+          display: false,
+          timestamp: insert.timestamp,
+        });
+      }
+    }
+    return { messages };
   });
 }

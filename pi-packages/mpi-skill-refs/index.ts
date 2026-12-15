@@ -112,41 +112,63 @@ export default function (pi: ExtensionAPI) {
     // Context contains delivered messages only. An input handler runs before
     // the user is queued, and a separate custom queue entry would be consumed
     // independently in one-at-a-time mode or remain after Ctrl+U withdrawal.
-    const existingBlocks = new Set(
-      event.messages.flatMap((message) =>
-        message.role === "custom" &&
-        message.customType === CUSTOM_MESSAGE_TYPE &&
-        typeof message.content === "string"
-          ? [message.content]
-          : [],
-      ),
-    );
-    const messages: typeof event.messages = [];
-    let changed = false;
-    for (const message of event.messages) {
-      messages.push(message);
+    const candidates: Array<{ index: number; content: string; timestamp: number }> = [];
+    for (let i = 0; i < event.messages.length; i++) {
+      const message = event.messages[i]!;
       if (message.role !== "user") continue;
       const text =
         typeof message.content === "string"
           ? message.content
           : message.content.map((part) => (part.type === "text" ? part.text : "")).join("\n");
+      if (!text.includes("$")) continue;
       const resolved = resolveRefs(text);
       if (resolved.length === 0) continue;
-      const content = buildSkillBlock(resolved);
-      // Idle prompts and replayed sessions may already carry this block.
-      if (existingBlocks.has(content)) continue;
-      existingBlocks.add(content);
-      messages.push({
-        role: "custom",
-        customType: CUSTOM_MESSAGE_TYPE,
-        content,
-        display: false,
+      candidates.push({
+        index: i,
+        content: buildSkillBlock(resolved),
         timestamp: message.timestamp,
       });
-      changed = true;
+    }
+    if (candidates.length === 0) return;
+
+    const existingBlocks = new Set<string>();
+    for (const message of event.messages) {
+      if (
+        message.role === "custom" &&
+        message.customType === CUSTOM_MESSAGE_TYPE &&
+        typeof message.content === "string"
+      ) {
+        existingBlocks.add(message.content);
+      }
+    }
+    const insertions = new Map<number, { content: string; timestamp: number }>();
+    for (const candidate of candidates) {
+      // Idle prompts and replayed sessions may already carry this block.
+      if (existingBlocks.has(candidate.content)) continue;
+      existingBlocks.add(candidate.content);
+      insertions.set(candidate.index, {
+        content: candidate.content,
+        timestamp: candidate.timestamp,
+      });
+    }
+    if (insertions.size === 0) return;
+
+    const messages: typeof event.messages = [];
+    for (let i = 0; i < event.messages.length; i++) {
+      messages.push(event.messages[i]!);
+      const insert = insertions.get(i);
+      if (insert) {
+        messages.push({
+          role: "custom",
+          customType: CUSTOM_MESSAGE_TYPE,
+          content: insert.content,
+          display: false,
+          timestamp: insert.timestamp,
+        });
+      }
     }
     // The context projection is rebuilt for each request; session history and
     // queue ownership stay with Pi's original user messages.
-    if (changed) return { messages };
+    return { messages };
   });
 }

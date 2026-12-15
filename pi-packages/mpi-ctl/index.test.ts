@@ -348,6 +348,16 @@ describe("mpi-ctl skill and @tab references", () => {
     const replay = await harness.emit("context", { messages: injected!.messages }, ctx);
     expect(replay).toBeUndefined();
 
+    // Non-tab @ tokens (emails, fenced code, unknown handles) short-circuit cleanly
+    const nonTabMessages = [
+      {
+        role: "user",
+        content: "email user@example.com or `@Reviewer` or @unknown-pkg",
+        timestamp: 1001,
+      },
+    ];
+    expect(await harness.emit("context", { messages: nonTabMessages }, ctx)).toBeUndefined();
+
     // Pure Pi (MIXCODE unset) cleanly no-ops
     delete process.env.MIXCODE;
     const pureHarness = createFakeExtensionHarness();

@@ -144,6 +144,42 @@ test("context sanitization never strips ordinary leading text like measurements"
   assert.equal(content[1]!.thinking, "5m walk to station");
 });
 
+test("context event returns undefined when no thinking blocks need sanitization", async () => {
+  const { handlers, ctx } = registerHarness();
+  const messages = [
+    { role: "assistant", content: [{ type: "thinking", thinking: "already clean" }] },
+    { role: "user", content: "question" },
+  ];
+
+  const result = await emit(handlers, "context", { messages }, ctx);
+
+  assert.equal(result, undefined);
+});
+
+test("leading whitespace before Thinking label still strips in context and avoids double prefix", async () => {
+  const { handlers, ctx } = registerHarness();
+  const messages = [
+    {
+      role: "assistant",
+      content: [{ type: "thinking", thinking: "  Thinking: evaluate evidence" }],
+    },
+  ];
+
+  const result = (await emit(handlers, "context", { messages }, ctx)) as {
+    messages: typeof messages;
+  };
+  const content = result.messages[0]!.content as Array<{ thinking?: string }>;
+  assert.equal(content[0]!.thinking, "evaluate evidence");
+
+  const liveMessage = {
+    role: "assistant",
+    api: "anthropic-messages",
+    content: [{ type: "thinking", thinking: "  Thinking: evaluate evidence" }],
+  };
+  await emit(handlers, "message_update", { message: liveMessage }, ctx);
+  assert.equal((liveMessage.content[0]!.thinking.match(/Thinking:/g) ?? []).length, 1);
+});
+
 test("registerThinkingLabeling installs each handler only once per ExtensionAPI", () => {
   const handlers = new Map<string, Handler[]>();
   const pi = {

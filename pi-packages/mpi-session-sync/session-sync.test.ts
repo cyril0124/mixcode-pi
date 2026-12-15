@@ -606,3 +606,25 @@ test("/session-sync auto toggle, status, validation, in-memory guard, multi-tab 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("uses O(1) getEntryCount() instead of cloning entries via getEntries()", () => {
+  const dir = mkdtempSync(join(tmpdir(), "mpi-session-sync-count-"));
+  const harness = createHarness();
+  try {
+    const session = SessionManager.create(dir, dir);
+    session.appendMessage({ role: "user", content: "hello", timestamp: 1 });
+    let getEntriesCalls = 0;
+    session.getEntries = () => {
+      getEntriesCalls++;
+      throw new Error("should not call getEntries() when getEntryCount() exists");
+    };
+
+    const tab = harness.openSession(session);
+    tab.fire("session_start");
+    harness.tick();
+    assert.equal(getEntriesCalls, 0);
+  } finally {
+    harness.dispose();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

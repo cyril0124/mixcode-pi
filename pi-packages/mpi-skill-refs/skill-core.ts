@@ -85,7 +85,7 @@ const INJECTION_INSTRUCTION = [
 
 /** Extract unique $SkillName refs in order, skipping fenced code and env vars. */
 export function extractSkillRefs(text: string): string[] {
-  if (isShellMode(text)) return [];
+  if (!text.includes("$") || isShellMode(text)) return [];
   const withoutCode = text.replace(FENCED_CODE_RE, "");
   const seen = new Set<string>();
   const refs: string[] = [];

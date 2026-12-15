@@ -16,7 +16,7 @@ interface AssistantMessageLike {
 }
 
 const THINKING_CHAT_PREFIX = "Thinking: ";
-const THINKING_LABEL_PREFIX_PATTERN = /^(?:thinking:\s*)+/i;
+const THINKING_LABEL_PREFIX_PATTERN = /^\s*(?:thinking:\s*)+/i;
 const MAX_THINKING_CONTENT_DEPTH = 16;
 
 const registeredThinkingApis = new WeakSet<ExtensionAPI>();
@@ -61,6 +61,9 @@ function shouldPrefixThinkingForApi(api: unknown): boolean {
 }
 
 function stripThinkingPresentationArtifacts(text: string): string {
+  if (!text.includes("\u001b") && !THINKING_LABEL_PREFIX_PATTERN.test(text)) {
+    return text;
+  }
   // filterSgrSequences removes complete SGR sequences; ESC-less "\d+m"
   // fragments are ordinary model content and must never be stripped from
   // thinking text.
@@ -112,38 +115,43 @@ function mapThinkingContentArray(
   content: unknown[],
   mapThinkingText: (text: string) => string,
   depth = 0,
-  seen: WeakSet<object> = new WeakSet<object>(),
+  seen?: WeakSet<object>,
 ): { content: unknown[]; changed: boolean } {
-  if (depth > MAX_THINKING_CONTENT_DEPTH || seen.has(content)) {
+  if (depth > MAX_THINKING_CONTENT_DEPTH || seen?.has(content)) {
     return { content, changed: false };
   }
 
-  seen.add(content);
-  let changed = false;
-  const nextContent = content.map((block) => {
+  let activeSeen = seen;
+  activeSeen?.add(content);
+  let nextContent: unknown[] | undefined;
+  for (let i = 0; i < content.length; i++) {
+    const block = content[i];
+    let nextBlock = block;
     if (Array.isArray(block)) {
-      const nested = mapThinkingContentArray(block, mapThinkingText, depth + 1, seen);
-      if (nested.changed) {
-        changed = true;
-        return nested.content;
+      if (!activeSeen) {
+        activeSeen = new WeakSet<object>();
+        activeSeen.add(content);
       }
-      return block as unknown[];
+      const nested = mapThinkingContentArray(block, mapThinkingText, depth + 1, activeSeen);
+      if (nested.changed) {
+        nextBlock = nested.content;
+      }
+    } else if (isThinkingBlock(block)) {
+      const nextThinking = mapThinkingText(block.thinking);
+      if (nextThinking !== block.thinking) {
+        nextBlock = { ...block, thinking: nextThinking };
+      }
     }
 
-    if (!isThinkingBlock(block)) {
-      return block;
+    if (nextBlock !== block) {
+      if (!nextContent) nextContent = content.slice(0, i);
+      nextContent.push(nextBlock);
+    } else if (nextContent) {
+      nextContent.push(block);
     }
+  }
 
-    const nextThinking = mapThinkingText(block.thinking);
-    if (nextThinking === block.thinking) {
-      return block;
-    }
-
-    changed = true;
-    return { ...block, thinking: nextThinking };
-  });
-
-  return { content: changed ? nextContent : content, changed };
+  return { content: nextContent ?? content, changed: nextContent !== undefined };
 }
 
 function withThinkingLabelsForDisplay(content: unknown, theme: ThemeLike | undefined): unknown {
@@ -166,30 +174,6 @@ function sanitizeThinkingBlocksForContext(message: AssistantMessageLike): Assist
   const mapped = mapThinkingContentArray(message.content, normalizeThinkingLineForContext);
 
   return mapped.changed ? { ...message, content: mapped.content } : message;
-}
-
-function sanitizeContextMessages(messages: unknown): unknown {
-  if (!Array.isArray(messages)) {
-    return messages;
-  }
-
-  const messageList = messages as unknown[];
-  let changed = false;
-  const nextMessages = messageList.map((message) => {
-    if (!isRecord(message) || message.role !== "assistant") {
-      return message;
-    }
-
-    const sanitized = sanitizeThinkingBlocksForContext(message as AssistantMessageLike);
-    if (sanitized !== message) {
-      changed = true;
-      return sanitized;
-    }
-
-    return message;
-  });
-
-  return changed ? nextMessages : messageList;
 }
 
 function prefixThinkingBlocksForDisplay(
@@ -262,13 +246,20 @@ function handleThinkingContextEvent(
       return undefined;
     }
 
-    const sanitizedMessages = sanitizeContextMessages(event.messages);
-    if (sanitizedMessages !== event.messages && Array.isArray(sanitizedMessages)) {
-      // Keep shared references in sync; the return value below is the formal
-      // contract (runner reassigns from handlerResult.messages).
-      event.messages.splice(0, event.messages.length, ...(sanitizedMessages as unknown[]));
+    const messageList = event.messages as unknown[];
+    let changed = false;
+    for (let i = 0; i < messageList.length; i++) {
+      const message = messageList[i];
+      if (!isRecord(message) || message.role !== "assistant") {
+        continue;
+      }
+      const sanitized = sanitizeThinkingBlocksForContext(message as AssistantMessageLike);
+      if (sanitized !== message) {
+        messageList[i] = sanitized;
+        changed = true;
+      }
     }
-    return event.messages as AgentMessage[];
+    return changed ? (event.messages as AgentMessage[]) : undefined;
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unknown error";
     ctx?.ui?.notify(`Thinking context sanitization failed: ${message}`, "warning");
