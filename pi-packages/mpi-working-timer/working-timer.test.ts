@@ -24,11 +24,13 @@ interface SessionHarness {
   latest(): string | undefined;
   fire(event: string, payload?: unknown): void;
   emitIfHandled(event: string): void;
+  invalidate(): void;
 }
 
 interface Harness extends SessionHarness {
   /** Bind another session to the same extension instance. */
   openSession(): SessionHarness;
+  hasHandler(event: string): boolean;
   tick(): void;
   liveTickerCount(): number;
   advance(ms: number): void;
@@ -73,12 +75,22 @@ function createHarness(startMs = 1_000_000, host: "mixcode" | "pi" = "mixcode"):
   const openSession = (): SessionHarness => {
     const session = SessionManager.inMemory();
     const writes: StatusWrite[] = [];
+    let stale = false;
+    const assertActive = (): void => {
+      if (stale) throw new Error("Extension runner is stale");
+    };
     const ctx = {
-      sessionManager: session,
-      ui: {
-        setStatus: (key: string, text: string | undefined) => {
-          writes.push({ key, text });
-        },
+      get sessionManager() {
+        assertActive();
+        return session;
+      },
+      get ui() {
+        assertActive();
+        return {
+          setStatus: (key: string, text: string | undefined) => {
+            writes.push({ key, text });
+          },
+        };
       },
     } as unknown as ExtensionContext;
     return {
@@ -93,6 +105,9 @@ function createHarness(startMs = 1_000_000, host: "mixcode" | "pi" = "mixcode"):
       emitIfHandled: (event) => {
         handlers.get(event)?.({}, ctx);
       },
+      invalidate: () => {
+        stale = true;
+      },
     };
   };
 
@@ -100,6 +115,7 @@ function createHarness(startMs = 1_000_000, host: "mixcode" | "pi" = "mixcode"):
     // Primary session keeps the single-session harness API used by most tests.
     ...openSession(),
     openSession,
+    hasHandler: (event) => handlers.has(event),
     tick: () => {
       for (const fn of [...tickers.values()]) fn();
     },
@@ -661,10 +677,11 @@ for (const host of ["mixcode", "pi"] as const) {
     const harness = createHarness(undefined, host);
     try {
       const assistant = fauxAssistantMessage("Streaming reply");
+      assert.equal(harness.hasHandler("context"), false);
       harness.fire("session_start");
       harness.fire("agent_start");
       assert.equal(harness.latest(), "⏱ 0s · 0s idle");
-      harness.emitIfHandled("context");
+      harness.fire("turn_start");
 
       harness.advance(2_500);
       harness.tick();
@@ -685,7 +702,7 @@ for (const host of ["mixcode", "pi"] as const) {
       harness.fire("agent_start");
       assert.equal(harness.latest(), "⏱ 10s · avg 4s/msg · 0s idle");
       assert.equal(harness.liveTickerCount(), 1);
-      harness.emitIfHandled("context");
+      harness.fire("turn_start");
       assert.equal(harness.latest(), "⏱ 10s · avg 2s/msg · 0s idle");
       harness.advance(6_000);
       harness.tick();
@@ -714,7 +731,7 @@ for (const host of ["mixcode", "pi"] as const) {
       assert.equal(harness.latest(), `✔ done 12s · avg 12s/msg at ${formatClockTime(1_031_000)}`);
 
       harness.fire("agent_start");
-      harness.emitIfHandled("context");
+      harness.fire("turn_start");
       harness.advance(9_000);
       harness.tick();
       assert.equal(harness.latest(), "⏱ 9s · avg 9s/msg · 9s idle");
@@ -890,6 +907,74 @@ test("writes every status under the documented key", () => {
       [WORKING_TIMER_STATUS_KEY, WORKING_TIMER_STATUS_KEY, WORKING_TIMER_STATUS_KEY],
     );
     assert.ok(harness.latest()?.startsWith("✔ done 1m 01s at "), harness.latest());
+  } finally {
+    harness.dispose();
+  }
+});
+
+test("skips redundant setStatus writes when rendered text is unchanged", () => {
+  const harness = createHarness();
+  try {
+    harness.fire("agent_start");
+    harness.fire("turn_start");
+    const writesAfterTurnStart = harness.writes.length;
+
+    for (let i = 0; i < 20; i++) {
+      harness.advance(20);
+      harness.fire("message_update");
+    }
+    assert.equal(harness.writes.length, writesAfterTurnStart);
+
+    harness.advance(600);
+    harness.fire("message_update");
+    assert.equal(harness.writes.length, writesAfterTurnStart + 1);
+    assert.equal(harness.latest(), "⏱ 1s · avg 1s/msg · 0s idle");
+  } finally {
+    harness.dispose();
+  }
+});
+
+test("excludes error/aborted assistant messages and resets dangling turn timing", () => {
+  const harness = createHarness();
+  try {
+    const errorMsg = fauxAssistantMessage("", { stopReason: "error", errorMessage: "429" });
+    const abortedMsg = fauxAssistantMessage("", { stopReason: "aborted" });
+    const okMsg = fauxAssistantMessage("Done");
+
+    harness.fire("agent_start");
+    harness.fire("turn_start");
+    harness.advance(2_000);
+    harness.fire("message_end", { message: errorMsg });
+    assert.equal(harness.latest(), "⏱ 2s · 2s idle");
+
+    // Dangling turn without message_end must not bleed into the next turn's sample.
+    harness.fire("turn_start");
+    harness.advance(4_000);
+    harness.fire("turn_start");
+    harness.advance(3_000);
+    harness.fire("message_end", { message: okMsg });
+    assert.equal(harness.latest(), "⏱ 9s · avg 3s/msg · 3s idle");
+
+    harness.fire("turn_start");
+    harness.advance(5_000);
+    harness.fire("message_end", { message: abortedMsg });
+    harness.fire("agent_settled", { aborted: true });
+    assert.equal(harness.latest(), `✋ aborted 14s · avg 3s/msg at ${formatClockTime(1_014_000)}`);
+  } finally {
+    harness.dispose();
+  }
+});
+
+test("stops ticking cleanly when the captured context becomes stale", () => {
+  const harness = createHarness();
+  try {
+    harness.fire("agent_start");
+    assert.equal(harness.liveTickerCount(), 1);
+
+    harness.invalidate();
+    harness.advance(1_000);
+    assert.doesNotThrow(() => harness.tick());
+    assert.equal(harness.liveTickerCount(), 0);
   } finally {
     harness.dispose();
   }

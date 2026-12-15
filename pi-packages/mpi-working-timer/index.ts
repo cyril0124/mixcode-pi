@@ -3,7 +3,6 @@ import { sessionEntryToContextMessages } from "@earendil-works/pi-coding-agent";
 import type {
   AgentSettledEvent,
   AgentStartEvent,
-  ContextEvent,
   ExtensionAPI,
   ExtensionContext,
   ExtensionFactory,
@@ -147,6 +146,10 @@ interface WorkingTimerState {
   assistantTimingStartedAtMs?: number;
   completedAssistantDurationMs: number;
   completedAssistantMessageCount: number;
+  /** Last status text written for this session; skips redundant host renders when unchanged. */
+  lastRenderedText?: string;
+  /** True once a status value (including undefined) has been synced for this session. */
+  hasRenderedStatus?: boolean;
   /** Last settled run or restored visible message, absent when neither exists. */
   settled?: {
     /** Wall-clock run duration, unavailable when restoring message history. */
@@ -217,13 +220,29 @@ const extension: ExtensionFactory = (pi: ExtensionAPI) => {
   };
 
   const render = (ctx: ExtensionContext): void => {
-    ctx.ui.setStatus(WORKING_TIMER_STATUS_KEY, workingTimerText(stateFor(ctx), Date.now()));
+    const state = stateFor(ctx);
+    const nextText = workingTimerText(state, Date.now());
+    if (state.hasRenderedStatus && state.lastRenderedText === nextText) return;
+    state.hasRenderedStatus = true;
+    state.lastRenderedText = nextText;
+    ctx.ui.setStatus(WORKING_TIMER_STATUS_KEY, nextText);
   };
 
   const startTicker = (ctx: ExtensionContext): void => {
     const sessionId = sessionIdOf(ctx);
     stopTicker(sessionId);
-    const ticker = setInterval(() => render(ctx), TICK_INTERVAL_MS);
+    const ticker = setInterval(() => {
+      const state = states.get(sessionId);
+      if (state?.workingSince === undefined) {
+        stopTicker(sessionId);
+        return;
+      }
+      try {
+        render(ctx);
+      } catch {
+        stopTicker(sessionId);
+      }
+    }, TICK_INTERVAL_MS);
     // Cosmetic status updates must not keep the process alive.
     ticker.unref?.();
     tickers.set(sessionId, ticker);
@@ -244,6 +263,8 @@ const extension: ExtensionFactory = (pi: ExtensionAPI) => {
     stopTicker(sessionIdOf(ctx));
     const state = stateFor(ctx);
     resetState(state);
+    state.hasRenderedStatus = false;
+    state.lastRenderedText = undefined;
     const entries = displayedHistoryEntries(ctx, isMixCode);
     const finishedAtMs = lastVisibleMessageTimestamp(entries, isMixCode);
     if (finishedAtMs !== undefined) state.settled = { finishedAtMs };
@@ -257,8 +278,10 @@ const extension: ExtensionFactory = (pi: ExtensionAPI) => {
     const state = stateFor(ctx);
     if (state.workingSince === undefined) resetState(state);
     // Retry, compaction, and queued continuations share one clock until agent_settled.
-    state.workingSince ??= Date.now();
-    state.lastActivityAt = Date.now();
+    const now = Date.now();
+    state.workingSince ??= now;
+    state.lastActivityAt = now;
+    state.assistantTimingStartedAtMs = undefined;
     state.settled = undefined;
     render(ctx);
     startTicker(ctx);
@@ -272,19 +295,22 @@ const extension: ExtensionFactory = (pi: ExtensionAPI) => {
     render(ctx);
   };
 
-  const startAssistantTiming = (ctx: ExtensionContext): void => {
+  // Start assistant timing at turn_start rather than `context`, avoiding the host's
+  // full transcript clone and per-handler filtering on every model request.
+  pi.on("turn_start", (_event: TurnStartEvent, ctx) => {
     const state = states.get(sessionIdOf(ctx));
     if (state?.workingSince === undefined) return;
-
+    const now = Date.now();
+    state.lastActivityAt = now;
+    state.assistantTimingStartedAtMs = now;
+    render(ctx);
+  });
+  pi.on("message_start", (event: MessageStartEvent, ctx) => {
+    if (event.message.role !== "assistant") return;
+    const state = states.get(sessionIdOf(ctx));
+    if (state?.workingSince === undefined) return;
     state.assistantTimingStartedAtMs ??= Date.now();
     render(ctx);
-  };
-
-  pi.on("turn_start", (_event: TurnStartEvent, ctx) => recordActivity(ctx));
-  // The session context hook runs before the provider opens the response stream.
-  pi.on("context", (_event: ContextEvent, ctx) => startAssistantTiming(ctx));
-  pi.on("message_start", (event: MessageStartEvent, ctx) => {
-    if (event.message.role === "assistant") startAssistantTiming(ctx);
   });
   pi.on("message_update", (_event: MessageUpdateEvent, ctx) => recordActivity(ctx));
   pi.on("message_end", (event: MessageEndEvent, ctx) => {
@@ -295,8 +321,10 @@ const extension: ExtensionFactory = (pi: ExtensionAPI) => {
     if (startedAtMs === undefined) return;
 
     state.assistantTimingStartedAtMs = undefined;
-    state.completedAssistantDurationMs += Math.max(0, Date.now() - startedAtMs);
-    state.completedAssistantMessageCount++;
+    if (event.message.stopReason !== "error" && event.message.stopReason !== "aborted") {
+      state.completedAssistantDurationMs += Math.max(0, Date.now() - startedAtMs);
+      state.completedAssistantMessageCount++;
+    }
     render(ctx);
   });
   pi.on("tool_execution_start", (_event: ToolExecutionStartEvent, ctx) => recordActivity(ctx));

@@ -18,7 +18,7 @@
 
 idle 后缀在运行开始后出现，显示距上一次 streaming 活动（`turn_start`、`message_update`、`tool_execution_start`、`tool_execution_end`）已过的时间，每次事件重置为零，在长时间静默的工具调用期间持续增长。
 
-`avg` 是当前运行中每条助手消息的平均耗时。每条样本从 Pi 整理请求上下文时开始，计到助手的 `message_end`。这段时间包括等待供应商响应和接收流式输出。流式更新和 1s 定时器都会刷新当前样本。两次模型请求之间（如执行工具期间）显示已完成样本的平均值。
+`avg` 是当前运行中每条助手消息的平均耗时。每条样本从 `turn_start`（若无前置 `turn_start` 则从助手的 `message_start`）开始，计到正常完成的助手 `message_end`（排除 `error` 和 `aborted` 响应）。这段时间包括等待供应商响应和接收流式输出。流式更新和 1s 定时器都会刷新当前样本。两次模型请求之间（如执行工具期间）显示已完成样本的平均值。
 
 新一轮运行清除上一轮平均值。首个请求从 `avg 0s/msg` 开始。`agent_settled` 之前的重试、恢复、压缩和队列续跑保留本轮平均值。运行结束时只对已完成的样本取平均。数据仅保存在内存中，重载或切换分支时清零。
 
@@ -55,8 +55,8 @@ idle 后缀在运行开始后出现，显示距上一次 streaming 活动（`tur
 
 - `session_start` 与 `session_tree`：停止定时器、重置运行状态和内存中的平均值，并从当前分支恢复最后一条可见消息的 timestamp；没有带有限数值时间戳的可见消息时移除条目。
 - `agent_start`：新一轮运行开始时清空计时数据。同一轮运行中的后续 agent 循环保留已耗时和平均值。
-- `context` 在 Pi 准备模型请求时开始记录样本。助手的 `message_start` 沿用当前样本，或在需要时新建样本。助手的 `message_end` 保存该样本的耗时。
-- 运行期间由 `turn_start`、`message_update`、`tool_execution_start`、`tool_execution_end` 刷新文本并重置 idle 计数。1s 定时器让已耗时和 idle 时长在长时间静默的工具调用期间继续增长。
+- `turn_start` 开始记录样本并重置 idle 计数；助手的 `message_start` 沿用当前样本或在需要时新建样本；助手的 `message_end` 在 `stopReason` 非 `error` / `aborted` 时保存该样本的耗时。
+- 运行期间由 `message_update`、`tool_execution_start`、`tool_execution_end` 重置 idle 计数，并在渲染文本发生变化时更新状态。1s 定时器让已耗时和 idle 时长在长时间静默的工具调用期间继续增长。
 - `agent_settled`：停止定时器并切换为 `✔ done <耗时> at <时刻>`；当 `event.aborted` 为 true 时改为 `✋ aborted <耗时> at <时刻>`。
 - `session_shutdown`：停止定时器并移除条目。
 
