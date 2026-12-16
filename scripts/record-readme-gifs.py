@@ -2,7 +2,7 @@
 """Record MixCode README showcase GIFs using asciinema + agg.
 
 Usage:
-  ./scripts/record-readme-gifs.py                 # record all 9 shots
+  ./scripts/record-readme-gifs.py                 # record all 10 shots
   ./scripts/record-readme-gifs.py vim             # record a single shot
   ./scripts/record-readme-gifs.py vim skill       # record selected shots
 
@@ -16,6 +16,7 @@ MIXCODE_GIF_SOURCE_AGENT_DIR / MIXCODE_GIF_OUT_DIR / PARALLEL
 Each shot below documents what the GIF demonstrates and how it is recorded:
 - multi-tab: workspace tabs + /color tab colors + Tab Jump (Ctrl+T) navigation
 - agents: Left from an agent tab to MixCode Agents overview, live preview, Ctrl+F filter, Home, and attach
+- tab-collab: @tab autocomplete + mpi ctl delegating a task to a peer tab and summarizing the reply
 - vim: history browsing in VIM mode
 - zen: zen mode hiding the tab bar, showing peer working/done markers
 - command-palette: Ctrl+P palette with fuzzy filter
@@ -87,6 +88,7 @@ PARALLEL = os.environ.get("PARALLEL", "1") == "1"
 SHOTS = sys.argv[1:] or [
     "multi-tab",
     "agents",
+    "tab-collab",
     "vim",
     "zen",
     "command-palette",
@@ -500,6 +502,56 @@ def drive_agents(label: str, session: str) -> None:
     time.sleep(1.2)
 
 
+def drive_tab_collab(label: str, session: str) -> None:
+    """@tab peer autocomplete + mpi ctl cross-tab delegation and reply summary.
+
+    Shows: typing "Ask @" opens the @ completion popup with Reviewer [tab],
+    Tab completes @Reviewer, submitting triggers Lead to drive Reviewer via
+    mpi ctl while Reviewer flips running (●) -> done (✓) on the tab bar and
+    Lead summarizes the open demo TODOs returned by Reviewer.
+    """
+    time.sleep(0.8)
+    clear_editor(label, session)
+    send_l(label, session, "Ask ")
+    time.sleep(0.5)
+    send_l(label, session, "@")
+    wait_pane(label, session, r"Reviewer.*\[tab\]", 10.0)
+    time.sleep(1.5)
+    send_l(label, session, "Rev")
+    time.sleep(0.8)
+    send_k(label, session, "Tab")
+    time.sleep(0.6)
+    send_l(
+        label,
+        session,
+        " to inspect todos.json via mpi ctl and list open items, then summarize briefly.",
+    )
+    time.sleep(0.9)
+    send_k(label, session, "Enter")
+
+    deadline = time.monotonic() + 120.0
+    peer_done = False
+    while time.monotonic() < deadline:
+        check_cancelled()
+        pane = capture(label, session)
+        top_bar = pane.splitlines()[0] if pane.splitlines() else ""
+        if "✓ Reviewer" in top_bar:
+            peer_done = True
+        normalized = " ".join(pane.lower().split())
+        has_todos = all(
+            item in normalized
+            for item in ("add delete command", "write a short readme")
+        )
+        lead_idle = "▌- Lead" in top_bar and "Describe your next change" in pane
+        if peer_done and has_todos and lead_idle:
+            time.sleep(2.5)
+            return
+        time.sleep(0.4)
+    raise TimeoutError(
+        "Error: Tab collaboration did not complete with Reviewer ✓ and todo summary"
+    )
+
+
 def drive_vim(label: str, session: str) -> None:
     """History browsing in VIM mode across a multi-screen transcript.
 
@@ -690,6 +742,7 @@ def drive_batch(label: str, session: str) -> None:
 DRIVERS = {
     "multi-tab": drive_multi_tab,
     "agents": drive_agents,
+    "tab-collab": drive_tab_collab,
     "vim": drive_vim,
     "zen": drive_zen,
     "command-palette": drive_command_palette,
@@ -812,10 +865,13 @@ def _run_shot_isolated(
 
     workdir = shot_tmp / "workdir"
     agent_dir = shot_tmp / "agent_dir"
+    bin_dir = shot_tmp / "bin"
     cast_file = shot_tmp / "record.cast"
     tmux_conf = shot_tmp / "tmux.conf"
     workdir.mkdir(parents=True, exist_ok=True)
     agent_dir.mkdir(parents=True, exist_ok=True)
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    link(bin_dir / "mpi", DIST_ENTRY)
 
     say(f"==> [{name}] Initializing workdir and agent config...")
     shutil.copytree(DEMO_SRC, workdir, dirs_exist_ok=True)
@@ -860,7 +916,7 @@ def _run_shot_isolated(
                 link(agent_dir / item, src)
         add_package(agent_dir / "settings.json", "npm:@tintinweb/pi-tasks")
 
-    cmd = env_command(agent_dir, extra_env)
+    cmd = env_command(agent_dir, bin_dir, extra_env)
     subprocess.run(
         [
             "tmux",
@@ -946,6 +1002,18 @@ def _run_shot_isolated(
         wait_pane(label, session, r"Reviewer ·", 8.0)
         clear_editor(label, session)
         time.sleep(0.4)
+    elif name == "tab-collab":
+        focus_agent(label, session)
+        submit_line(label, session, "/rename Lead")
+        wait_pane(label, session, r"Lead ·", 12.0)
+        submit_line(label, session, "/new-session Reviewer")
+        wait_pane(label, session, r"Reviewer ·", 20.0)
+        submit_line(label, session, "/color cyan")
+        time.sleep(0.4)
+        send_k(label, session, "S-Tab")
+        wait_pane(label, session, r"Lead ·", 8.0)
+        clear_editor(label, session)
+        time.sleep(0.5)
     elif name in ("vim", "inline-widget"):
         seed_chat(label, session, response_dir)
         clear_editor(label, session)
@@ -1142,7 +1210,9 @@ def add_package(path: pathlib.Path, pkg: str) -> None:
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
 
-def env_command(agent_dir: pathlib.Path, extra_env: str) -> str:
+def env_command(
+    agent_dir: pathlib.Path, bin_dir: pathlib.Path, extra_env: str
+) -> str:
     unset = " ".join(
         f"-u {p}"
         for p in (
@@ -1157,8 +1227,10 @@ def env_command(agent_dir: pathlib.Path, extra_env: str) -> str:
         )
     )
     extra = f" {extra_env}" if extra_env else ""
+    path_val = f"{bin_dir}:{os.environ.get('PATH', '')}"
     return (
         f"env {unset} "
+        f"PATH={shlex.quote(path_val)} "
         f"PI_CODING_AGENT_DIR={shlex.quote(str(agent_dir))} "
         "MPI_DISPLAY_MODEL='demo/model' "
         "MPI_DISPLAY_THINKING='Off' "

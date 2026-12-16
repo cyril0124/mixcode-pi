@@ -62,6 +62,10 @@ Run isolated agent sessions side by side in one terminal. Switch tabs with `Tab`
 
 Tabs communicate within the same `mpi` instance or across instances without stealing the keyboard. Mention `@tab` to autocomplete peer tabs and inject hidden reference context, or let an agent drive peers through `mpi status` and `mpi ctl` via the built-in `mpi-ctl` skill. See [Agent Tab collaboration](#agent-tab-collaboration) and [Instance Registry, `status`, and `ctl`](vendor/pi/docs/instance-registry.md).
 
+<p align="center">
+  <img src="assets/readme-tab-collab.gif" alt="Agent Tab collaboration with @tab and mpi ctl" width="900">
+</p>
+
 ### 3. Full Pi ecosystem & 24 built-in extensions
 
 Install community Pi packages directly through `mpi install` or `settings.json` (`packages`, e.g. `npm:@tintinweb/pi-tasks`), or use the 24 embedded `mpi-*` packages:

@@ -62,6 +62,10 @@ cd mixcode-pi
 
 同一实例或不同 `mpi` 实例的 Tab 之间可直接收发任务，不抢占前台键盘。在输入框用 `@tab` 补全同伴标签并注入隐藏引用上下文，或让 Agent 通过内置 `mpi-ctl` 技能调用 `mpi status` / `mpi ctl` 派活并读取回复。命令示例见[Agent Tab 协作](#agent-tab-协作)与[实例注册表、`status` 和 `ctl`](vendor/pi/docs/instance-registry.zh.md)。
 
+<p align="center">
+  <img src="assets/readme-tab-collab.gif" alt="Agent Tab 跨标签协作" width="900">
+</p>
+
 ### 3. Pi 生态兼容与 24 个内置扩展
 
 可用 `mpi install` 或 `settings.json` 中的 `packages` 直接安装社区扩展（如 `npm:@tintinweb/pi-tasks`），也可直接使用内置的 24 个 `mpi-*` 扩展：
