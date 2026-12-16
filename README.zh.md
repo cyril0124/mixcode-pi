@@ -2,27 +2,188 @@
 
 [English](README.md)
 
-MixCode 直接使用 [Pi fork](vendor/pi) 作为 CLI 与交互宿主。当前仓库负责单文件二进制的构建、安装，以及 [`pi-packages/`](pi-packages/) 中的 24 个内置扩展。Git 子模块锁定 fork 提交；仓库不再维护另一套宿主实现或 Pi 包补丁。
+基于固定版本 [Pi fork](vendor/pi) 的**多 Tab** 终端 AI 编程助手，打包为单个独立可执行文件，内置 [`pi-packages/`](pi-packages/) 中的 24 个第一方扩展。
+
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/cyril0124/mixcode-pi?style=for-the-badge" alt="License"></a>
+  <a href="package.json"><img src="https://img.shields.io/github/package-json/v/cyril0124/mixcode-pi?style=for-the-badge" alt="Version"></a>
+  <a href="https://bun.sh"><img src="https://img.shields.io/badge/build-Bun%20%2B%20Node-black?style=for-the-badge" alt="Build: Bun + Node"></a>
+  <a href="https://pi.dev"><img src="https://img.shields.io/badge/Pi-compatible-blue?style=for-the-badge" alt="Pi compatible"></a>
+</p>
+
+<p align="center">
+  <img src="assets/readme-multi-tab.gif" alt="MixCode Pi 多 Tab 工作台" width="900">
+</p>
+
+> **为什么用 MixCode Pi？**
+> 传统终端 AI 编程助手往往只能开一个会话：模型在写代码或跑测试时，终端被占死，没法同时排查问题、审查改动或并行开第二个任务。MixCode 把多 Tab 并发、Agent Tab 协作和完整的 Pi 扩展生态放进同一个可执行文件：多个 Agent 并行工作，Tab 之间直接派活，重启后恢复工作区布局，并直接安装社区 Pi 包（`npm:...`、自定义工具、挂件与命令）。
 
 ## 核心亮点
 
-- **只安装一个可执行文件。** `install.sh` 仅在所选 `bin/` 安装一个可执行文件（默认名为 `mpi`）；Bun、Node/npm 只在构建时需要。
-- **直接使用 fork 的多标签工作区。** Tab、会话、主题和批处理由固定版本的 fork 提供，不再运行另一套 UI。
-- **内置扩展。** 单文件内嵌 24 个 `mpi-*` 包、技能以及 fork 所需的文档、示例和运行资源。
-- **多标签页协作。** 支持 `@tab` 补全当前实例的其他标签页并注入隐藏引用上下文，配套内置 `mpi-ctl` 技能使用 `mpi status` / `mpi ctl`，并提供 `/copy-session-info` 复制当前会话信息到剪贴板。[详情](pi-packages/mpi-ctl/README.zh.md)。
-- **Codex 中转 provider。** 使用本地 Codex 凭据，为中转服务的 Codex 风格端点提供 `codex-relay` provider。[配置](pi-packages/mpi-codex-relay/README.zh.md)。
-- **路径选择器。** 用 `/fzf` 在光标处插入文件或目录的相对路径。[用法](pi-packages/mpi-fzf/README.zh.md)。
-- **提示词历史。** `/prompt-history` 搜索时实时为匹配文字加底色。[用法](pi-packages/mpi-prompt-history/README.zh.md)。
-- **嵌套工具调用转录。** `/transcript chatlog` 显示 `codemode` 等工具内部已记录的调用。[详情](pi-packages/mpi-transcript/README.zh.md#嵌套工具调用)。
-- **循环防护。** 正常分页读取、成功编辑写入、新搜索目标及产出新结果的调用保持安静；无进展的重复调用序列会收到提醒。[详情](pi-packages/mpi-stuck-guard/README.zh.md#doom-loop)。
-- **助手响应计时。** footer 显示整次运行耗时与本轮每条助手消息的实时平均响应耗时。[详情](pi-packages/mpi-working-timer/README.zh.md)。
-- **推理速度状态行。** 默认在状态行显示每轮 `tok/s` 与 `TTFT`，支持通过 `/tps` 和 `mpi-tps.json` 自选并排序 `stall`、`duration`、`tokens`、`cost`。[详情](pi-packages/mpi-tps/README.zh.md)。
-- **外部会话同步。** 轮询检测当前会话文件的外部写入，支持用 `/session-sync` 手动重载或按会话定时自动同步。[详情](pi-packages/mpi-session-sync/README.zh.md)。
-- **系统提示词与工具检查。** 用 `/system-prompt` 和 `/system-tools` 查看实际生效的系统提示词、已启用工具定义及 token 占比。[详情](pi-packages/mpi-system-inspect/README.zh.md)。
+- **单文件安装。** `install.sh` 只在 `<prefix>/bin/` 安装一个可执行文件（默认名为 `mpi`）；Bun 和 Node/npm 仅在构建时需要，运行时无外部依赖。
+- **直接使用 fork 的多 Tab 工作区。** Tab、MixCode Home、会话、主题与批处理全部由锁定的 [Pi fork](vendor/pi) 原生提供，不再维护第二套宿主 UI。
+- **多标签页协作。** 支持 `@tab` 补全存活的同伴标签页并注入隐藏引用上下文，配合 `mpi status` / `mpi ctl` 跨 Tab 或跨实例通信，并提供 `/copy-session-info` 复制当前会话摘要。[详情](pi-packages/mpi-ctl/README.zh.md)。
+- **内置 24 个第一方扩展。** 单文件内嵌全部 `mpi-*` 扩展（同样兼容原生 [Pi](https://pi.dev)）、配套 Skill 以及 fork 的运行期文档与示例。
+- **Zen 专注模式与灵活挂件布局。** 可隐藏顶部 Tab 栏并在分割线保留后台状态标记，也支持把扩展挂件放进对话流尾部或右侧分栏。
+- **终端优先交互。** 全屏窗口化对话与鼠标划选复制、Vim 对话浏览、`Ctrl+P` 命令面板、`$skill` / `@file` / `@tab` 补全以及 `/fzf` 路径插入。
+- **声明式 Batch 自动化。** 用 Lua 或 TypeScript 一次拉起整队 Agent Tab 并分发任务，支持 `--batch-dry-run` 预演校验。
+- **运行诊断与控制。** [`/tps`](pi-packages/mpi-tps/README.zh.md) 显示每轮推理速度（`tok/s`、`TTFT`、`stall`、`cost`）；[`mpi-working-timer`](pi-packages/mpi-working-timer/README.zh.md) 统计整次运行与单条回复平均耗时；[`/session-sync`](pi-packages/mpi-session-sync/README.zh.md) 检测外部会话写入并重载；[`/system-prompt` 与 `/system-tools`](pi-packages/mpi-system-inspect/README.zh.md) 检查生效提示词和工具 token 占比；[`/transcript chatlog`](pi-packages/mpi-transcript/README.zh.md#嵌套工具调用) 查看嵌套工具调用；[`mpi-stuck-guard`](pi-packages/mpi-stuck-guard/README.zh.md#doom-loop) 防护无进展循环调用。
 
-## 安装
+---
 
-在包含 `vendor/pi` 子模块的当前检出中运行：
+## 快速开始
+
+构建需要 Bun、Node.js >= 22.19 和 npm（运行时不需要）：
+
+```sh
+git clone --recurse-submodules https://github.com/cyril0124/mixcode-pi.git
+cd mixcode-pi
+./install.sh
+~/.local/bin/mpi
+```
+
+如果克隆时未加 `--recurse-submodules`，先执行 `git submodule update --init vendor/pi` 再运行 `./install.sh`。确认 `~/.local/bin` 已加入 `PATH`。后续升级执行 `git pull && git submodule update --init vendor/pi && ./install.sh`。
+
+模型与凭据复用 Pi 标准目录（`PI_CODING_AGENT_DIR`，默认 `~/.pi/agent`）下的 `models.json` 与 `auth.json`。内置 provider 可在程序内执行 `/login`（或命令行 `mpi auth`）登录，已有 Pi 配置可直接使用。
+
+---
+
+## 核心特性
+
+### 1. 多 Tab 工作区与 MixCode Home
+
+在同一终端并行运行多个独立 Agent 会话：`Tab` / `Shift+Tab` 轮切，`Ctrl+T` 打开模糊跳转面板，`/color` 给标签着色；在空输入框按 `Left` 可进入 **Agents 总览页**，集中查看全局 `Board` 状态条、`Working` / `Completed` / `Idle` 分组、上下文用量与实时对话预览（再按 `Left` 返回 MixCode Home，`↑`/`↓` 切换预览，`Ctrl+F` 仅看非空闲标签，`Enter` 切入选中 Agent）。标签布局、标题、颜色与未读标记跨重启持久保存。详见 [Agent Tabs](vendor/pi/docs/tabs.zh.md)、[MixCode Home](vendor/pi/docs/home.zh.md)。
+
+<p align="center">
+  <img src="assets/readme-agents.gif" alt="MixCode Agents 总览页" width="900">
+</p>
+
+### 2. Agent Tab 协作
+
+同一实例或不同 `mpi` 实例的 Tab 之间可直接收发任务，不抢占前台键盘。在输入框用 `@tab` 补全同伴标签并注入隐藏引用上下文，或让 Agent 通过内置 `mpi-ctl` 技能调用 `mpi status` / `mpi ctl` 派活并读取回复。命令示例见[Agent Tab 协作](#agent-tab-协作)与[实例注册表、`status` 和 `ctl`](vendor/pi/docs/instance-registry.zh.md)。
+
+### 3. Pi 生态兼容与 24 个内置扩展
+
+可用 `mpi install` 或 `settings.json` 中的 `packages` 直接安装社区扩展（如 `npm:@tintinweb/pi-tasks`），也可直接使用内置的 24 个 `mpi-*` 扩展：
+
+- [`mpi-auto-rename`](pi-packages/mpi-auto-rename/README.zh.md)：根据上下文自动生成会话标题（`/auto-rename`）。
+- [`mpi-bash`](pi-packages/mpi-bash/README.zh.md)：为 Bash 工具设置默认超时，长命令自动转入后台并在结束后通知，配套 `/bash-jobs` 查看日志。
+- [`mpi-batch-skill`](pi-packages/mpi-batch-skill/README.zh.md)：编写与校验 Batch 脚本的内置技能（`$mpi-batch`、`/skill:mpi-batch`）。
+- [`mpi-codex-relay`](pi-packages/mpi-codex-relay/README.zh.md)：使用本地 Codex 凭据接入中转服务的 Codex 风格端点（`codex-relay` provider）。
+- [`mpi-command-router`](pi-packages/mpi-command-router/README.zh.md)：通过按次注入的 `PATH` 包装器，将指定 Bash 命令路由到自定义脚本或程序。
+- [`mpi-cron`](pi-packages/mpi-cron/README.zh.md)：按目录管理定时提示，附带编辑器停靠挂件（`cron` 工具、`/cron`）。
+- [`mpi-ctl`](pi-packages/mpi-ctl/README.zh.md)：`@tab` 补全、隐藏引用上下文、内置 `mpi-ctl` 协作技能（`mpi status` / `mpi ctl`）及 `/copy-session-info`。
+- [`mpi-diff-viewer`](pi-packages/mpi-diff-viewer/README.zh.md)：终端 Diff 查看器，支持行级批注与结构化跟进提示（`/diff`）。
+- [`mpi-fzf`](pi-packages/mpi-fzf/README.zh.md)：用 `/fzf` 在光标处插入文件或目录的相对路径。
+- [`mpi-goal`](pi-packages/mpi-goal/README.zh.md)：长任务目标追踪，支持渐进式工具加载与执行预算。
+- [`mpi-herdr-report`](pi-packages/mpi-herdr-report/README.zh.md)：向 Herdr 窗格上报运行、空闲与阻塞状态（`HERDR_ENV=1`）。
+- [`mpi-loop`](pi-packages/mpi-loop/README.zh.md)：周期性重复调度提示词，支持冲突策略（`/loop 5m /review`）。
+- [`mpi-model-attach`](pi-packages/mpi-model-attach/README.zh.md)：按当前模型增删 Skill 并加载额外扩展（`/model-attach`）。
+- [`mpi-permission`](pi-packages/mpi-permission/README.zh.md)：细粒度 `allow` / `ask` / `deny` 工具调用权限规则（`/permission`）。
+- [`mpi-prompt-history`](pi-packages/mpi-prompt-history/README.zh.md)：提示词历史记录与交互浏览器，正则搜索实时高亮匹配文本（`/prompt-history`，`Ctrl+G` 切换范围）。
+- [`mpi-session-sync`](pi-packages/mpi-session-sync/README.zh.md)：轮询当前会话文件的外部写入，支持手动重载或定时自动同步（`/session-sync`）。
+- [`mpi-skill-refs`](pi-packages/mpi-skill-refs/README.zh.md)：行内 `$skill` 模糊补全与提示词展开。
+- [`mpi-stuck-guard`](pi-packages/mpi-stuck-guard/README.zh.md)：拦截超大递归搜索，识别无进展重复调用、Provider 流停滞和反复参数校验失败（`/stuck-guard`）。
+- [`mpi-system-inspect`](pi-packages/mpi-system-inspect/README.zh.md)：查看实际生效的系统提示词、已启用工具定义及 token 占比（`/system-prompt`、`/system-tools`）。
+- [`mpi-tool-display`](pi-packages/mpi-tool-display/README.zh.md)：工具调用与思考块的紧凑分组渲染。
+- [`mpi-tool-toggle`](pi-packages/mpi-tool-toggle/README.zh.md)：按需对模型隐藏或恢复指定工具（`/tool-toggle`）。
+- [`mpi-tps`](pi-packages/mpi-tps/README.zh.md)：状态行展示可配置的每轮推理指标（默认 `tok/s` 与 `TTFT`，可选 `stall`、`duration`、`tokens`、`cost`），支持 `/tps` 与 `mpi-tps.json`。
+- [`mpi-transcript`](pi-packages/mpi-transcript/README.zh.md)：用 nvim、vim 或内置查看器查看实际上下文、含嵌套工具调用的对话记录、Thinking 与最新回复（`/transcript`）。
+- [`mpi-working-timer`](pi-packages/mpi-working-timer/README.zh.md)：在 footer 显示本次运行耗时与每条助手消息的实时平均响应耗时。
+
+<p align="center">
+  <img src="assets/readme-right-widget.gif" alt="扩展侧栏" width="900">
+</p>
+
+### 4. 内联、停靠与右侧分栏挂件
+
+扩展挂件默认渲染在对话流尾部（随滚动移出或回到视野），可通过 `/toggle-inline-widgets` 按标签页切回输入框上方固定停靠，或用 `/widgets` 折叠与展开。空输入框按 `Right` 可将所有挂件切到可调宽度的右侧分栏。详见[内联挂件](vendor/pi/docs/inline-widgets.zh.md)、[挂件布局与侧边栏](vendor/pi/docs/widget-layout.zh.md)。
+
+<p align="center">
+  <img src="assets/readme-inline-widget.gif" alt="内联挂件模式" width="900">
+</p>
+
+### 5. Vim 模式对话浏览
+
+将全屏对话流切为只读模态视图：`j`/`k` 滚动、`Ctrl+U` / `Ctrl+D` 翻页、`gg`/`G` 跳至首尾，`Right` / `Shift+Right` 配合右下角 `User Messages` 预览面板在用户提问间跳转。使用 `/vim` 或空队列时连按 `Ctrl+U`、`u` 进入，`q` 退出。详见 [Vim 模式](vendor/pi/docs/vim-mode.zh.md)。
+
+<p align="center">
+  <img src="assets/readme-vim.gif" alt="Vim 模式" width="900">
+</p>
+
+### 6. Zen 专注模式与后台状态标记
+
+`/toggle-zen-mode` 隐藏顶部 Tab 栏。后台非空闲标签会在顶部分割线左侧显示紧凑状态标记（`⠋ ⠙ ⠹` 运行、`?` 等待输入、`✓` 完成未读、`×` 报错），隐藏 Tab 栏后仍可用 `Ctrl+T` 切换标签。详见 [Zen 模式](vendor/pi/docs/zen-mode.zh.md)。
+
+<p align="center">
+  <img src="assets/readme-zen.gif" alt="Zen 模式" width="900">
+</p>
+
+### 7. 行内 Skill 引用与补全
+
+在输入框中键入 `$` 即可模糊补全项目、全局及已安装包提供的 Skill，提交时自动展开对应说明。设置 `MPI_PROJECT_SKILLS_ONLY=1`（以及 `MIXCODE_PROJECT_SKILLS_ONLY=1` 限制 `$` 扫描）可将 Skill 范围锁定在当前工作目录内。详见 [`mpi-skill-refs`](pi-packages/mpi-skill-refs/README.zh.md)、[Skill 隔离](vendor/pi/docs/skill-isolation.zh.md)。
+
+<p align="center">
+  <img src="assets/readme-skill.gif" alt="Skill 引用" width="900">
+</p>
+
+### 8. 命令面板
+
+按 `Ctrl+P` 模糊检索并执行内置命令、扩展命令、Skill 命令和提示词模板，执行完毕后保留输入框原有草稿。详见[命令面板与退出确认](vendor/pi/docs/command-palette.zh.md)。
+
+<p align="center">
+  <img src="assets/readme-command-palette.gif" alt="Command Palette" width="900">
+</p>
+
+### 9. Batch 批量自动化
+
+用一个 Lua 或 TypeScript 脚本批量打开多个 Agent Tab，各自指定工作目录、模型、思考档位以及单条或多轮 `prompts`。在交互界面内执行 `/batch script.ts -- <args>`，或通过命令行 `mpi --batch script.ts -- <args>` 启动。先用 `--batch-dry-run` 打印执行计划并校验，不启动 TUI 也不写状态：
+
+```sh
+$ mpi --batch examples/batch/monorepo.ts --batch-dry-run -- packages/core packages/cli
+Batch dry-run: 3 request(s)
+1. name=core-lint thinking=low workdir=packages/core
+   prompt: Run lint and typecheck for the `core` package. Fix all errors without changing behavior.
+2. name=cli-lint thinking=low workdir=packages/cli
+   prompt: Run lint and typecheck for the `cli` package. Fix all errors without changing behavior.
+3. name=summary
+   prompt: Summarize lint results across 2 package(s) in /repo.
+```
+
+[`examples/batch/`](examples/batch/) 目录下提供 14 个可直接运行的示例脚本。详见 [Batch 脚本](vendor/pi/docs/batch-scripts.zh.md)。
+
+<p align="center">
+  <img src="assets/readme-batch.gif" alt="Batch 批量自动化" width="900">
+</p>
+
+---
+
+## 常用快捷键
+
+常用键位速查，完整绑定与自定义方式见应用内 `/hotkeys` 或[快捷键文档](vendor/pi/docs/keybindings.zh.md)：
+
+| 快捷键 | 作用域 | 动作 | 说明 |
+| --- | --- | --- | --- |
+| `Tab` / `Shift+Tab` | 全局 | 下一个 / 上一个 Tab | 在 `[Home, ...agents]` 间轮切；Zen 模式下屏蔽（改用 `Ctrl+T`）。 |
+| `Ctrl+P` | 全局 | 命令面板 | 模糊检索并执行 Slash 命令。 |
+| `Ctrl+T` | 全局 | Tab 跳转面板 | 搜索跳转至任意打开的标签页，`Ctrl+F` 过滤非空闲标签。 |
+| `Ctrl+Q` | 全局 | 退出确认 | 确认后退出（Windows/WSL 下为 `Ctrl+Shift+Q`）。 |
+| `Ctrl+U` | 输入框 / 队列 | 取出队列 / 进入 Vim | 有排队消息时取出编辑（双队列非空时按 `s`/`f` 选择）；无排队消息时预备进入 Vim（按 `u` 确认）。 |
+| `Alt+T` | 全局 | 切换思考档位 | 循环切换思考等级（原 `Shift+Tab` 已改绑为切换上一个 Tab）。 |
+| `Left` | 空输入框 | Home / Agents | 从 Agent 标签打开 Agents 总览，或从 Agents 返回 MixCode Home。 |
+| `Right` | 空输入框 | 扩展侧边栏 | 展开或收起右侧扩展挂件分栏。 |
+| `Escape` | 全局 | 智能返回 | 关闭浮层或提示条，或在运行中中断当前回合。 |
+| `!` | 编辑器 | Bash 命令 | 直接在输入框执行单行 Shell 命令。 |
+| `$` | 编辑器 | Skill 补全 | 通过 `mpi-skill-refs` 补全项目、全局与包内 Skill。 |
+| `@` | 编辑器 | 文件 / Tab 补全 | 补全工作区文件路径与存活同伴标签标题。 |
+
+---
+
+## 安装与开发
+
+### 安装独立可执行文件
+
+在包含 `vendor/pi` 子模块的检出目录中执行：
 
 ```sh
 git submodule update --init vendor/pi
@@ -30,20 +191,87 @@ git submodule update --init vendor/pi
 ~/.local/bin/mpi
 ```
 
-可用 `./install.sh --prefix /自定义目录` 安装到 `/自定义目录/bin/mpi`；加上 `--name custom-mpi` 则安装到 `/自定义目录/bin/custom-mpi`。该选项只更改文件名，不更改程序内部的 `mpi` 标识。需要改用其他本地 Pi fork 目录时，可通过环境变量 `VENDOR_PI=/path/to/pi` 指定，默认使用 `vendor/pi`。构建需要 Bun、Node.js >= 22.19 和 npm。每次构建 fork 都需联网刷新模型目录，刷新失败则停止构建。装好的二进制不依赖源码目录，也不用在旁边放资源文件。Linux 启动时将运行资源解包到 `$XDG_CACHE_HOME/mpi/tmp/mixcode-pi-*`（未设置或不是绝对路径时默认 `~/.cache/mpi/tmp/mixcode-pi-*`），正常退出会删除本次随机子目录；macOS 和 Windows 仍使用系统临时目录。内置扩展与 fork 专用文档分别保存在 Pi agent 目录（`PI_CODING_AGENT_DIR`，默认 `~/.pi/agent`）下的 `extensions/` 和 `mixcode-docs/`；coding-agent 文档及示例只解包到每次启动的运行目录，退出后清理。
+- `./install.sh --prefix /自定义目录` 安装到 `/自定义目录/bin/mpi`。
+- `--name custom-mpi` 安装到 `/自定义目录/bin/custom-mpi`（仅改文件名，不改程序内部的 `mpi` 标识）。
+- `VENDOR_PI=/path/to/pi ./install.sh` 改用指定的本地 Pi fork 目录替代 `vendor/pi`。
 
-## 本地开发
+每次构建 fork 都需联网刷新并校验模型目录，刷新失败则停止构建。安装后的可执行文件不依赖源码目录或外部资源文件。Linux 启动时将运行资源解包到 `$XDG_CACHE_HOME/mpi/tmp/mixcode-pi-*`（未设置或非绝对路径时默认 `~/.cache/mpi/tmp/mixcode-pi-*`），正常退出自动清理本次临时目录；macOS 和 Windows 使用系统临时目录。内置扩展与 fork 专用文档保存在 `PI_CODING_AGENT_DIR`（默认 `~/.pi/agent`）下的 `extensions/` 和 `mixcode-docs/`。
+
+### 本地开发与发布
 
 ```sh
 git submodule update --init vendor/pi
 ./run.sh
 ```
 
-`run.sh` 在输入变更后构建 fork 并重编本地二进制。开发运行和安装仅在 fork 锁文件校验和与上次成功安装一致时复用依赖。`bun run check` 执行构建、类型检查、Lint、扩展测试。`release.sh` 生成指定平台的单文件可执行程序。更新 Pi 时，先更新 fork 仓库，再更新这里锁定的子模块提交，不再修补当前仓库中的 registry 包。
+- `./run.sh` 在输入变更后增量构建 fork 与本地二进制（`dist/mpi`），并在锁文件校验和一致时复用已安装的 fork 依赖。
+- `bun run check` 执行完整构建、刷新本地 SDK 依赖、类型检查、Lint 与扩展测试。
+- `./release.sh` 交叉编译各平台单文件可执行程序（见 `./release.sh --help` 与 [`.github/workflows/release.yml`](.github/workflows/release.yml)）。
+- 升级 Pi 时，先更新 fork 仓库再推进这里的 `vendor/pi` 子模块提交，不在本仓库修补 registry 包。
 
-## 功能与资料
+---
 
-- [fork 的功能与命令](vendor/pi/docs/README.zh.md)说明实际宿主行为。
-- [内置扩展](pi-packages/)各自带包清单，并按需提供 README 和 Skill 说明。
+## 常用命令行用法
 
-旧宿主实现可从 `master` 分支的 Git 历史中查阅，但不再位于此分支的运行目录。
+```sh
+mpi                             # 在当前目录启动交互界面
+mpi --batch script.ts -- arg1   # 执行批处理脚本（.lua 或 .ts）
+mpi --batch script.ts --batch-dry-run
+mpi --print "..."               # 非交互模式执行单次提示
+mpi --list-models               # 列出可用模型后退出
+mpi status                      # 查看运行中的实例与 Tab 状态
+mpi ctl --help                  # 控制存活实例或指定 Tab
+mpi auth --help                 # 管理 provider 凭据
+mpi mcp --help                  # 管理 MCP 服务器
+```
+
+## Agent Tab 协作
+
+Agent Tab 可通过权限为 `0600` 的 Unix socket，使用 `mpi status` / `mpi ctl` 驱动当前或其它存活 `mpi` 实例：向同伴 Tab 发送提示词或 Slash 命令（不抢焦点）、等待完成并读取回复；跨实例时指定 `--pid` 或 `--workdir`。
+
+```sh
+mpi status --json
+mpi ctl --tab Agent-01 send-prompt '/compact'
+mpi ctl --workdir ~/other-proj --tab Reviewer send-prompt 'review the diff'
+mpi ctl --tab Agent-01 wait && mpi ctl --tab Agent-01 last-message
+```
+
+完整技能说明见 [`pi-packages/mpi-ctl/skills/mpi-ctl/SKILL.md`](pi-packages/mpi-ctl/skills/mpi-ctl/SKILL.md)（运行时安装于 `<agentDir>/extensions/mpi-ctl/skills/mpi-ctl/SKILL.md`）。设计受 [Herdr](https://herdr.dev) 启发。
+
+---
+
+## 文档导航
+
+宿主行为文档位于 [`vendor/pi/docs/`](vendor/pi/docs/README.zh.md)，扩展行为文档位于各自 [`pi-packages/`](pi-packages/) 子目录。
+
+- [Fork 文档总览](vendor/pi/docs/README.zh.md)
+- [Agent Tabs（多标签页）](vendor/pi/docs/tabs.zh.md)
+- [MixCode Home](vendor/pi/docs/home.zh.md)
+- [快捷键](vendor/pi/docs/keybindings.zh.md)
+- [命令面板与退出确认](vendor/pi/docs/command-palette.zh.md)
+- [Vim 模式](vendor/pi/docs/vim-mode.zh.md)
+- [Zen 模式](vendor/pi/docs/zen-mode.zh.md)
+- [内联挂件](vendor/pi/docs/inline-widgets.zh.md)
+- [挂件布局与侧边栏](vendor/pi/docs/widget-layout.zh.md)
+- [窗口化对话](vendor/pi/docs/windowed-transcript.zh.md)与[鼠标划选](vendor/pi/docs/mouse-selection.zh.md)
+- [输入卡片](vendor/pi/docs/input-dock.zh.md)、[图标](vendor/pi/docs/icons.zh.md)与[思考尾部预览](vendor/pi/docs/thinking-tail-preview.zh.md)
+- [控制台历史](vendor/pi/docs/console-history.zh.md)与[Provider 错误诊断](vendor/pi/docs/provider-errors.zh.md)
+- [Batch 脚本](vendor/pi/docs/batch-scripts.zh.md)
+- [Skill 隔离](vendor/pi/docs/skill-isolation.zh.md)
+- [实例注册表、`status` 和 `ctl`](vendor/pi/docs/instance-registry.zh.md)
+- [Herdr 窗格状态上报](vendor/pi/docs/herdr.zh.md)
+- [与上游 Pi 的差异](vendor/pi/docs/upstream-drift.zh.md)
+
+旧版源码构建与已移除的宿主实现保留在 `master` 分支的 Git 历史中。
+
+---
+
+## 关于本项目
+
+这是一个由 AI 参与开发并日常用于开发 `mpi` 本身的项目。如果你只对独立扩展感兴趣，可以直接查看 [`pi-packages/`](pi-packages/)，所有 `mpi-*` 包在原生 [Pi](https://pi.dev) 上也能使用。
+
+本项目基于 [MIT License](LICENSE) 开源。
+
+## 致谢
+
+- [Pi](https://pi.dev)（Mario Zechner，[earendil-works/pi](https://github.com/earendil-works/pi)）。MixCode 构建在 Pi 的 Agent 内核、扩展系统与 TUI 工具链（`pi-coding-agent`、`pi-tui`、`pi-ai`、`pi-agent-core`）之上。

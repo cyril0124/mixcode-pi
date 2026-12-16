@@ -2,25 +2,186 @@
 
 [中文文档](README.zh.md)
 
-MixCode runs the [Pi fork](vendor/pi) as its CLI and interactive host. This repository owns the single-binary build, installer, and 24 built-in extensions in [`pi-packages/`](pi-packages/). The fork revision is pinned by the Git submodule; this repository no longer carries a second host implementation or Pi package patches.
+A **multi-tab**, terminal-native AI coding agent powered by the pinned [Pi fork](vendor/pi), packaged as a single standalone executable with 24 built-in extensions in [`pi-packages/`](pi-packages/).
+
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/cyril0124/mixcode-pi?style=for-the-badge" alt="License"></a>
+  <a href="package.json"><img src="https://img.shields.io/github/package-json/v/cyril0124/mixcode-pi?style=for-the-badge" alt="Version"></a>
+  <a href="https://bun.sh"><img src="https://img.shields.io/badge/build-Bun%20%2B%20Node-black?style=for-the-badge" alt="Build: Bun + Node"></a>
+  <a href="https://pi.dev"><img src="https://img.shields.io/badge/Pi-compatible-blue?style=for-the-badge" alt="Pi compatible"></a>
+</p>
+
+<p align="center">
+  <img src="assets/readme-multi-tab.gif" alt="MixCode Pi multi-tab workspace" width="900">
+</p>
+
+> **Why MixCode Pi?**
+> Standard terminal AI coding agents lock your terminal to one session; you cannot explore, review, or run parallel tasks while a model is working. MixCode brings fork-native multi-tab concurrency, Agent Tab collaboration, and full Pi package compatibility into one binary: run multiple agents side by side, send work between tabs, persist layouts across restarts, and load the full Pi ecosystem (`npm:...`, custom tools, widgets, and commands).
 
 ## Highlights
 
-- **One installed executable.** `install.sh` places one executable (named `mpi` by default) in the selected `bin/` directory; Bun and Node/npm are build dependencies, not runtime requirements.
-- **Fork-native multi-tab workspace.** Tabs, sessions, themes, and batch execution run in the pinned fork rather than a separate UI.
-- **Built-in extensions.** The executable embeds 24 `mpi-*` packages, their skills, and the fork's runtime documentation, examples, and assets.
-- **Agent tab collaboration.** `@tab` mentions autocomplete live peer tabs and inject hidden reference context paired with the built-in `mpi-ctl` skill for `mpi status` / `mpi ctl`, plus `/copy-session-info` to copy the current session summary to the clipboard. [Details](pi-packages/mpi-ctl/README.md).
-- **Codex relay provider.** Adds the `codex-relay` provider for a relay's Codex-style endpoint using local Codex credentials. [Setup](pi-packages/mpi-codex-relay/README.md).
-- **Path picker.** Use `/fzf` to insert a relative file or directory path at the cursor. [Usage](pi-packages/mpi-fzf/README.md).
-- **Prompt history.** `/prompt-history` adds a highlight background to matching text as you search. [Usage](pi-packages/mpi-prompt-history/README.md).
-- **Nested tool transcript.** `/transcript chatlog` shows recorded calls made inside `codemode` and other tools. [Details](pi-packages/mpi-transcript/README.md#nested-tool-calls).
-- **Loop protection.** Normal read pagination, successful edits/writes, new search targets, and distinct outputs stay quiet; repeated non-progressing call sequences receive advisory reminders. [Details](pi-packages/mpi-stuck-guard/README.md#doom-loop).
-- **Assistant response timing.** The footer shows elapsed run time and a live average response time per assistant message in the current run. [Details](pi-packages/mpi-working-timer/README.md).
-- **Inference speed statusline.** Shows configurable per-turn metrics (`tok/s` and `TTFT` by default, plus optional `stall`, `duration`, `tokens`, and `cost`) via `/tps` and `mpi-tps.json`. [Details](pi-packages/mpi-tps/README.md).
-- **External session sync.** Polls the active session file for external writes and reloads it on demand or on a per-session auto-sync timer with `/session-sync`. [Details](pi-packages/mpi-session-sync/README.md).
-- **System prompt & tool inspection.** Inspect the effective system prompt and active tool definitions with token breakdowns via `/system-prompt` and `/system-tools`. [Details](pi-packages/mpi-system-inspect/README.md).
+- **Single standalone executable.** `install.sh` installs one executable (named `mpi` by default) in `<prefix>/bin/`; Bun and Node/npm are build-only prerequisites, not runtime dependencies.
+- **Fork-native multi-tab workspace.** Tabs, MixCode Home, sessions, themes, and batch execution run directly in the pinned [Pi fork](vendor/pi) rather than a separate UI layer.
+- **Agent Tab collaboration.** `@tab` mentions autocomplete live peer tabs and inject hidden reference context paired with `mpi status` / `mpi ctl`, plus `/copy-session-info` to copy the current session summary. [Details](pi-packages/mpi-ctl/README.md).
+- **24 built-in extensions.** Embeds first-party `mpi-*` packages (also usable on plain [Pi](https://pi.dev)), their bundled skills, and the fork's runtime docs and examples.
+- **Zen & inline widget modes.** Hide the tab bar while keeping live peer status markers on the top rule, or render widgets inline in the chat tail or right-hand side panel.
+- **Terminal-first navigation.** Fullscreen windowed transcript with mouse selection, Vim transcript navigation, `Ctrl+P` command palette, `$skill` / `@file` / `@tab` autocomplete, and `/fzf` path insertion.
+- **Declarative batch automation.** Open and dispatch a fleet of agent tabs from Lua or TypeScript scripts, with `--batch-dry-run` validation.
+- **Runtime diagnostics & controls.** Per-turn inference speed (`tok/s`, `TTFT`, `stall`, `cost`) via [`/tps`](pi-packages/mpi-tps/README.md), footer elapsed and average response timing via [`mpi-working-timer`](pi-packages/mpi-working-timer/README.md), external session reload via [`/session-sync`](pi-packages/mpi-session-sync/README.md), system prompt/tool inspection via [`/system-prompt` and `/system-tools`](pi-packages/mpi-system-inspect/README.md), nested tool transcripts via [`/transcript chatlog`](pi-packages/mpi-transcript/README.md#nested-tool-calls), and loop protection via [`mpi-stuck-guard`](pi-packages/mpi-stuck-guard/README.md#doom-loop).
 
-## Install
+---
+
+## Quick start
+
+Requires Bun, Node.js >= 22.19, and npm to build (not at runtime):
+
+```sh
+git clone --recurse-submodules https://github.com/cyril0124/mixcode-pi.git
+cd mixcode-pi
+./install.sh
+~/.local/bin/mpi
+```
+
+If cloned without `--recurse-submodules`, run `git submodule update --init vendor/pi` before `./install.sh`. Ensure `~/.local/bin` is on your `PATH`. Upgrade via `git pull && git submodule update --init vendor/pi && ./install.sh`.
+
+Models and credentials share Pi's standard config under `PI_CODING_AGENT_DIR` (`~/.pi/agent` by default): `models.json` and `auth.json`. Run `/login` (or `mpi auth`) to authenticate built-in providers; an existing Pi setup works as-is.
+
+---
+
+## Key features
+
+### 1. Multi-tab workspaces & MixCode Home
+
+Run isolated agent sessions side by side in one terminal. Switch tabs with `Tab` / `Shift+Tab`, jump by fuzzy filter with `Ctrl+T`, color tabs with `/color`, and press `Left` on an empty composer to open the **Agents** overview — showing live `Board` counts, `Working` / `Completed` / `Idle` groups, token usage, and conversation previews for every open agent (press `Left` again for MixCode Home, `↑`/`↓` to browse, `Ctrl+F` to filter non-idle agents, and `Enter` to attach). Tab layouts, titles, colors, and unread badges persist across restarts. Reference: [Agent Tabs](vendor/pi/docs/tabs.md), [MixCode Home](vendor/pi/docs/home.md).
+
+<p align="center">
+  <img src="assets/readme-agents.gif" alt="MixCode Agents overview" width="900">
+</p>
+
+### 2. Agent Tab collaboration
+
+Tabs communicate within the same `mpi` instance or across instances without stealing the keyboard. Mention `@tab` to autocomplete peer tabs and inject hidden reference context, or let an agent drive peers through `mpi status` and `mpi ctl` via the built-in `mpi-ctl` skill. See [Agent Tab collaboration](#agent-tab-collaboration) and [Instance Registry, `status`, and `ctl`](vendor/pi/docs/instance-registry.md).
+
+### 3. Full Pi ecosystem & 24 built-in extensions
+
+Install community Pi packages directly through `mpi install` or `settings.json` (`packages`, e.g. `npm:@tintinweb/pi-tasks`), or use the 24 embedded `mpi-*` packages:
+
+- [`mpi-auto-rename`](pi-packages/mpi-auto-rename/README.md): Context-derived session titles (`/auto-rename`).
+- [`mpi-bash`](pi-packages/mpi-bash/README.md): Default bash timeout, foreground window that auto-detaches long commands to the background with completion notices, and `/bash-jobs`.
+- [`mpi-batch-skill`](pi-packages/mpi-batch-skill/README.md): Bundled skill for authoring and validating batch scripts (`$mpi-batch`, `/skill:mpi-batch`).
+- [`mpi-codex-relay`](pi-packages/mpi-codex-relay/README.md): Adds the `codex-relay` provider for a relay's Codex-style endpoint using local Codex credentials.
+- [`mpi-command-router`](pi-packages/mpi-command-router/README.md): Routes selected Bash command names to configured executables or scripts through per-call `PATH` wrappers.
+- [`mpi-cron`](pi-packages/mpi-cron/README.md): Per-directory scheduled prompts with an editor dock widget (`cron` tool, `/cron`).
+- [`mpi-ctl`](pi-packages/mpi-ctl/README.md): `@tab` peer autocomplete, hidden reference context, built-in `mpi-ctl` skill (`mpi status` / `mpi ctl`), and `/copy-session-info`.
+- [`mpi-diff-viewer`](pi-packages/mpi-diff-viewer/README.md): In-terminal visual diff viewer with line-level review comments and structured follow-up prompts (`/diff`).
+- [`mpi-fzf`](pi-packages/mpi-fzf/README.md): Interactive path picker that inserts a relative file or directory path at the cursor (`/fzf`).
+- [`mpi-goal`](pi-packages/mpi-goal/README.md): Long-running goal tracking with progressive tool disclosure and execution budgets.
+- [`mpi-herdr-report`](pi-packages/mpi-herdr-report/README.md): Real-time pane status reporting to Herdr (`HERDR_ENV=1`).
+- [`mpi-loop`](pi-packages/mpi-loop/README.md): Recurring prompt scheduling with conflict handling (`/loop 5m /review`).
+- [`mpi-model-attach`](pi-packages/mpi-model-attach/README.md): Add or remove skills and load extra extensions per model (`/model-attach`).
+- [`mpi-permission`](pi-packages/mpi-permission/README.md): Fine-grained `allow` / `ask` / `deny` tool execution permission rules (`/permission`).
+- [`mpi-prompt-history`](pi-packages/mpi-prompt-history/README.md): Prompt recall log and interactive browser with highlighted regex search (`/prompt-history`, `Ctrl+G` cycles scope).
+- [`mpi-session-sync`](pi-packages/mpi-session-sync/README.md): Polls the active session file for external writes and reloads on demand or on a timer (`/session-sync`).
+- [`mpi-skill-refs`](pi-packages/mpi-skill-refs/README.md): Inline `$skill` autocomplete and prompt expansion.
+- [`mpi-stuck-guard`](pi-packages/mpi-stuck-guard/README.md): Guards oversized recursive searches, non-progressing repeated tool calls, stalled provider streams, and repeated parameter-validation failures (`/stuck-guard`).
+- [`mpi-system-inspect`](pi-packages/mpi-system-inspect/README.md): Inspect the effective system prompt and active tool definitions with token breakdowns (`/system-prompt`, `/system-tools`).
+- [`mpi-tool-display`](pi-packages/mpi-tool-display/README.md): Compact terminal presentation and grouping presets for tool calls and thinking blocks.
+- [`mpi-tool-toggle`](pi-packages/mpi-tool-toggle/README.md): Selectively hide or restore tools from model context (`/tool-toggle`).
+- [`mpi-tps`](pi-packages/mpi-tps/README.md): Configurable statusline metrics (`tok/s`, `TTFT`, `stall`, `duration`, `tokens`, `cost`) via `/tps` and `mpi-tps.json`.
+- [`mpi-transcript`](pi-packages/mpi-transcript/README.md): View effective LLM context, nested tool chatlog, thinking, and latest replies in nvim, vim, or the in-app viewer (`/transcript`).
+- [`mpi-working-timer`](pi-packages/mpi-working-timer/README.md): Footer elapsed run time and live average response time per assistant message.
+
+<p align="center">
+  <img src="assets/readme-right-widget.gif" alt="Extension side panel" width="900">
+</p>
+
+### 4. Inline, docked & side-panel widgets
+
+Extension widgets render inline at the tail of the chat by default so they scroll naturally with the conversation, or switch to the fixed editor dock per tab with `/toggle-inline-widgets` (and collapse/expand with `/widgets`). Press `Right` on an empty composer to open all widgets in the resizable right-hand side panel. Reference: [Inline Widgets](vendor/pi/docs/inline-widgets.md), [Widget Layout](vendor/pi/docs/widget-layout.md).
+
+<p align="center">
+  <img src="assets/readme-inline-widget.gif" alt="Inline widgets mode" width="900">
+</p>
+
+### 5. Vim navigation
+
+Turn the fullscreen transcript into a modal reading surface: scroll with `j`/`k`, page with `Ctrl+U` / `Ctrl+D`, jump to top/bottom with `gg`/`G`, and step between user messages with `Right` / `Shift+Right` and the `User Messages` preview panel. Enter with `/vim` or empty-queue `Ctrl+U` then `u`; leave with `q`. Reference: [Vim Mode](vendor/pi/docs/vim-mode.md).
+
+<p align="center">
+  <img src="assets/readme-vim.gif" alt="Vim mode" width="900">
+</p>
+
+### 6. Zen mode & ambient status
+
+Hide the tab bar with `/toggle-zen-mode`. Non-focused agents that are working, waiting, finished, or errored report compact markers (`⠋ ⠙ ⠹`, `?`, `✓`, `×`) left-anchored on the top separator, while `Ctrl+T` still switches tabs. Reference: [Zen Mode](vendor/pi/docs/zen-mode.md).
+
+<p align="center">
+  <img src="assets/readme-zen.gif" alt="Zen mode" width="900">
+</p>
+
+### 7. In-prompt skill references & autocomplete
+
+Type `$` anywhere in the composer to fuzzy-complete project, global, and installed package skills and embed their instructions into the prompt payload. Set `MPI_PROJECT_SKILLS_ONLY=1` (and `MIXCODE_PROJECT_SKILLS_ONLY=1` for `$` scanning) to restrict sessions to project-local skills. Reference: [`mpi-skill-refs`](pi-packages/mpi-skill-refs/README.md), [Skill Isolation](vendor/pi/docs/skill-isolation.md).
+
+<p align="center">
+  <img src="assets/readme-skill.gif" alt="Skill references" width="900">
+</p>
+
+### 8. Command palette
+
+Press `Ctrl+P` to fuzzy search and execute built-in slash commands, extension commands, skill commands, and prompt templates without losing your current input draft. Reference: [Command Palette and Quit Confirmation](vendor/pi/docs/command-palette.md).
+
+<p align="center">
+  <img src="assets/readme-command-palette.gif" alt="Command palette" width="900">
+</p>
+
+### 9. Batch automation
+
+Open a fleet of agent tabs from one Lua or TypeScript script, with per-tab workdir, model, thinking level, and ordered `prompts`. Run inside a live TUI with `/batch script.ts -- <args>`, or from the CLI with `mpi --batch script.ts -- <args>`. Validate plans without opening the TUI via `--batch-dry-run`:
+
+```sh
+$ mpi --batch examples/batch/monorepo.ts --batch-dry-run -- packages/core packages/cli
+Batch dry-run: 3 request(s)
+1. name=core-lint thinking=low workdir=packages/core
+   prompt: Run lint and typecheck for the `core` package. Fix all errors without changing behavior.
+2. name=cli-lint thinking=low workdir=packages/cli
+   prompt: Run lint and typecheck for the `cli` package. Fix all errors without changing behavior.
+3. name=summary
+   prompt: Summarize lint results across 2 package(s) in /repo.
+```
+
+Fourteen runnable examples live in [`examples/batch/`](examples/batch/). Reference: [Batch Scripts](vendor/pi/docs/batch-scripts.md).
+
+<p align="center">
+  <img src="assets/readme-batch.gif" alt="Batch automation" width="900">
+</p>
+
+---
+
+## Keyboard shortcuts
+
+Core bindings only; run `/hotkeys` in-app or read [Keybindings](vendor/pi/docs/keybindings.md) for the full map and override syntax:
+
+| Key | Scope | Action | Description |
+| --- | --- | --- | --- |
+| `Tab` / `Shift+Tab` | Global | Next / Previous Tab | Cycle `[Home, ...agents]`; swallowed in Zen mode (use `Ctrl+T`). |
+| `Ctrl+P` | Global | Command Palette | Fuzzy search and execute slash commands. |
+| `Ctrl+T` | Global | Tab Jump | Interactive switcher with search and `Ctrl+F` non-idle filter. |
+| `Ctrl+Q` | Global | Quit Confirmation | Prompt before exiting (`Ctrl+Shift+Q` on Windows/WSL). |
+| `Ctrl+U` | Input / Queue | Dequeue / Vim Arm | Edit a queued message (`s`/`f` if both queues hold items), or arm Vim mode (`u` confirms) when no message is queued. |
+| `Alt+T` | Global | Cycle Thinking | Cycle thinking level (`Shift+Tab` is rebound to previous tab). |
+| `Left` | Empty Input | Home / Agents | Open Agents roster from a tab, or return to MixCode Home from Agents. |
+| `Right` | Empty Input | Side Panel | Toggle the right-hand extension widget panel. |
+| `Escape` | Global | Smart Escape | Close overlay, cancel notice, or interrupt the active run. |
+| `!` | Editor | Bash Command | Run a shell command directly from the composer. |
+| `$` | Editor | Skill Autocomplete | Complete project, global, and package skills via `mpi-skill-refs`. |
+| `@` | Editor | File / Tab Autocomplete | Complete workspace file paths and live peer tab titles. |
+
+---
+
+## Install & Development
+
+### Install standalone executable
 
 From this checkout, including its `vendor/pi` submodule:
 
@@ -30,20 +191,87 @@ git submodule update --init vendor/pi
 ~/.local/bin/mpi
 ```
 
-Use `./install.sh --prefix /your/prefix` to install to `/your/prefix/bin/mpi`. Pass `--name custom-mpi` to install to `/your/prefix/bin/custom-mpi` instead; only the filename changes, not the app identity. Set `VENDOR_PI=/path/to/pi` to build against a local Pi fork checkout instead of `vendor/pi`. The installer needs Bun, Node.js >= 22.19, and npm. Each fork build needs network access to refresh the model catalog; a failed refresh stops the build. The installed executable does not need the checkout or adjacent asset files. On Linux, runtime assets are extracted to `$XDG_CACHE_HOME/mpi/tmp/mixcode-pi-*` (default `~/.cache/mpi/tmp/mixcode-pi-*`; relative cache paths are ignored), and the per-launch directory is removed on normal exit. macOS and Windows keep their OS temporary directories. Built-in extensions and fork-specific docs persist in `extensions/` and `mixcode-docs/` under the Pi agent directory (`PI_CODING_AGENT_DIR`, default `~/.pi/agent`); coding-agent docs and examples are unpacked only into the per-launch runtime directory.
+- `./install.sh --prefix /your/prefix` installs to `/your/prefix/bin/mpi`.
+- `--name custom-mpi` installs to `/your/prefix/bin/custom-mpi` (changes only the filename, not app identity).
+- `VENDOR_PI=/path/to/pi ./install.sh` builds against a local Pi fork checkout instead of `vendor/pi`.
 
-## Development
+Each fork build requires network access to refresh and validate the model catalog; a failed refresh stops the build. The installed executable does not need this repository or adjacent asset files at runtime. On Linux, runtime assets unpack to `$XDG_CACHE_HOME/mpi/tmp/mixcode-pi-*` (default `~/.cache/mpi/tmp/mixcode-pi-*`; relative cache paths are ignored) and clean up on normal exit; macOS and Windows use OS temporary directories. Built-in extensions and fork docs persist in `extensions/` and `mixcode-docs/` under `PI_CODING_AGENT_DIR` (default `~/.pi/agent`).
+
+### Local development & release
 
 ```sh
 git submodule update --init vendor/pi
 ./run.sh
 ```
 
-`run.sh` builds the fork and recompiles the local binary when inputs change. Development runs and the installer reuse fork dependencies only while the lockfile checksum matches their last successful install. `bun run check` builds, typechecks, lints, and runs extension tests. `release.sh` builds platform-specific single-file executables. To advance Pi, update the fork repository and then the pinned submodule commit here; do not patch registry packages in this repository.
+- `./run.sh` rebuilds the fork and local binary (`dist/mpi`) incrementally when inputs change, reusing fork dependencies while the lockfile checksum matches.
+- `bun run check` builds the fork and binary, refreshes local SDK links, and runs typecheck, lint, and package tests.
+- `./release.sh` cross-compiles platform-specific standalone executables (see `./release.sh --help` and [`.github/workflows/release.yml`](.github/workflows/release.yml)).
+- To advance Pi, update the fork repository and then the pinned `vendor/pi` submodule commit here; do not patch registry packages in this repository.
 
-## Features And References
+---
 
-- [Fork features and commands](vendor/pi/docs/README.md) describe the actual host behavior.
-- [Built-in extensions](pi-packages/) each carry their own package manifest and, where applicable, README and skill instructions.
+## Usage
 
-The source build and removed implementation remain available in the `master` branch's Git history, not in this branch's runtime tree.
+```sh
+mpi                             # Start interactive TUI in current directory
+mpi --batch script.ts -- arg1   # Run batch automation script (.lua or .ts)
+mpi --batch script.ts --batch-dry-run
+mpi --print "..."               # Non-interactive prompt mode
+mpi --list-models               # List available models, then exit
+mpi status                      # List live instances and tab states
+mpi ctl --help                  # Control a live instance or tab
+mpi auth --help                 # Manage provider credentials
+mpi mcp --help                  # Manage MCP servers
+```
+
+## Agent Tab collaboration
+
+An agent tab drives its own TUI, or any other live `mpi` instance, with `mpi status` / `mpi ctl` over a `0600` Unix socket. Send prompts or slash commands to a peer tab without stealing focus, wait for completion, and read the reply; target another instance with `--pid` or `--workdir`.
+
+```sh
+mpi status --json
+mpi ctl --tab Agent-01 send-prompt '/compact'
+mpi ctl --workdir ~/other-proj --tab Reviewer send-prompt 'review the diff'
+mpi ctl --tab Agent-01 wait && mpi ctl --tab Agent-01 last-message
+```
+
+Full skill reference: [`pi-packages/mpi-ctl/skills/mpi-ctl/SKILL.md`](pi-packages/mpi-ctl/skills/mpi-ctl/SKILL.md) (installed at `<agentDir>/extensions/mpi-ctl/skills/mpi-ctl/SKILL.md` at runtime). Inspired by [Herdr](https://herdr.dev).
+
+---
+
+## Documentation
+
+Host behavior lives in [`vendor/pi/docs/`](vendor/pi/docs/README.md); extension behavior lives beside each package in [`pi-packages/`](pi-packages/).
+
+- [Fork Documentation Index](vendor/pi/docs/README.md)
+- [Agent Tabs](vendor/pi/docs/tabs.md)
+- [MixCode Home](vendor/pi/docs/home.md)
+- [Keybindings](vendor/pi/docs/keybindings.md)
+- [Command Palette & Quit Confirmation](vendor/pi/docs/command-palette.md)
+- [Vim Mode](vendor/pi/docs/vim-mode.md)
+- [Zen Mode](vendor/pi/docs/zen-mode.md)
+- [Inline Widgets](vendor/pi/docs/inline-widgets.md)
+- [Widget Layout & Side Panel](vendor/pi/docs/widget-layout.md)
+- [Windowed Transcript](vendor/pi/docs/windowed-transcript.md) & [Mouse Selection](vendor/pi/docs/mouse-selection.md)
+- [Input Dock](vendor/pi/docs/input-dock.md), [Icons](vendor/pi/docs/icons.md) & [Thinking Tail Preview](vendor/pi/docs/thinking-tail-preview.md)
+- [Console History](vendor/pi/docs/console-history.md) & [Provider Error Diagnostics](vendor/pi/docs/provider-errors.md)
+- [Batch Scripts](vendor/pi/docs/batch-scripts.md)
+- [Skill Isolation](vendor/pi/docs/skill-isolation.md)
+- [Instance Registry, `status`, and `ctl`](vendor/pi/docs/instance-registry.md)
+- [Herdr Pane Reporting](vendor/pi/docs/herdr.md)
+- [Upstream Drift](vendor/pi/docs/upstream-drift.md)
+
+The previous standalone source build and removed host implementation remain available in the `master` branch's Git history.
+
+---
+
+## About this project
+
+This is an AI-developed project used daily to develop `mpi` itself. If you only want reusable extensions, browse [`pi-packages/`](pi-packages/) — every `mpi-*` package works on plain [Pi](https://pi.dev) as well.
+
+Licensed under the [MIT License](LICENSE).
+
+## Acknowledgements
+
+- [Pi](https://pi.dev) by Mario Zechner ([earendil-works/pi](https://github.com/earendil-works/pi)). MixCode builds on Pi's agent core, extension system, and TUI toolkit (`pi-coding-agent`, `pi-tui`, `pi-ai`, `pi-agent-core`).

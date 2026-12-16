@@ -10,5 +10,6 @@ bun.lockb
 .test-timings.json
 __pycache__
 /scripts/record-readme-gifs.local.json
+/assets/.readme-gif-stamp
 /scripts/fork-docs.generated.ts
 /scripts/fork-examples.generated.ts
