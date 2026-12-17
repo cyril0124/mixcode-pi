@@ -1,6 +1,7 @@
 // License notices: ./THIRD_PARTY_NOTICES.md.
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { filterSgrSequences } from "./ansi-utils.js";
 import { onReloadShutdown } from "./extension-lifecycle.js";
 import { isRecord } from "./render-utils.js";
@@ -11,7 +12,6 @@ interface ThemeLike {
 
 interface AssistantMessageLike {
   role?: unknown;
-  api?: unknown;
   content?: unknown;
 }
 
@@ -21,53 +21,17 @@ const MAX_THINKING_CONTENT_DEPTH = 16;
 
 const registeredThinkingApis = new WeakSet<ExtensionAPI>();
 
-const OPENAI_REASONING_APIS = new Set([
-  "openai-completions",
-  "openai-responses",
-  "openai-codex-responses",
-]);
-
-function normalizeApiName(api: unknown): string | undefined {
-  if (typeof api !== "string") {
-    return undefined;
-  }
-
-  const normalized = api.trim().toLowerCase();
-  return normalized.length > 0 ? normalized : undefined;
-}
-
-function shouldPrefixThinkingForApi(api: unknown): boolean {
-  const normalizedApi = normalizeApiName(api);
-  if (!normalizedApi) {
-    return true;
-  }
-
-  if (OPENAI_REASONING_APIS.has(normalizedApi)) {
-    return true;
-  }
-
-  if (normalizedApi.startsWith("anthropic-")) {
-    return true;
-  }
-
-  // Keep OpenAI handling explicit to avoid applying this formatter to
-  // unrelated OpenAI transport APIs that may not emit thinking blocks.
-  if (normalizedApi.startsWith("openai-")) {
-    return false;
-  }
-
-  // For non-OpenAI providers, apply the prefix when thinking blocks exist.
-  return true;
-}
-
 function stripThinkingPresentationArtifacts(text: string): string {
   if (!text.includes("\u001b") && !THINKING_LABEL_PREFIX_PATTERN.test(text)) {
     return text;
   }
-  // filterSgrSequences removes complete SGR sequences; ESC-less "\d+m"
-  // fragments are ordinary model content and must never be stripped from
-  // thinking text.
-  let current = filterSgrSequences(text, () => []);
+  // Only strip SGR sequences when a persisted Thinking: label is present so
+  // genuine reasoning text that mentions ANSI escape codes stays byte-exact.
+  const withoutSgr = filterSgrSequences(text, () => []);
+  if (!THINKING_LABEL_PREFIX_PATTERN.test(withoutSgr)) {
+    return text;
+  }
+  let current = withoutSgr;
   while (true) {
     const withoutLabel = current.replace(THINKING_LABEL_PREFIX_PATTERN, "").trimStart();
     if (withoutLabel === current) {
@@ -87,7 +51,7 @@ function formatThinkingLabel(theme: ThemeLike | undefined, thinkingText: string)
   return `${label} ${body}`;
 }
 
-function prefixThinkingLine(text: string, theme: ThemeLike | undefined): string {
+function prefixThinkingMarkdown(text: string, theme: ThemeLike | undefined): string {
   const normalizedThinking = stripThinkingPresentationArtifacts(text).trim();
   if (!normalizedThinking) {
     return text;
@@ -154,18 +118,6 @@ function mapThinkingContentArray(
   return { content: nextContent ?? content, changed: nextContent !== undefined };
 }
 
-function withThinkingLabelsForDisplay(content: unknown, theme: ThemeLike | undefined): unknown {
-  if (!Array.isArray(content)) {
-    return content;
-  }
-
-  const mapped = mapThinkingContentArray(content, (thinking) =>
-    prefixThinkingLine(thinking, theme),
-  );
-
-  return mapped.changed ? mapped.content : content;
-}
-
 function sanitizeThinkingBlocksForContext(message: AssistantMessageLike): AssistantMessageLike {
   if (!Array.isArray(message.content)) {
     return message;
@@ -174,67 +126,6 @@ function sanitizeThinkingBlocksForContext(message: AssistantMessageLike): Assist
   const mapped = mapThinkingContentArray(message.content, normalizeThinkingLineForContext);
 
   return mapped.changed ? { ...message, content: mapped.content } : message;
-}
-
-function prefixThinkingBlocksForDisplay(
-  message: AssistantMessageLike,
-  theme: ThemeLike | undefined,
-): void {
-  if (!shouldPrefixThinkingForApi(message.api)) {
-    return;
-  }
-
-  const displayContent = withThinkingLabelsForDisplay(message.content, theme);
-  if (displayContent !== message.content) {
-    message.content = displayContent;
-  }
-}
-
-function extractAssistantMessage(event: unknown): AssistantMessageLike | undefined {
-  if (!isRecord(event)) {
-    return undefined;
-  }
-
-  const maybeMessage = event.message;
-  if (!isRecord(maybeMessage)) {
-    return undefined;
-  }
-
-  if (maybeMessage.role !== "assistant") {
-    return undefined;
-  }
-
-  return maybeMessage as AssistantMessageLike;
-}
-
-function processThinkingEvent(
-  event: unknown,
-  ctx: ExtensionContext | undefined,
-  notifyPrefix: string,
-): void {
-  try {
-    const message = extractAssistantMessage(event);
-    if (!message) {
-      return;
-    }
-    prefixThinkingBlocksForDisplay(message, ctx?.ui?.theme);
-  } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : "Unknown error";
-    ctx?.ui?.notify(`${notifyPrefix}: ${errorMessage}`, "warning");
-  }
-}
-
-function handleThinkingMessageUpdateEvent(event: unknown, ctx: ExtensionContext | undefined): void {
-  // Render-only labeling: update the transient message_update payload while
-  // leaving canonical session/LLM context content untouched.
-  processThinkingEvent(event, ctx, "Thinking label formatting failed");
-}
-
-function handleThinkingMessageEndEvent(event: unknown, ctx: ExtensionContext | undefined): void {
-  // Persist themed labels on final assistant messages so the label remains
-  // visible after streaming ends and across session reloads.
-  // Context sanitization strips these presentation artifacts before each LLM call.
-  processThinkingEvent(event, ctx, "Thinking label finalization failed");
 }
 
 function handleThinkingContextEvent(
@@ -273,19 +164,45 @@ export function registerThinkingLabeling(pi: ExtensionAPI): void {
   }
   registeredThinkingApis.add(pi);
 
+  let activeTheme: ThemeLike | undefined;
+  const captureTheme = (ctx: ExtensionContext | undefined): void => {
+    if (ctx?.ui?.theme) {
+      activeTheme = ctx.ui.theme;
+    }
+  };
+
   onReloadShutdown(pi, () => {
+    activeTheme = undefined;
     registeredThinkingApis.delete(pi);
   });
 
-  pi.on("message_update", async (event, ctx) => {
-    handleThinkingMessageUpdateEvent(event, ctx);
+  // Label thinking blocks via the display-only Markdown transformer so live
+  // message state, persisted session transcripts, thinking signatures, and
+  // provider prompt-cache digests stay byte-for-byte untouched.
+  if (typeof pi.registerMarkdownTransformer === "function") {
+    pi.registerMarkdownTransformer(
+      (markdown, context) => {
+        if (context.messageType !== "assistant-thinking") {
+          return markdown;
+        }
+        return prefixThinkingMarkdown(markdown, activeTheme);
+      },
+      { messageTypes: ["assistant-thinking"] },
+    );
+  }
+
+  pi.on("session_start", (_event, ctx) => {
+    captureTheme(ctx);
   });
 
-  pi.on("message_end", async (event, ctx) => {
-    handleThinkingMessageEndEvent(event, ctx);
+  pi.on("before_agent_start", (_event, ctx) => {
+    captureTheme(ctx);
   });
 
+  // Legacy sessions persisted before display-only labeling may still hold
+  // themed Thinking: prefixes in stored assistant messages.
   pi.on("context", async (event, ctx) => {
+    captureTheme(ctx);
     const messages = handleThinkingContextEvent(event, ctx);
     return messages === undefined ? undefined : { messages };
   });

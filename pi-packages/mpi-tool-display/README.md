@@ -99,9 +99,9 @@ Arguments can include credentials, prompts, file contents, or large payloads. In
 
 ## Thinking contract
 
-Thinking blocks are labeled through Pi's `message_update` and `message_end` extension events. Formatting is API-aware and idempotent.
+The extension labels Thinking blocks through Pi's display-only `registerMarkdownTransformer()` hook for `assistant-thinking`. Live messages, persisted session transcripts, thinking signatures, and provider prompt-cache digests stay unchanged. Hosts without `registerMarkdownTransformer()` skip labeling without error.
 
-Before each model call, the `context` handler removes the label and ANSI presentation sequences from assistant Thinking blocks. Display formatting never enters model context.
+Before each model call, the `context` handler strips persisted `Thinking:` labels and their ANSI SGR sequences from legacy assistant Thinking blocks. Genuine reasoning text without a `Thinking:` prefix stays byte-exact, including embedded ANSI escape sequences.
 
 ## Execution contract
 

@@ -1,22 +1,44 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import {
+  AssistantMessageComponent,
+  type ExtensionAPI,
+  getMarkdownTheme,
+  initTheme,
+  type MarkdownTransformer,
+  type MarkdownTransformerOptions,
+} from "@earendil-works/pi-coding-agent";
 import { registerThinkingLabeling } from "./thinking-label.js";
 
 type Handler = (event: unknown, ctx: unknown) => Promise<void> | void;
 
-function registerHarness() {
+function registerHarness(options?: { omitMarkdownTransformer?: boolean }) {
   const handlers = new Map<string, Handler[]>();
+  const transformers: Array<{
+    transformer: MarkdownTransformer;
+    options?: MarkdownTransformerOptions;
+  }> = [];
   const pi = {
     on: (event: string, handler: Handler) => {
       const current = handlers.get(event) ?? [];
       current.push(handler);
       handlers.set(event, current);
     },
+    ...(options?.omitMarkdownTransformer
+      ? {}
+      : {
+          registerMarkdownTransformer: (
+            transformer: MarkdownTransformer,
+            transformerOptions?: MarkdownTransformerOptions,
+          ) => {
+            transformers.push({ transformer, options: transformerOptions });
+          },
+        }),
   } as unknown as ExtensionAPI;
   registerThinkingLabeling(pi);
   return {
     handlers,
+    transformers,
     ctx: {
       ui: {
         theme: {
@@ -42,56 +64,90 @@ async function emit(
   return result;
 }
 
-test("message_update adds the themed Thinking label to thinking blocks", async () => {
-  const { handlers, ctx } = registerHarness();
+test("registers display-only assistant-thinking markdown transformer with themed prefix", async () => {
+  const { handlers, transformers, ctx } = registerHarness();
+
+  assert.equal(transformers.length, 1);
+  assert.deepEqual(transformers[0]!.options, { messageTypes: ["assistant-thinking"] });
+
+  await emit(handlers, "session_start", { reason: "startup" }, ctx);
+
+  const output = transformers[0]!.transformer("inspect the call graph\n\n", {
+    messageType: "assistant-thinking",
+    isStreaming: true,
+    availableWidth: 80,
+  });
+
+  assert.equal(output, "\u001b[36mThinking:\u001b[0m \u001b[2minspect the call graph\u001b[0m");
+
+  const assistantText = transformers[0]!.transformer("plain answer", {
+    messageType: "assistant",
+    isStreaming: false,
+    availableWidth: 80,
+  });
+  assert.equal(assistantText, "plain answer");
+});
+
+test("markdown transformer renders Thinking label in AssistantMessageComponent without mutating message content", async () => {
+  initTheme("dark");
+  const { handlers, transformers, ctx } = registerHarness();
+  await emit(handlers, "session_start", { reason: "startup" }, ctx);
+
+  const originalThinking = "Both checks are clean.\n\nMoving to the summary.\n\n";
   const message = {
-    role: "assistant",
-    api: "anthropic-messages",
+    role: "assistant" as const,
+    api: "claude-bridge" as const,
+    provider: "claude-bridge" as const,
+    model: "claude-opus-5-5",
     content: [
-      { type: "thinking", thinking: "inspect the call graph" },
-      { type: "text", text: "answer" },
+      { type: "thinking" as const, thinking: originalThinking, thinkingSignature: "sig-abc" },
+      { type: "text" as const, text: "Done." },
     ],
+    usage: {
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 0,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+    stopReason: "stop" as const,
+    timestamp: Date.now(),
   };
 
-  await emit(handlers, "message_update", { message }, ctx);
-
-  assert.equal(
-    message.content[0]!.thinking,
-    "\u001b[36mThinking:\u001b[0m \u001b[2minspect the call graph\u001b[0m",
+  const component = new AssistantMessageComponent(
+    message,
+    false,
+    getMarkdownTheme(),
+    undefined,
+    1,
+    [transformers[0]!.transformer],
   );
-  assert.deepEqual(message.content[1], { type: "text", text: "answer" });
+  const rendered = component.render(80).join("\n");
+
+  assert.match(rendered, /\u001b\[36mThinking:\u001b\[0m/);
+  assert.match(rendered, /Both checks are clean\./);
+  assert.equal(message.content[0]!.thinking, originalThinking);
+  assert.equal(message.content[0]!.thinkingSignature, "sig-abc");
 });
 
-test("thinking labeling is idempotent across update and end events", async () => {
-  const { handlers, ctx } = registerHarness();
-  const message = {
-    role: "assistant",
-    api: "openai-responses",
-    content: [{ type: "thinking", thinking: "reason once" }],
-  };
+test("markdown transformer deduplicates legacy persisted Thinking labels and falls back without theme", () => {
+  const { transformers } = registerHarness();
 
-  await emit(handlers, "message_update", { message }, ctx);
-  await emit(handlers, "message_end", { message }, ctx);
+  const labeled = transformers[0]!.transformer(
+    "\u001b[36mThinking:\u001b[0m \u001b[2m  Thinking: evaluate evidence\u001b[0m",
+    {
+      messageType: "assistant-thinking",
+      isStreaming: false,
+      availableWidth: 80,
+    },
+  );
 
-  const thinking = message.content[0]!.thinking;
-  assert.equal((thinking.match(/Thinking:/g) ?? []).length, 1);
-  assert.ok(thinking.endsWith("reason once\u001b[0m"));
+  assert.equal(labeled, "Thinking: evaluate evidence");
+  assert.equal((labeled.match(/Thinking:/g) ?? []).length, 1);
 });
 
-test("unrelated OpenAI transports are not labeled", async () => {
-  const { handlers, ctx } = registerHarness();
-  const message = {
-    role: "assistant",
-    api: "openai-custom-transport",
-    content: [{ type: "thinking", thinking: "leave untouched" }],
-  };
-
-  await emit(handlers, "message_update", { message }, ctx);
-
-  assert.equal(message.content[0]!.thinking, "leave untouched");
-});
-
-test("context event strips persisted labels and ANSI presentation artifacts", async () => {
+test("context event strips legacy persisted labels and ANSI presentation artifacts", async () => {
   const { handlers, ctx } = registerHarness();
   const messages = [
     {
@@ -119,49 +175,42 @@ test("context event strips persisted labels and ANSI presentation artifacts", as
   assert.equal(assistantContent[0]!.thinking, "evaluate evidence");
   assert.deepEqual(assistantContent[1], { type: "text", text: "answer" });
   assert.deepEqual(messages[1], { role: "user", content: "keep" });
-  // The returned messages array is the formal contract and must be the
-  // sanitized one: no labels, no ANSI.
   assert.deepEqual(result.messages, messages);
   assert.equal(result.messages, messages);
 });
 
-test("context sanitization never strips ordinary leading text like measurements", async () => {
+test("context sanitization never strips ordinary text, trailing newlines, or unprefixed ANSI sequences", async () => {
   const { handlers, ctx } = registerHarness();
   const messages = [
     {
       role: "assistant",
       content: [
-        { type: "thinking", thinking: "Thinking: 38m cable needed" },
+        { type: "thinking", thinking: "Both checks are clean.\n\n" },
         { type: "thinking", thinking: "5m walk to station" },
+        { type: "thinking", thinking: "Check why \u001b[39m resets color\n\n" },
       ],
     },
-  ];
-
-  await emit(handlers, "context", { messages }, ctx);
-
-  const content = messages[0]!.content as Array<{ thinking?: string }>;
-  assert.equal(content[0]!.thinking, "38m cable needed");
-  assert.equal(content[1]!.thinking, "5m walk to station");
-});
-
-test("context event returns undefined when no thinking blocks need sanitization", async () => {
-  const { handlers, ctx } = registerHarness();
-  const messages = [
-    { role: "assistant", content: [{ type: "thinking", thinking: "already clean" }] },
     { role: "user", content: "question" },
   ];
 
   const result = await emit(handlers, "context", { messages }, ctx);
 
   assert.equal(result, undefined);
+  const content = messages[0]!.content as Array<{ thinking?: string }>;
+  assert.equal(content[0]!.thinking, "Both checks are clean.\n\n");
+  assert.equal(content[1]!.thinking, "5m walk to station");
+  assert.equal(content[2]!.thinking, "Check why \u001b[39m resets color\n\n");
 });
 
-test("leading whitespace before Thinking label still strips in context and avoids double prefix", async () => {
+test("context sanitization strips leading whitespace before legacy Thinking label without touching measurements", async () => {
   const { handlers, ctx } = registerHarness();
   const messages = [
     {
       role: "assistant",
-      content: [{ type: "thinking", thinking: "  Thinking: evaluate evidence" }],
+      content: [
+        { type: "thinking", thinking: "Thinking: 38m cable needed" },
+        { type: "thinking", thinking: "  Thinking: evaluate evidence" },
+      ],
     },
   ];
 
@@ -169,32 +218,34 @@ test("leading whitespace before Thinking label still strips in context and avoid
     messages: typeof messages;
   };
   const content = result.messages[0]!.content as Array<{ thinking?: string }>;
-  assert.equal(content[0]!.thinking, "evaluate evidence");
-
-  const liveMessage = {
-    role: "assistant",
-    api: "anthropic-messages",
-    content: [{ type: "thinking", thinking: "  Thinking: evaluate evidence" }],
-  };
-  await emit(handlers, "message_update", { message: liveMessage }, ctx);
-  assert.equal((liveMessage.content[0]!.thinking.match(/Thinking:/g) ?? []).length, 1);
+  assert.equal(content[0]!.thinking, "38m cable needed");
+  assert.equal(content[1]!.thinking, "evaluate evidence");
 });
 
-test("registerThinkingLabeling installs each handler only once per ExtensionAPI", () => {
+test("registerThinkingLabeling installs handlers once, never hooks message_update/end, and degrades without markdown transformer", () => {
   const handlers = new Map<string, Handler[]>();
+  let transformerCalls = 0;
   const pi = {
     on: (event: string, handler: Handler) => {
       const current = handlers.get(event) ?? [];
       current.push(handler);
       handlers.set(event, current);
     },
+    registerMarkdownTransformer: () => {
+      transformerCalls++;
+    },
   } as unknown as ExtensionAPI;
 
   registerThinkingLabeling(pi);
   registerThinkingLabeling(pi);
 
-  assert.equal(handlers.get("message_update")?.length, 1);
-  assert.equal(handlers.get("message_end")?.length, 1);
+  assert.equal(transformerCalls, 1);
+  assert.equal(handlers.get("message_update"), undefined);
+  assert.equal(handlers.get("message_end"), undefined);
+  assert.equal(handlers.get("session_start")?.length, 1);
+  assert.equal(handlers.get("before_agent_start")?.length, 1);
   assert.equal(handlers.get("context")?.length, 1);
   assert.equal(handlers.get("session_shutdown")?.length, 1);
+
+  assert.doesNotThrow(() => registerHarness({ omitMarkdownTransformer: true }));
 });

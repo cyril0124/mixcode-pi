@@ -91,9 +91,9 @@ diff 使用 bars 指示；宽度不小于 120 列时左右分栏，低于 120 �
 
 ## Thinking 契约
 
-Thinking 块通过 Pi 的 `message_update` 与 `message_end` extension events 添加标签。格式化按 API 判断并保持幂等。
+扩展通过 Pi 仅作用于展示层的 `registerMarkdownTransformer()` 为 `assistant-thinking` 添加 `Thinking:` 标签。实时消息、持久化会话记录、thinking 签名与模型侧 prompt cache 摘要保持原样。宿主未提供 `registerMarkdownTransformer()` 时会跳过标签且不报错。
 
-每次模型调用前，`context` handler 会从 assistant Thinking 块中剥离标签和 ANSI 展示序列。展示格式不会进入模型上下文。
+每次模型调用前，`context` handler 只清理旧会话里已落盘的 `Thinking:` 标签及对应 ANSI SGR 序列。不含 `Thinking:` 前缀的原始思考文本会原字节保留，其中包括正文里自带的 ANSI 转义序列。
 
 ## 执行契约
 
