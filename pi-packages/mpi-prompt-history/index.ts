@@ -21,6 +21,19 @@ import { createPromptHistoryBrowserComponent } from "./prompt-history-browser.js
 const ensuredRoots = new Map<string, ReturnType<typeof ensurePromptHistoryState>>();
 
 /**
+ * `pi.events` channel for command input that should enter history. The host
+ * dispatches registered commands before the `input` event, so a command that
+ * carries a reusable prompt (such as `/loop`) emits `{ text }` here instead.
+ */
+const RECORD_EVENT = "mpi:prompt-history:record";
+
+function recordEventText(data: unknown): string | undefined {
+  if (typeof data !== "object" || data === null) return undefined;
+  const text = (data as { text?: unknown }).text;
+  return typeof text === "string" ? text : undefined;
+}
+
+/**
  * True only for a MixCode tab session in the host process.
  *
  * - MIXCODE=1 excludes pure `pi`, which loads these packages too.
@@ -40,6 +53,21 @@ function isMixCodeTabSession(ctx: ExtensionContext): boolean {
 export default function (pi: ExtensionAPI) {
   let historyReady = Promise.resolve();
   let sessionGeneration = 0;
+  // Bus events carry no ctx, so they record against the last gated session_start.
+  let recordTarget: { ctx: ExtensionContext; generation: number } | undefined;
+
+  function recordPrompt(ctx: ExtensionContext, text: string): void {
+    const paths = promptHistoryPaths(resolveAgentDir());
+    const generation = sessionGeneration;
+    const entry = { sessionId: ctx.sessionManager.getSessionId(), text };
+    void readHistoryMaxBytes(paths.configFile)
+      .then((maxBytes) => appendHistoryEntry(paths.historyFile, entry, maxBytes))
+      .catch((error: unknown) => {
+        if (generation === sessionGeneration) {
+          ctx.ui.notify(`History warning: ${errorMessage(error)}`, "warning");
+        }
+      });
+  }
 
   // Detached writes may finish after shutdown, but their UI context is retired.
   pi.on("session_shutdown", () => {
@@ -133,7 +161,9 @@ export default function (pi: ExtensionAPI) {
   // detached from session startup and at most once per root per process.
   pi.on("session_start", (_event, ctx) => {
     const generation = ++sessionGeneration;
+    recordTarget = undefined;
     if (!isMixCodeTabSession(ctx)) return;
+    recordTarget = { ctx, generation };
     const agentDir = resolveAgentDir();
     // Changing workdir can retain the session's original file directory. Scan
     // the current workdir's Pi directory too, while supporting custom locations.
@@ -175,16 +205,14 @@ export default function (pi: ExtensionAPI) {
   // Interactive input excludes messages injected by extensions via sendUserMessage.
   pi.on("input", (event, ctx) => {
     if (!isMixCodeTabSession(ctx) || event.source !== "interactive") return;
-    const paths = promptHistoryPaths(resolveAgentDir());
-    const generation = sessionGeneration;
-    const entry = { sessionId: ctx.sessionManager.getSessionId(), text: event.text };
-    void readHistoryMaxBytes(paths.configFile)
-      .then((maxBytes) => appendHistoryEntry(paths.historyFile, entry, maxBytes))
-      .catch((error: unknown) => {
-        if (generation === sessionGeneration) {
-          ctx.ui.notify(`History warning: ${errorMessage(error)}`, "warning");
-        }
-      });
+    recordPrompt(ctx, event.text);
+  });
+
+  pi.events.on(RECORD_EVENT, (data) => {
+    const target = recordTarget;
+    if (!target || target.generation !== sessionGeneration) return;
+    const text = recordEventText(data);
+    if (text !== undefined) recordPrompt(target.ctx, text);
   });
 
   // Expose history file paths without injecting their contents.

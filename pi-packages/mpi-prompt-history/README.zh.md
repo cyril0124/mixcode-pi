@@ -21,6 +21,7 @@ prompt 召回数据文件和锁文件位于 `<agentDir>/mpi-prompt-history/`（`
 | 事件 | 动作 |
 | --- | --- |
 | `input`（`source: "interactive"`） | 将原始提交文本追加到 `history.jsonl`，随后按字节预算裁剪 |
+| `pi.events` 的 `mpi:prompt-history:record`，载荷为 `{ text: string }` | 以同样方式追加 `text`，记在该 tab 的当前 session 名下 |
 | `session_start` | 每进程每 sessions root 一次：从 session JSONL 回填最近 30 天（按 `session_id`+`ts`+`text` 去重）、重建过期索引，并更新当前 session 记录 |
 | `before_agent_start` | 将两个文件的路径写入 `systemPromptOptions.sections["mpi-prompt-history"]` |
 
@@ -29,6 +30,8 @@ prompt 召回数据文件和锁文件位于 `<agentDir>/mpi-prompt-history/`（`
 后台扫描和 prompt 写入在 I/O 前保存来源会话的身份信息，可在会话替换或重载后完成。`session_shutdown` 会停用该会话的通知。共享扫描的结果独立于 UI 上下文保存；等待扫描的活跃会话分别报告扫描警告。
 
 重建时逐个处理 session 文件，跨文件只保留用户 prompt 候选和索引元数据。保留的字符串独立复制，避免继续占用整个文件的底层存储。解析累计约 10 毫秒后，在 JSONL 行之间让出事件循环；单行解析仍同步执行。30 天回填截止时间在扫描结束后统一计算。录入和回填均使用线性的 UTF-8 字节计数裁剪历史，在配置预算内保留最新的完整记录行。回填仅序列化裁剪后需要保留的记录。
+
+Pi 在发出 `input` 之前就会派发已注册的扩展命令，所以本包收不到这类输入。如果某个命令的参数本身是可复用的 prompt，它可以在自己 tab 的 `pi.events` 上发出 `mpi:prompt-history:record`。`text` 不是字符串的载荷会被忽略。`mpi-loop` 的 `/loop` 在创建任务时会发出这个事件。纯 Pi 下没有监听方，发出后不产生任何效果。
 
 指针块只含路径，不含历史内容。Pi 将它作为结构化提示词持久化，后续扩展的指令仍可生效，路径未变化时不会重复生成提示词更新。
 
@@ -65,7 +68,7 @@ Workdir 和 Global 在首次切入时加载，读取期间显示加载提示。W
 
 ## 激活门控
 
-录入、回填与注入仅在三个条件同时成立时运行：
+录入（包括 `mpi:prompt-history:record`）、回填与注入仅在三个条件同时成立时运行：
 
 - `MIXCODE` 已设置且不为 `0`/`false`/`off`。这会排除同样加载本包的上游 `pi`。
 - `MIXCODE_PID` 等于当前进程 PID。这会排除继承宿主环境变量的子进程。

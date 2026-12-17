@@ -21,6 +21,7 @@ MixCode 内置的定时循环 Prompt 执行引擎，支持时间间隔调度、�
 - **总执行次数**：创建时、通过 `/loop max-runs` 或在详情页设置上限，见[执行次数上限](#执行次数上限)。
 - **冲突处理模式**：`skip`（繁忙时跳过）或 `defer`（繁忙时合并并在空闲后立即执行）。如果运行以 `agent_settled.aborted` 结束，等待中的投递会继续保留，不会在取消后立即重启工作；后续正常 settled 或定时触发仍可投递。
 - **Prompt 展开**：定时 Prompt 按照手输输入的方式投递 —— 斜杠命令会被派发，`/skill:<name>` 与 Prompt 模板会被展开，与你在编辑器里亲手输入完全一致。
+- **Prompt 历史**：Pi 在发出 `input` 事件之前就执行 `/loop`，所以 prompt 记录器看不到它。创建任务时，本包会在 `pi.events` 上发出 `mpi:prompt-history:record`，载荷为 `{ text: "/loop <args>" }`，由 `mpi-prompt-history` 记录。管理类用法（`stop`、`interval`、`prompt`、`max-runs`、`help`、不带参数的 `/loop`）和校验失败的输入不会发出该事件。
 
 ## 执行次数上限
 

@@ -21,6 +21,7 @@ MixCode built-in recurring prompt execution engine with timer conflict handling,
 - **Total runs**: Set a limit at creation, through `/loop max-runs`, or in the detail view. See [Run limits](#run-limits).
 - **Conflict Modes**: `skip` (drops timer tick if agent is busy) or `defer` (coalesces and executes when agent becomes idle). An aborted `agent_settled` leaves deferred work pending instead of immediately restarting it; a later normal settlement or timer tick can still deliver it.
 - **Prompt expansion**: a loop prompt is delivered like typed input — slash commands are dispatched, and `/skill:<name>` and prompt templates are expanded, exactly as if you had typed them into the editor.
+- **Prompt history**: Pi runs `/loop` before its `input` event, so prompt recorders never see it. Creating a loop emits `mpi:prompt-history:record` with `{ text: "/loop <args>" }` on `pi.events`; `mpi-prompt-history` records it. Management forms (`stop`, `interval`, `prompt`, `max-runs`, `help`, bare `/loop`) and rejected input emit nothing.
 
 ## Run limits
 

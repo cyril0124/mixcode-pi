@@ -97,6 +97,13 @@ interface LoopEntry {
 
 const WIDGET_ID = "loop-widget";
 
+/**
+ * Opt-in prompt-history channel. The host dispatches registered commands before
+ * the `input` event, so a history recorder never sees `/loop` input otherwise.
+ * Nothing listens outside MixCode, which makes the emit a no-op there.
+ */
+const PROMPT_HISTORY_RECORD_EVENT = "mpi:prompt-history:record";
+
 interface LoopHitRow {
   start: number;
   height: number;
@@ -992,6 +999,9 @@ export default function (pi: ExtensionAPI) {
           ` Stop with: /loop stop ${id}`,
         "info",
       );
+
+      // Only loop creation carries a reusable prompt; management subcommands do not.
+      pi.events.emit(PROMPT_HISTORY_RECORD_EVENT, { text: `/loop ${trimmed}` });
 
       pi.events.emit("loop:change", {});
       if (widget) widget.show(ctx);

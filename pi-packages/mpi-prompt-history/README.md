@@ -21,6 +21,7 @@ Where the filesystem refuses both link(2) and exclusive create, writes continue 
 | Event | Action |
 | --- | --- |
 | `input` (`source: "interactive"`) | append the raw submitted text to `history.jsonl`, then trim to the byte budget |
+| `pi.events` `mpi:prompt-history:record` with `{ text: string }` | append `text` the same way, attributed to the tab's current session |
 | `session_start` | once per sessions root per process: backfill the last 30 days from session JSONL (deduplicated on `session_id`+`ts`+`text`), rebuild a stale index, and upsert the current session record |
 | `before_agent_start` | set `systemPromptOptions.sections["mpi-prompt-history"]` to a section naming both file paths |
 
@@ -29,6 +30,8 @@ Startup covers both the active session's file directory and the current workdir'
 Background scans and prompt writes capture the originating session's identity before I/O and may finish after session replacement or reload. `session_shutdown` disables notifications for that session. Shared scans store results independently of UI contexts; each active session waiting for a scan reports its warnings.
 
 A rebuild processes one session file at a time and retains only user-prompt candidates and index metadata between files. Retained strings are copied out of the file's backing storage. Parsing yields to the event loop between JSONL rows after roughly 10 ms of work; parsing an individual row remains synchronous. The 30-day cutoff is evaluated once after the scan. Both recording and backfill trim history with a linear UTF-8 byte count, preserving complete newest rows within the configured budget. Backfill serializes only the rows that survive trimming.
+
+Pi dispatches registered extension commands before it emits `input`, so this package never sees them as input. A command whose arguments are a reusable prompt can emit `mpi:prompt-history:record` on its own tab's `pi.events` bus. Payloads without a string `text` field are ignored. `/loop` in `mpi-loop` emits it when it creates a loop. Pure Pi has no listener, so the emit does nothing there.
 
 The pointer block contains paths only, never history content. Pi persists it with the structured prompt, so later extension contributions remain effective and unchanged pointers do not produce repeated prompt updates.
 
@@ -65,7 +68,7 @@ Workdir and Global load on first switch and show a loading message while reading
 
 ## Activation gate
 
-Recording, backfill, and injection run only when all three hold:
+Recording (including `mpi:prompt-history:record`), backfill, and injection run only when all three hold:
 
 - `MIXCODE` is set and not `0`/`false`/`off`. This excludes upstream `pi`, which also loads this package.
 - `MIXCODE_PID` equals this process's PID. This excludes child processes that inherit the host environment.
