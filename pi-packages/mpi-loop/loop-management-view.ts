@@ -9,9 +9,12 @@ import {
   wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import {
+  formatInterval,
   formatRelativeTime,
   type LoopConflictMode,
   LoopInputError,
+  MIN_INTERVAL_MS,
+  parseIntervalToken,
   parseMaxRuns,
 } from "./loop-helpers.js";
 
@@ -38,11 +41,18 @@ interface LoopManagementActions {
   fire: (prompt: string) => void;
   setMode: (id: string, mode: LoopConflictMode) => void;
   setMaxFireCount: (id: string, maxFireCount: number | null) => void;
+  setInterval?: (id: string, intervalMs: number) => void;
+  setPrompt?: (id: string, prompt: string) => void;
   remove: (id: string) => void;
   clear: () => void;
 }
 
 type ConfirmState = { kind: "remove"; id: string; name: string } | { kind: "cleanup" };
+type DetailEditorState = {
+  kind: "count" | "interval" | "prompt";
+  input: Input;
+  error: string | null;
+};
 
 export class LoopManagementView implements Component {
   private loops: LoopViewEntry[];
@@ -53,8 +63,7 @@ export class LoopManagementView implements Component {
   private promptScrollOffset = 0;
   private detailPromptLineCount = 0;
   private detailPromptRows = 1;
-  private countInput: Input | null = null;
-  private countInputError: string | null = null;
+  private detailEditor: DetailEditorState | null = null;
   private confirm: ConfirmState | null = null;
   private renderedRowLoopIndex: Array<number | undefined> = [];
   private pressedListIndex: number | undefined;
@@ -119,7 +128,7 @@ export class LoopManagementView implements Component {
   }
 
   handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
-    if (this.confirm || this.countInput) return undefined;
+    if (this.confirm || this.detailEditor) return undefined;
 
     if (event.type === "wheel" && event.wheelDelta) {
       if (this.mode === "detail") {
@@ -192,6 +201,7 @@ export class LoopManagementView implements Component {
       this.done();
       return;
     }
+    if (this.loops.length === 0) return;
     if (matchesKey(data, "down") || matchesKey(data, "tab")) {
       this.moveSelection(1);
       return;
@@ -253,8 +263,8 @@ export class LoopManagementView implements Component {
   }
 
   private handleDetailInput(data: string): void {
-    if (this.countInput) {
-      this.countInput.handleInput(data);
+    if (this.detailEditor) {
+      this.detailEditor.input.handleInput(data);
       this.requestRender();
       return;
     }
@@ -270,6 +280,16 @@ export class LoopManagementView implements Component {
     if (matchesKey(data, "c")) {
       const loop = this.loops.find((entry) => entry.id === this.detailLoopId);
       if (loop) this.beginCountEdit(loop);
+      return;
+    }
+    if (matchesKey(data, "i")) {
+      const loop = this.loops.find((entry) => entry.id === this.detailLoopId);
+      if (loop && this.actions.setInterval) this.beginIntervalEdit(loop);
+      return;
+    }
+    if (matchesKey(data, "p")) {
+      const loop = this.loops.find((entry) => entry.id === this.detailLoopId);
+      if (loop && this.actions.setPrompt) this.beginPromptEdit(loop);
       return;
     }
     if (matchesKey(data, "m")) {
@@ -336,8 +356,7 @@ export class LoopManagementView implements Component {
     const input = new Input();
     input.focused = true;
     input.onEscape = () => {
-      this.countInput = null;
-      this.countInputError = null;
+      this.detailEditor = null;
     };
     input.onSubmit = (value) => {
       let maxFireCount: number | null;
@@ -345,16 +364,68 @@ export class LoopManagementView implements Component {
         maxFireCount = parseMaxRuns(value.trim() || "unlimited", loop.fireCount);
       } catch (error) {
         if (!(error instanceof LoopInputError)) throw error;
-        this.countInputError = error.message;
+        if (this.detailEditor) this.detailEditor.error = error.message;
         return;
       }
       this.actions.setMaxFireCount(loop.id, maxFireCount);
-      this.countInput = null;
-      this.countInputError = null;
+      this.detailEditor = null;
       this.refresh();
     };
-    this.countInput = input;
-    this.countInputError = null;
+    this.detailEditor = { kind: "count", input, error: null };
+    this.requestRender();
+  }
+
+  private beginIntervalEdit(loop: LoopViewEntry): void {
+    const input = new Input();
+    input.focused = true;
+    input.setValue(loop.intervalLabel);
+    input.onEscape = () => {
+      this.detailEditor = null;
+    };
+    input.onSubmit = (value) => {
+      const trimmed = value.trim();
+      const intervalMs = parseIntervalToken(trimmed);
+      if (intervalMs === null) {
+        if (this.detailEditor) {
+          this.detailEditor.error = `Error: Invalid interval "${trimmed}". Use Ns/Nm/Nh/Nd (e.g. 30s, 5m).`;
+        }
+        return;
+      }
+      if (intervalMs < MIN_INTERVAL_MS) {
+        if (this.detailEditor) {
+          this.detailEditor.error = `Error: Interval must be at least ${formatInterval(MIN_INTERVAL_MS)}.`;
+        }
+        return;
+      }
+      this.actions.setInterval?.(loop.id, intervalMs);
+      this.detailEditor = null;
+      this.refresh();
+    };
+    this.detailEditor = { kind: "interval", input, error: null };
+    this.requestRender();
+  }
+
+  private beginPromptEdit(loop: LoopViewEntry): void {
+    const input = new Input();
+    input.focused = true;
+    input.setValue(loop.prompt.replace(/[\r\n]+/g, " "));
+    input.onEscape = () => {
+      this.detailEditor = null;
+    };
+    input.onSubmit = (value) => {
+      const trimmed = value.trim();
+      if (!trimmed) {
+        if (this.detailEditor) {
+          this.detailEditor.error = "Error: Prompt cannot be empty.";
+        }
+        return;
+      }
+      this.actions.setPrompt?.(loop.id, trimmed);
+      this.detailEditor = null;
+      this.promptScrollOffset = 0;
+      this.refresh();
+    };
+    this.detailEditor = { kind: "prompt", input, error: null };
     this.requestRender();
   }
 
@@ -371,7 +442,7 @@ export class LoopManagementView implements Component {
     const footer = this.renderFooter(innerWidth, false);
     const bodyRows = this.availableBodyRows(footer.length);
     const header =
-      bodyRows >= 4
+      this.loops.length > 0 && bodyRows >= 4
         ? [this.theme.fg("dim", ` Search: ${this.query || "_"}`), this.separator(innerWidth)]
         : [];
     const bodyStartRow = TOP_BORDER_ROWS + header.length;
@@ -389,23 +460,45 @@ export class LoopManagementView implements Component {
       this.mode = "list";
       return this.render(width);
     }
-    if (this.countInput) {
-      const current = loop.maxFireCount === null ? "unlimited" : String(loop.maxFireCount);
-      const errorLines = this.countInputError
-        ? wrapTextWithAnsi(this.countInputError, Math.max(1, innerWidth - 2)).map((line) =>
+    if (this.detailEditor) {
+      const { kind, input, error } = this.detailEditor;
+      const errorLines = error
+        ? wrapTextWithAnsi(error, Math.max(1, innerWidth - 2)).map((line) =>
             this.theme.fg("error", ` ${line}`),
           )
         : [];
-      return this.renderPanel(
-        [
+      let infoLines: string[];
+      let titleSuffix: string;
+      if (kind === "count") {
+        const current = loop.maxFireCount === null ? "unlimited" : String(loop.maxFireCount);
+        infoLines = [
           ` Executed: ${loop.fireCount}  Current total: ${current}`,
           " Total runs (blank = unlimited):",
-          ...this.countInput.render(Math.max(1, innerWidth - 2)).map((line) => ` ${line}`),
+        ];
+        titleSuffix = "Count";
+      } else if (kind === "interval") {
+        infoLines = [
+          ` Current interval: ${loop.intervalLabel}  (min: ${formatInterval(MIN_INTERVAL_MS)})`,
+          " New interval (e.g. 30s, 5m, 2h, 1d):",
+        ];
+        titleSuffix = "Interval";
+      } else {
+        infoLines = [
+          loop.prompt.includes("\n")
+            ? " Edit prompt (multiline flattened; use /loop prompt for newlines):"
+            : " Edit prompt:",
+        ];
+        titleSuffix = "Prompt";
+      }
+      return this.renderPanel(
+        [
+          ...infoLines,
+          ...input.render(Math.max(1, innerWidth - 2)).map((line) => ` ${line}`),
           ...errorLines,
         ],
         [this.fitHints(innerWidth, "Enter save", [], "esc cancel", "Enter  esc")],
         width,
-        `Loop ${loop.id} - Count`,
+        `Loop ${loop.id} - ${titleSuffix}`,
       );
     }
     const footer = this.renderFooter(innerWidth, true);
@@ -416,14 +509,13 @@ export class LoopManagementView implements Component {
       ` Next: ${next}  Runs: ${this.runCount(loop)}`,
       this.theme.fg("dim", ` Interval: ${loop.intervalLabel}  When busy: ${loop.mode}`),
     ].slice(0, Math.max(0, bodyRows - 4));
-    const promptBoxWidth = Math.max(4, innerWidth - 2);
+    const promptMargin = innerWidth >= 8 ? "  " : innerWidth >= 6 ? " " : "";
+    const promptBoxWidth = Math.max(4, innerWidth - promptMargin.length * 2);
     const promptContentWidth = Math.max(1, promptBoxWidth - 4);
     const wrapped = wrapTextWithAnsi(loop.prompt, promptContentWidth);
     const promptLines = wrapped.length > 0 ? wrapped : [""];
-    const promptRows = Math.max(
-      1,
-      bodyRows - metadata.length - (bodyRows - metadata.length >= 5 ? 3 : 2),
-    );
+    const hasSpacer = metadata.length > 0 && bodyRows - metadata.length >= 4;
+    const promptRows = Math.max(1, bodyRows - metadata.length - (hasSpacer ? 1 : 0) - 2);
     this.promptScrollOffset = Math.min(
       this.promptScrollOffset,
       Math.max(0, promptLines.length - promptRows),
@@ -435,14 +527,25 @@ export class LoopManagementView implements Component {
       this.promptScrollOffset + promptRows,
     );
     const range = `${this.promptScrollOffset + 1}-${this.promptScrollOffset + visiblePrompt.length}/${promptLines.length}`;
+    const fullHeader = `─ Prompt ${this.theme.fg("dim", `Lines ${range}`)} `;
+    const compactHeader = `─ ${this.theme.fg("dim", range)} `;
+    const headerMax = Math.max(0, promptBoxWidth - 2);
+    const rawHeader =
+      visibleWidth(fullHeader) <= headerMax
+        ? fullHeader
+        : visibleWidth(compactHeader) <= headerMax
+          ? compactHeader
+          : truncateToWidth(compactHeader, headerMax, "");
+    const topFill = "─".repeat(Math.max(0, headerMax - visibleWidth(rawHeader)));
+    const topBoxLine = `${promptMargin}┌${rawHeader}${topFill}┐`;
+    const bottomBoxLine = `${promptMargin}└${"─".repeat(headerMax)}┘`;
     return this.renderPanel(
       [
         ...metadata,
-        ...(bodyRows - metadata.length >= 3 ? [""] : []),
-        `  ┌─ Prompt ${this.theme.fg("dim", `Lines ${range}`)} ${"─".repeat(Math.max(0, promptBoxWidth - visibleWidth(`  ┌─ Prompt Lines ${range} `) - 1))}┐`,
-        ...(bodyRows - metadata.length >= 5 ? [""] : []),
-        ...visiblePrompt.map((line) => `  │ ${line} │`),
-        `  └${"─".repeat(Math.max(0, promptBoxWidth - 2))}┘`,
+        ...(hasSpacer ? [""] : []),
+        topBoxLine,
+        ...visiblePrompt.map((line) => `${promptMargin}│ ${this.pad(line, promptContentWidth)} │`),
+        bottomBoxLine,
       ],
       footer,
       width,
@@ -451,8 +554,18 @@ export class LoopManagementView implements Component {
   }
 
   private renderRows(width: number, rowBudget: number, bodyStartRow: number): string[] {
+    if (this.loops.length === 0) {
+      const lines = [
+        this.theme.fg("dim", " No active loops."),
+        this.theme.fg("dim", " Start one: /loop 5m <prompt>"),
+        this.theme.fg("dim", " Example:   /loop 30m --max-runs 3 check deploy"),
+      ];
+      return lines.slice(0, Math.max(1, rowBudget));
+    }
     const loops = this.filteredLoops();
-    if (loops.length === 0) return [this.theme.fg("dim", " No matching loops")];
+    if (loops.length === 0) {
+      return [this.theme.fg("dim", ` No loops matching "${this.query}" (Ctrl+U to clear)`)];
+    }
     // Each selection is one complete two-line item; never clip its second row.
     const maxVisible = Math.min(15, Math.max(0, Math.floor(rowBudget / (rowBudget >= 6 ? 3 : 2))));
     if (maxVisible === 0) return [];
@@ -468,7 +581,10 @@ export class LoopManagementView implements Component {
       const rowWidth = Math.max(0, width - 1);
       const nextWidth = Math.min(visibleWidth(nextLabel), rowWidth);
       const summaryWidth = Math.max(0, rowWidth - nextWidth - 1);
-      const summary = `${selected ? "› " : "  "}#${loop.id} ${truncateToWidth(loop.prompt.replace(/[\r\n]+/g, " "), 24, "…")}`;
+      const prefix = `${selected ? "› " : "  "}#${loop.id} `;
+      const promptBudget = Math.max(0, summaryWidth - visibleWidth(prefix));
+      const summaryText = truncateToWidth(loop.prompt.replace(/[\r\n]+/g, " "), promptBudget, "…");
+      const summary = `${prefix}${summaryText}`;
       const next = this.theme.fg(
         loop.pending ? "warning" : "accent",
         this.pad(nextLabel, nextWidth),
@@ -525,6 +641,9 @@ export class LoopManagementView implements Component {
       ];
     }
     if (!detail) {
+      if (this.loops.length === 0) {
+        return [this.fitHints(width, "q/esc close", [], "", "q close")];
+      }
       return [
         this.fitHints(
           width,
@@ -543,11 +662,14 @@ export class LoopManagementView implements Component {
       "↑↓/jk  q close",
     );
     if (this.getMaxHeight() < 10) return [navigation];
-    return [
-      "",
-      navigation,
-      this.fitHints(width, "c runs", ["m mode", "f fire", "x remove"], "←/esc back", "c  esc back"),
+    const editHints = [
+      ...(this.actions.setInterval ? ["i interval"] : []),
+      ...(this.actions.setPrompt ? ["p prompt"] : []),
+      "m mode",
+      "f fire",
+      "x remove",
     ];
+    return ["", navigation, this.fitHints(width, "c runs", editHints, "←/esc back", "c  esc back")];
   }
 
   private fitHints(
@@ -559,10 +681,11 @@ export class LoopManagementView implements Component {
   ): string {
     const options = [...middle];
     const contentWidth = Math.max(0, width - 2);
-    let text = [first, ...options, last].join("  ");
+    const join = () => [first, ...options, last].filter(Boolean).join("  ");
+    let text = join();
     while (visibleWidth(text) > contentWidth && options.length > 0) {
       options.pop();
-      text = [first, ...options, last].join("  ");
+      text = join();
     }
     if (visibleWidth(text) > contentWidth) text = compact;
     return this.theme.fg("dim", this.pad(` ${text}`, width));

@@ -75,7 +75,7 @@ test("mpi-loop stops after the configured total fire count", async () => {
 
     await commandHandler("", ctx);
     assert.ok(overlay);
-    assert.match(overlay.render(100).join("\n"), /No matching loops/);
+    assert.match(overlay.render(100).join("\n"), /No active loops/);
   } finally {
     await shutdownHandler?.({}, ctx);
     globalThis.setInterval = realSetInterval;
@@ -702,7 +702,7 @@ test("mpi-loop isolates loops across extension instances (tabs)", async () => {
     assert.ok(overlayB);
     const listB = overlayB.render(100).join("\n");
     assert.doesNotMatch(listB, /only-on-A/);
-    assert.match(listB, /No matching loops/);
+    assert.match(listB, /No active loops/);
 
     // Shutting down A must not kill loops that B creates afterward.
     await shutdownA!({}, ctxA);
@@ -844,7 +844,7 @@ test("mpi-loop refresh and timer tolerate stale ctx after session replacement", 
       },
     });
     if (!managementOverlay) throw new Error("management overlay should open");
-    assert.match(managementOverlay.render(100).join("\n"), /No matching loops/);
+    assert.match(managementOverlay.render(100).join("\n"), /No active loops/);
 
     // Fresh session_start must not resurrect the cancelled loop's widget.
     const widgetsBeforeRestart = setWidgetCalls;
@@ -999,6 +999,199 @@ test("clicking a loop widget row highlights on hover and opens details on that l
     assert.match(openedOverlay.screen, /second loop prompt/);
     openedOverlay.close();
     assert.equal(openedOverlay, undefined);
+  } finally {
+    await shutdownHandler?.({}, ctx);
+    globalThis.setInterval = realSetInterval;
+    globalThis.clearInterval = realClearInterval;
+    globalThis.setTimeout = realSetTimeout;
+    globalThis.clearTimeout = realClearTimeout;
+  }
+});
+
+test("help, --help, and -h notify usage without creating loops", async () => {
+  const sent: string[] = [];
+  const notices: Array<{ message: string; level: string }> = [];
+  let commandHandler: ((args: string, ctx: TestCommandContext) => Promise<void>) | undefined;
+  let shutdownHandler: ((event: unknown, ctx: unknown) => unknown) | undefined;
+  const ctx: TestCommandContext = {
+    ui: { notify: (message, level) => notices.push({ message, level }) },
+    isIdle: () => true,
+  };
+  const pi = {
+    registerCommand: (_name: string, options: { handler: typeof commandHandler }) => {
+      commandHandler = options.handler;
+    },
+    on: (event: string, handler: (event: unknown, ctx: unknown) => unknown) => {
+      if (event === "session_shutdown") shutdownHandler = handler;
+    },
+    events: { emit: () => {}, on: () => () => {} },
+    sendUserMessage: (prompt: string) => sent.push(prompt),
+  } as unknown as ExtensionAPI;
+
+  try {
+    loopExtension(pi);
+    assert.ok(commandHandler);
+    for (const flag of ["help", "--help", "-h"]) {
+      await commandHandler(flag, ctx);
+      assert.equal(notices.at(-1)?.level, "info", flag);
+      assert.match(notices.at(-1)?.message ?? "", /Usage: \/loop/, flag);
+    }
+    assert.deepEqual(sent, [], "help flags must never schedule or fire a loop");
+  } finally {
+    await shutdownHandler?.({}, ctx);
+  }
+});
+
+test("detail view i and p actions reschedule interval and rewrite prompt in extension state", async () => {
+  const sent: string[] = [];
+  const intervalCalls: Array<{ fn: () => void; ms: number }> = [];
+  const realSetInterval = globalThis.setInterval;
+  const realClearInterval = globalThis.clearInterval;
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
+  globalThis.setInterval = ((fn: () => void, ms?: number) => {
+    intervalCalls.push({ fn, ms: ms ?? 0 });
+    return intervalCalls.length as unknown as ReturnType<typeof setInterval>;
+  }) as typeof setInterval;
+  globalThis.clearInterval = (() => {}) as typeof clearInterval;
+  globalThis.setTimeout = (() => 1) as unknown as typeof setTimeout;
+  globalThis.clearTimeout = (() => {}) as typeof clearTimeout;
+
+  let commandHandler: ((args: string, ctx: TestCommandContext) => Promise<void>) | undefined;
+  let shutdownHandler: ((event: unknown, ctx: unknown) => unknown) | undefined;
+  let overlay: TestOverlay | undefined;
+  const ctx: TestCommandContext = {
+    ui: {
+      notify: () => {},
+      custom: async (factory) => {
+        overlay = factory(
+          { terminal: { rows: 30 }, requestRender: () => {} },
+          { fg: (_color, text) => text, bg: (_color, text) => text },
+          {},
+          () => {},
+        );
+      },
+    },
+    isIdle: () => true,
+  };
+  const pi = {
+    registerCommand: (_name: string, options: { handler: typeof commandHandler }) => {
+      commandHandler = options.handler;
+    },
+    on: (event: string, handler: (event: unknown, ctx: unknown) => unknown) => {
+      if (event === "session_shutdown") shutdownHandler = handler;
+    },
+    events: { emit: () => {}, on: () => () => {} },
+    sendUserMessage: (prompt: string) => sent.push(prompt),
+  } as unknown as ExtensionAPI;
+
+  try {
+    loopExtension(pi);
+    assert.ok(commandHandler);
+    await commandHandler("10m initial prompt", ctx);
+    sent.length = 0;
+
+    await commandHandler("", ctx);
+    assert.ok(overlay);
+    overlay.handleInput("\r");
+    overlay.handleInput("i");
+    overlay.handleInput("\x15");
+    for (const ch of "45s") overlay.handleInput(ch);
+    overlay.handleInput("\r");
+    assert.equal(intervalCalls.at(-1)?.ms, 45_000);
+
+    overlay.handleInput("p");
+    overlay.handleInput("\x15");
+    for (const ch of "updated via detail") overlay.handleInput(ch);
+    overlay.handleInput("\r");
+
+    intervalCalls.at(-1)?.fn();
+    assert.deepEqual(sent, ["updated via detail"]);
+  } finally {
+    await shutdownHandler?.({}, ctx);
+    globalThis.setInterval = realSetInterval;
+    globalThis.clearInterval = realClearInterval;
+    globalThis.setTimeout = realSetTimeout;
+    globalThis.clearTimeout = realClearTimeout;
+  }
+});
+
+test("loop widget uses full prompt width on wide screens, avoids wrapping on narrow screens, and highlights waiting", async () => {
+  const intervalFns: Array<() => void> = [];
+  const realSetInterval = globalThis.setInterval;
+  const realClearInterval = globalThis.clearInterval;
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
+  globalThis.setInterval = ((fn: () => void) => {
+    intervalFns.push(fn);
+    return intervalFns.length as unknown as ReturnType<typeof setInterval>;
+  }) as typeof setInterval;
+  globalThis.clearInterval = (() => {}) as typeof clearInterval;
+  globalThis.setTimeout = (() => 1) as unknown as typeof setTimeout;
+  globalThis.clearTimeout = (() => {}) as typeof clearTimeout;
+
+  let commandHandler: ((args: string, ctx: TestCommandContext) => Promise<void>) | undefined;
+  let sessionStartHandler: ((event: unknown, ctx: TestCommandContext) => unknown) | undefined;
+  let shutdownHandler: ((event: unknown, ctx: unknown) => unknown) | undefined;
+  let mountedWidget: (Component & { dispose?(): void }) | undefined;
+  const ansiTheme = {
+    fg: (color: string, text: string) =>
+      color === "warning" ? `\x1b[33m${text}\x1b[0m` : `\x1b[0m${text}\x1b[0m`,
+    bg: (_color: string, text: string) => `\x1b[44m${text}\x1b[0m`,
+    bold: (text: string) => `\x1b[1m${text}\x1b[0m`,
+  };
+  const fakeTui = { terminal: { rows: 30 }, requestRender: () => {} };
+  const ctx = {
+    hasUI: true,
+    isIdle: () => false,
+    ui: {
+      notify: () => {},
+      setWidget: (
+        _key: string,
+        factory:
+          | ((tui: typeof fakeTui, theme: typeof ansiTheme) => Component & { dispose?(): void })
+          | undefined,
+      ) => {
+        mountedWidget?.dispose?.();
+        mountedWidget = factory ? factory(fakeTui, ansiTheme) : undefined;
+      },
+    },
+  } as unknown as TestCommandContext;
+  const pi = {
+    registerCommand: (_name: string, options: { handler: typeof commandHandler }) => {
+      commandHandler = options.handler;
+    },
+    on: (event: string, handler: (event: unknown, ctx: unknown) => unknown) => {
+      if (event === "session_start") sessionStartHandler = handler as typeof sessionStartHandler;
+      if (event === "session_shutdown") shutdownHandler = handler;
+    },
+    events: { emit: () => {}, on: () => () => {} },
+    sendUserMessage: () => {},
+  } as unknown as ExtensionAPI;
+
+  try {
+    loopExtension(pi);
+    await sessionStartHandler?.({ type: "session_start" }, ctx);
+    const longPrompt = "check production deployment status and verify rollout health";
+    await commandHandler?.(`5m ${longPrompt}`, ctx);
+    // Trigger a busy tick so the loop transitions to pending/waiting.
+    intervalFns[0]?.();
+
+    assert.ok(mountedWidget);
+    const wideLines = mountedWidget.render(120);
+    assert.equal(wideLines.length, 5);
+    const wide = wideLines.join("\n");
+    assert.match(wide, /check production deployment status and verify rollout health/);
+    assert.match(wide, /\x1b\[33mwaiting\s*\x1b\[0m/);
+    assert.match(wide, /MODE/);
+    assert.doesNotMatch(wide, /\bON\b/);
+    assert.doesNotMatch(wide, /\bNAME\b/);
+
+    // Narrow terminals must keep one row per loop (no wrapping).
+    for (const narrowWidth of [50, 38, 28]) {
+      const narrow = mountedWidget.render(narrowWidth);
+      assert.equal(narrow.length, 5, `expected no row wrap at width ${narrowWidth}`);
+    }
   } finally {
     await shutdownHandler?.({}, ctx);
     globalThis.setInterval = realSetInterval;

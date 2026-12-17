@@ -54,13 +54,28 @@ function createView(entries: LoopViewEntry[], maxHeight = 16) {
         const entry = entries.find((item) => item.id === id);
         if (entry) entry.maxFireCount = maxFireCount;
       },
+      setInterval: (id, intervalMs) => {
+        const entry = entries.find((item) => item.id === id);
+        if (entry) {
+          entry.intervalLabel =
+            intervalMs < 60_000
+              ? `${Math.round(intervalMs / 1_000)}s`
+              : intervalMs < 3_600_000
+                ? `${Math.round(intervalMs / 60_000)}m`
+                : `${Math.round(intervalMs / 3_600_000)}h`;
+        }
+      },
+      setPrompt: (id, prompt) => {
+        const entry = entries.find((item) => item.id === id);
+        if (entry) entry.prompt = prompt;
+      },
       remove: () => {},
       clear: () => {},
     },
   );
 }
 
-test("list keeps short summaries above run metadata and separates complete tasks", () => {
+test("list fills available summary width above run metadata and separates complete tasks", () => {
   const entries = [
     loop({ prompt: "部署检查：".repeat(30), pending: true, maxFireCount: 5 }),
     loop({ id: "2", prompt: "second task", pending: true, maxFireCount: 5 }),
@@ -75,14 +90,42 @@ test("list keeps short summaries above run metadata and separates complete tasks
       assert.match(lines[second + 1]!, /Runs: 3\/5/);
       assert.match(lines[first]!, /waiting +│$/);
       assert.match(lines[second]!, /waiting +│$/);
-      const summary = lines[first]!.match(/#1 (.*?) +waiting/)!;
-      assert.ok(visibleWidth(summary[1]!) <= 24);
+      if (width === 100) {
+        const summary = lines[first]!.match(/#1 (.*?) +waiting/)!;
+        assert.ok(
+          visibleWidth(summary[1]!) > 24,
+          "wide list rows should use available width instead of capping summary at 24 chars",
+        );
+      }
       const shouldSeparate = height >= 16;
       assert.equal(second - first, shouldSeparate ? 3 : 2);
       if (shouldSeparate) assert.match(lines[first + 2]!, /^│ +│$/);
       assert.ok(lines.every((line) => visibleWidth(line) === width));
       assert.ok(lines.length <= height);
     }
+  }
+});
+
+test("detail prompt box borders align symmetrically across widths", () => {
+  for (const width of [24, 40, 64, 100]) {
+    const view = createView([loop({ prompt: "short\nSecond line with 中文 and suffix" })], 16);
+    view.handleInput(ENTER);
+    const lines = view.render(width);
+    const topIndex = lines.findIndex((line) => line.includes("┌─"));
+    const bottomIndex = lines.findIndex((line) => line.includes("└─"));
+    assert.ok(topIndex > 0 && bottomIndex > topIndex);
+    const topBox = lines[topIndex]!.slice(1, -1);
+    const bottomBox = lines[bottomIndex]!.slice(1, -1);
+    const leftCol = visibleWidth(topBox.slice(0, topBox.indexOf("┌")));
+    const rightCol = visibleWidth(topBox.slice(0, topBox.indexOf("┐")));
+    assert.equal(leftCol, visibleWidth(bottomBox.slice(0, bottomBox.indexOf("└"))));
+    assert.equal(rightCol, visibleWidth(bottomBox.slice(0, bottomBox.indexOf("┘"))));
+    for (let i = topIndex + 1; i < bottomIndex; i++) {
+      const row = lines[i]!.slice(1, -1);
+      assert.equal(visibleWidth(row.slice(0, row.indexOf("│"))), leftCol);
+      assert.equal(visibleWidth(row.slice(0, row.lastIndexOf("│"))), rightCol);
+    }
+    assert.ok(lines.every((line) => visibleWidth(line) === width));
   }
 });
 
@@ -269,7 +312,58 @@ test("inline clear requires y and otherwise preserves all tasks", () => {
   view.handleInput("c");
   view.handleInput("y");
   assert.deepEqual(entries, []);
-  assert.match(view.render(80).join("\n"), /No matching loops/);
+  const emptyScreen = view.render(80).join("\n");
+  assert.match(emptyScreen, /No active loops/);
+  assert.match(emptyScreen, /\/loop 5m/);
+  assert.doesNotMatch(emptyScreen, /Search:/);
+});
+
+test("empty search match distinguishes filter miss from empty loops list", () => {
+  const view = createView([loop({ prompt: "deploy check" })]);
+  for (const ch of "zzz") view.handleInput(ch);
+  const screen = view.render(80).join("\n");
+  assert.match(screen, /No loops matching "zzz"/);
+  assert.match(screen, /Ctrl\+U/);
+});
+
+test("i and p edit interval and prompt from loop details with validation", () => {
+  const entry = loop({ intervalLabel: "10m", prompt: "old prompt" });
+  const view = createView([entry]);
+  view.handleInput(ENTER);
+
+  // Edit interval: invalid rejected, too-short rejected, valid saved.
+  view.handleInput("i");
+  assert.match(view.render(80).join("\n"), /Loop 1 - Interval/);
+  view.handleInput("\x15"); // clear prefilled "10m"
+  for (const ch of "bad") view.handleInput(ch);
+  view.handleInput(ENTER);
+  assert.match(view.render(80).join("\n"), /Error: Invalid interval/);
+  assert.equal(entry.intervalLabel, "10m");
+
+  view.handleInput("\x15");
+  for (const ch of "5s") view.handleInput(ch);
+  view.handleInput(ENTER);
+  assert.match(view.render(80).join("\n"), /Error: Interval must be at least 10s/);
+  assert.equal(entry.intervalLabel, "10m");
+
+  view.handleInput("\x15");
+  for (const ch of "30s") view.handleInput(ch);
+  view.handleInput(ENTER);
+  assert.equal(entry.intervalLabel, "30s");
+  assert.match(view.render(80).join("\n"), /Interval: 30s/);
+
+  // Edit prompt: empty rejected, valid saved.
+  view.handleInput("p");
+  assert.match(view.render(80).join("\n"), /Loop 1 - Prompt/);
+  view.handleInput("\x15");
+  view.handleInput(ENTER);
+  assert.match(view.render(80).join("\n"), /Error: Prompt cannot be empty/);
+  assert.equal(entry.prompt, "old prompt");
+
+  for (const ch of "new prompt") view.handleInput(ch);
+  view.handleInput(ENTER);
+  assert.equal(entry.prompt, "new prompt");
+  assert.match(view.render(80).join("\n"), /new prompt/);
 });
 
 test("Enter opens a detail view that preserves the complete multiline prompt", () => {

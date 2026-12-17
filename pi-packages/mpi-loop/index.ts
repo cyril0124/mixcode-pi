@@ -17,7 +17,6 @@ import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-c
 import { DynamicBorder } from "@earendil-works/pi-coding-agent";
 import {
   type Component,
-  Spacer,
   Text,
   type TUI,
   type TuiMouseEvent,
@@ -55,6 +54,7 @@ Use -- to keep the remaining prompt literal.
 
 Commands:
  /loop — open management overlay
+ /loop help | --help | -h — show this usage message
  /loop [interval] [--max-runs N] [--] <prompt> — start a new loop
  /loop max-runs <id|name> <N|unlimited> — set total runs
  /loop stop <id|name> — stop a specific loop
@@ -138,44 +138,72 @@ class LoopWidgetComponent implements Component {
       return { start, height: rendered.length };
     };
 
+    const innerWidth = Math.max(0, width - 2);
     append(new DynamicBorder(borderColor));
-    append(
-      new Text(
-        theme.fg("accent", theme.bold("Active Loops")) +
-          theme.fg("dim", ` (${loops.length})`) +
-          theme.fg("dim", "  ·  click or /loop to manage"),
-        1,
-        0,
-      ),
-    );
-    append(new Spacer(1));
+    const titleBase =
+      theme.fg("accent", theme.bold("Active Loops")) + theme.fg("dim", ` (${loops.length})`);
+    const titleHint = theme.fg("dim", "  ·  click or /loop to manage");
+    const titleLine =
+      visibleWidth(titleBase) + visibleWidth(titleHint) <= innerWidth
+        ? titleBase + titleHint
+        : truncateToWidth(titleBase, innerWidth, "");
+    append(new Text(titleLine, 1, 0));
 
     const fitCell = (value: string, cellWidth: number): string => {
-      const clipped = truncateToWidth(value.replace(/[\r\n]+/g, " "), cellWidth, "...");
+      const clipped = truncateToWidth(value.replace(/[\r\n]+/g, " "), cellWidth, "…");
       return clipped + " ".repeat(Math.max(0, cellWidth - visibleWidth(clipped)));
     };
-    const tableWidth = Math.max(58, width - 6);
-    const flexibleWidth = Math.max(20, tableWidth - 38);
-    const nameWidth = Math.min(15, Math.max(8, Math.floor(flexibleWidth / 3)));
-    const promptWidth = Math.min(28, Math.max(12, flexibleWidth - nameWidth));
-    const header = ` ${fitCell("ON", 2)} ${fitCell("ID", 3)} ${fitCell("M", 1)} ${fitCell("NAME", nameWidth)} ${fitCell("INTERVAL", 8)} ${fitCell("PROMPT", promptWidth)} ${fitCell("NEXT", 9)} ${fitCell("RUNS", 9)}`;
-    append(new Text(theme.fg("dim", header), 1, 0));
+    const runLabel = (loop: LoopEntry) =>
+      loop.maxFireCount === null
+        ? String(loop.fireCount)
+        : `${loop.fireCount}/${loop.maxFireCount}`;
+    const idWidth = Math.max(3, ...loops.map((loop) => visibleWidth(`#${loop.id}`)));
+    const intervalWidth = 8;
+    const nextWidth = 9;
+    const runsWidth = Math.max(4, ...loops.map((loop) => visibleWidth(runLabel(loop))));
+    const modeWidth = 5;
+
+    // Reserve fixed columns first and give remaining width to PROMPT so narrow
+    // terminals never wrap rows and wide terminals do not cap PROMPT at 28 chars.
+    const showRuns = innerWidth >= 32;
+    const showInterval = innerWidth >= 42;
+    const showMode = innerWidth >= 50;
+    const fixedWidth =
+      idWidth +
+      (showMode ? 1 + modeWidth : 0) +
+      (showInterval ? 1 + intervalWidth : 0) +
+      1 +
+      nextWidth +
+      (showRuns ? 1 + runsWidth : 0);
+    const promptWidth = Math.max(6, innerWidth - fixedWidth - 1);
+
+    const headerCells = [
+      fitCell("ID", idWidth),
+      ...(showMode ? [fitCell("MODE", modeWidth)] : []),
+      ...(showInterval ? [fitCell("INTERVAL", intervalWidth)] : []),
+      fitCell("PROMPT", promptWidth),
+      fitCell("NEXT", nextWidth),
+      ...(showRuns ? [fitCell("RUNS", runsWidth)] : []),
+    ];
+    append(new Text(theme.fg("dim", truncateToWidth(headerCells.join(" "), innerWidth, "")), 1, 0));
 
     for (const loop of loops) {
-      const statusIcon = theme.fg("success", fitCell("✓", 2));
-      const idText = theme.fg("accent", fitCell(loop.id, 3));
-      const modeText = theme.fg("dim", fitCell(loop.mode === "defer" ? "D" : "S", 1));
-      const nameText = theme.fg("text", fitCell(loop.name, nameWidth));
-      const intervalText = theme.fg("dim", fitCell(loop.intervalLabel, 8));
-      const promptText = theme.fg("dim", fitCell(loop.prompt, promptWidth));
+      const idText = theme.fg("accent", fitCell(`#${loop.id}`, idWidth));
+      const modeText = theme.fg("dim", fitCell(loop.mode, modeWidth));
+      const intervalText = theme.fg("dim", fitCell(loop.intervalLabel, intervalWidth));
+      const promptText = theme.fg("text", fitCell(loop.prompt, promptWidth));
       const nextLabel = loop.pending ? "waiting" : formatRelativeTime(loop.nextRunAt);
-      const nextText = fitCell(nextLabel, 9);
-      const fireCount =
-        loop.maxFireCount === null
-          ? String(loop.fireCount)
-          : `${loop.fireCount}/${loop.maxFireCount}`;
-      const countText = theme.fg("accent", fitCell(fireCount, 9));
-      const rowLine = ` ${statusIcon} ${idText} ${modeText} ${nameText} ${intervalText} ${promptText} ${nextText} ${countText}`;
+      const nextText = theme.fg(loop.pending ? "warning" : "accent", fitCell(nextLabel, nextWidth));
+      const countText = theme.fg("accent", fitCell(runLabel(loop), runsWidth));
+      const rowCells = [
+        idText,
+        ...(showMode ? [modeText] : []),
+        ...(showInterval ? [intervalText] : []),
+        promptText,
+        nextText,
+        ...(showRuns ? [countText] : []),
+      ];
+      const rowLine = truncateToWidth(rowCells.join(" "), innerWidth, "");
       const bg =
         this.hoveredId === loop.id && typeof theme.bg === "function"
           ? (line: string) => theme.bg("selectedBg", line)
@@ -358,6 +386,29 @@ export default function (pi: ExtensionAPI) {
 
   const listLoops = () => Array.from(activeLoops.values());
 
+  // Command ctx is captured at schedule/reschedule time — dies on session replacement.
+  const makeOnTimerTick = (loopId: string, ctx: ExtensionContext) => () => {
+    const entry = activeLoops.get(loopId);
+    if (!entry) return;
+    try {
+      if (ctx.isIdle()) {
+        commitFire(entry, true);
+        return;
+      }
+      if (entry.mode === "skip") {
+        entry.nextRunAt = Date.now() + entry.intervalMs;
+        pi.events.emit("loop:change", {});
+        return;
+      }
+      entry.pending = true;
+      pi.events.emit("loop:change", {});
+    } catch (e) {
+      if (!isStaleCtxError(e)) throw e;
+      cancelLoop(entry);
+      pi.events.emit("loop:change", {});
+    }
+  };
+
   const openLoopManagement = async (
     ctx: ExtensionContext,
     initialLoopId?: string,
@@ -391,6 +442,22 @@ export default function (pi: ExtensionAPI) {
               setMaxFireCount: (id, maxFireCount) => {
                 const entry = activeLoops.get(id);
                 if (entry) setMaxFireCount(entry, maxFireCount);
+              },
+              setInterval: (id, intervalMs) => {
+                const entry = activeLoops.get(id);
+                if (!entry) return;
+                rescheduleLoop(
+                  entry,
+                  Math.max(intervalMs, MIN_INTERVAL_MS),
+                  makeOnTimerTick(id, ctx),
+                );
+                pi.events.emit("loop:change", {});
+              },
+              setPrompt: (id, prompt) => {
+                const entry = activeLoops.get(id);
+                if (!entry) return;
+                entry.prompt = prompt;
+                pi.events.emit("loop:change", {});
               },
               remove: (id) => {
                 const entry = activeLoops.get(id);
@@ -593,7 +660,7 @@ export default function (pi: ExtensionAPI) {
           { label: "30s <prompt>", description: "Run prompt every 30 seconds", value: "30s " },
           { label: "1m <prompt>", description: "Run prompt every 1 minute", value: "1m " },
           { label: "5m <prompt>", description: "Run prompt every 5 minutes", value: "5m " },
-          { label: "help", description: "Open the loop management overlay", value: "help" },
+          { label: "help", description: "Show /loop usage and examples", value: "help" },
         ];
       }
 
@@ -712,32 +779,15 @@ export default function (pi: ExtensionAPI) {
     },
     handler: async (args, ctx) => {
       const trimmed = args.trim();
-      // Command ctx is captured at schedule/reschedule time — dies on session replacement.
-      const makeOnTimerTick = (loopId: string) => () => {
-        const entry = activeLoops.get(loopId);
-        if (!entry) return;
-        try {
-          if (ctx.isIdle()) {
-            commitFire(entry, true);
-            return;
-          }
-          if (entry.mode === "skip") {
-            entry.nextRunAt = Date.now() + entry.intervalMs;
-            pi.events.emit("loop:change", {});
-            return;
-          }
-          entry.pending = true;
-          pi.events.emit("loop:change", {});
-        } catch (e) {
-          if (!isStaleCtxError(e)) throw e;
-          cancelLoop(entry);
-          pi.events.emit("loop:change", {});
-        }
-      };
 
       // ── No args: open management overlay ──────────────────────────
-      if (!trimmed || trimmed === "help") {
+      if (!trimmed) {
         await openLoopManagement(ctx);
+        return;
+      }
+
+      if (trimmed === "help" || trimmed === "--help" || trimmed === "-h") {
+        ctx.ui.notify(USAGE_MESSAGE, "info");
         return;
       }
 
@@ -827,7 +877,7 @@ export default function (pi: ExtensionAPI) {
           );
         }
         const effectiveMs = Math.max(intervalMs, MIN_INTERVAL_MS);
-        rescheduleLoop(entry, effectiveMs, makeOnTimerTick(entry.id));
+        rescheduleLoop(entry, effectiveMs, makeOnTimerTick(entry.id, ctx));
         ctx.ui.notify(
           `Loop "${entry.name}" (ID: ${entry.id}) rescheduled to every ${formatInterval(effectiveMs)}.`,
           "info",
@@ -894,7 +944,7 @@ export default function (pi: ExtensionAPI) {
       const name = generateName(prompt);
 
       // Timer ticks only: skip or coalesce-defer while busy. First/manual fire bypass this.
-      const onTimerTick = makeOnTimerTick(id);
+      const onTimerTick = makeOnTimerTick(id, ctx);
       const timer = setInterval(onTimerTick, effectiveMs);
 
       const expiryTimer = setTimeout(() => {
