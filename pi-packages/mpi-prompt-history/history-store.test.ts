@@ -545,14 +545,18 @@ test("ensurePromptHistoryState indexes the newest duplicate id and backfills bot
   const agentDir = await tempDir("duplicate-id");
   try {
     const sessionsRoot = nodePath.join(agentDir, "sessions");
-    await writeSessionFixture(nodePath.join(sessionsRoot, "a"), "duplicate", [
+    const olderFile = await writeSessionFixture(sessionsRoot, "duplicate", [
       { type: "session", id: "duplicate", cwd: "/old", timestamp: "2026-06-19T00:00:00Z" },
       {
         type: "message",
         message: { role: "user", content: "older", timestamp: Date.UTC(2026, 5, 19) },
       },
     ]);
-    const latestFile = await writeSessionFixture(nodePath.join(sessionsRoot, "b"), "duplicate", [
+    await fsPromises.rename(
+      olderFile,
+      nodePath.join(sessionsRoot, "2026-06-19T00-00-00-000Z_duplicate.jsonl"),
+    );
+    const latestFile = await writeSessionFixture(sessionsRoot, "duplicate", [
       { type: "session", id: "duplicate", cwd: "/new", timestamp: "2026-06-20T00:00:00Z" },
       {
         type: "message",
@@ -803,6 +807,57 @@ test("ensurePromptHistoryState backfills once and rescans only when a session ch
       { session_id: "s1", ts: Date.UTC(2026, 5, 20) / 1000, text: "hello history" },
       { session_id: "s1", ts: Date.UTC(2026, 5, 21) / 1000, text: "new external prompt" },
     ]);
+  } finally {
+    await fsPromises.rm(agentDir, { recursive: true, force: true });
+  }
+});
+
+test("subagent sessions nested under a parent session directory stay out of history and index", async () => {
+  const agentDir = await tempDir("subagent");
+  try {
+    const sessionsRoot = nodePath.join(agentDir, "sessions", "--repo--");
+    const parentPath = await writeSessionFixture(sessionsRoot, "tab", [
+      { type: "session", id: "tab", cwd: "/repo", timestamp: "2026-06-20T00:00:00.000Z" },
+      {
+        type: "message",
+        id: "u1",
+        message: { role: "user", content: "typed by the user", timestamp: Date.UTC(2026, 5, 20) },
+      },
+    ]);
+    // pi-subagents persists each child under <sessionsRoot>/<parentSessionId>/.
+    const writeSubagent = (id: string, prompt: string, at: number) =>
+      writeSessionFixture(nodePath.join(sessionsRoot, "tab"), id, [
+        {
+          type: "session",
+          id,
+          cwd: "/repo",
+          timestamp: new Date(at).toISOString(),
+          parentSession: parentPath,
+        },
+        { type: "session_info", name: `general-purpose#${id}` },
+        { type: "message", id: "p1", message: { role: "user", content: prompt, timestamp: at } },
+      ]);
+    await writeSubagent("sub1", "You are a read-only reviewer", Date.UTC(2026, 5, 20, 1));
+    const paths = promptHistoryPaths(agentDir);
+    const now = () => new Date(Date.UTC(2026, 5, 21));
+
+    const first = await ensurePromptHistoryState({ agentDir, sessionsRoot, now });
+    assert.deepEqual(first.warnings, []);
+    assert.equal(first.scannedSessions, 1);
+    assert.deepEqual(await readJsonl(paths.historyFile), [
+      { session_id: "tab", ts: Date.UTC(2026, 5, 20) / 1000, text: "typed by the user" },
+    ]);
+    assert.deepEqual(
+      (await readJsonl(paths.sessionIndexFile)).map((record) => record.id),
+      ["tab"],
+    );
+
+    // A subagent finishing later must not mark the index stale and force a full rescan.
+    await sleep(20);
+    await writeSubagent("sub2", "You are a code writer", Date.UTC(2026, 5, 20, 2));
+    const afterSubagent = await ensurePromptHistoryState({ agentDir, sessionsRoot, now });
+    assert.equal(afterSubagent.scannedSessions, 0);
+    assert.equal((await readJsonl(paths.historyFile)).length, 1);
   } finally {
     await fsPromises.rm(agentDir, { recursive: true, force: true });
   }

@@ -182,8 +182,9 @@ export async function appendHistoryEntry(
 
 /**
  * Backfill recent prompts and rebuild the session index when either output is
- * missing or stale. Scans every session JSONL under `sessionsRoot`, retaining
- * only prompt candidates and index metadata between files. Parsing yields to
+ * missing or stale. Scans the top-level session JSONL files in `sessionsRoot`
+ * (subagent sessions in subdirectories are skipped), retaining only prompt
+ * candidates and index metadata between files. Parsing yields to
  * the event loop between time slices; callers start it in the background at
  * most once per root per process.
  */
@@ -199,10 +200,14 @@ export async function ensurePromptHistoryState(options: {
     await ensurePrivateDir(paths.dataDir);
     const maxBytes = await readHistoryMaxBytes(paths.configFile);
     const historyMissing = !(await pathExists(paths.historyFile));
-    const tree = await listSessionJsonlTree(options.sessionsRoot);
-    const indexStale = await isIndexStale(paths.sessionIndexFile, tree.files, tree.latestMtime);
+    const listing = await listTopLevelSessionJsonl(options.sessionsRoot);
+    const indexStale = await isIndexStale(
+      paths.sessionIndexFile,
+      listing.files,
+      listing.latestMtime,
+    );
     if (historyMissing || indexStale) {
-      const sessions = await parseSessionFiles(tree.files);
+      const sessions = await parseSessionFiles(listing.files);
       scannedSessions = sessions.length;
       const now = options.now ? options.now() : new Date();
       const since = new Date(now.getTime() - DEFAULT_HISTORY_BACKFILL_DAYS * 24 * 60 * 60 * 1000);
@@ -565,30 +570,26 @@ function copyRetainedText(text: string): string {
   return Buffer.from(text, "utf16le").toString("utf16le");
 }
 
-async function listSessionJsonlTree(
+async function listTopLevelSessionJsonl(
   sessionsRoot: string,
 ): Promise<{ files: string[]; latestMtime: number }> {
   const files: string[] = [];
   let latestMtime = 0;
-  async function walk(dir: string): Promise<void> {
-    let entries: Dirent[];
-    try {
-      entries = await fs.readdir(dir, { withFileTypes: true });
-    } catch {
-      // Root may not exist yet on a first run.
-      return;
-    }
-    for (const entry of entries) {
-      const child = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        await walk(child);
-      } else if (entry.isFile() && entry.name.endsWith(".jsonl")) {
-        files.push(child);
-        latestMtime = Math.max(latestMtime, (await fs.stat(child)).mtimeMs);
-      }
-    }
+  let entries: Dirent[];
+  try {
+    entries = await fs.readdir(sessionsRoot, { withFileTypes: true });
+  } catch {
+    // Root may not exist yet on a first run.
+    return { files, latestMtime };
   }
-  await walk(sessionsRoot);
+  // Subdirectories hold subagent sessions (<sessionsRoot>/<parentSessionId>/),
+  // whose prompts were written by an agent, not typed by the user.
+  for (const entry of entries) {
+    if (!entry.isFile() || !entry.name.endsWith(".jsonl")) continue;
+    const child = path.join(sessionsRoot, entry.name);
+    files.push(child);
+    latestMtime = Math.max(latestMtime, (await fs.stat(child)).mtimeMs);
+  }
   files.sort();
   return { files, latestMtime };
 }
