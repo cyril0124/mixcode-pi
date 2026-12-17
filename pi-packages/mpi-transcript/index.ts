@@ -237,54 +237,42 @@ function collectTranscriptStats(entries: SessionEntry[]): TranscriptStats {
 }
 
 /**
- * Itemized stats section (Tools/Skills): a header line followed by one
- * `    - name × N` line per item, sorted by count desc then name. An empty
- * section renders `none` on the header line.
+ * Itemized stats value (Tools/Skills): `summary: name ×N · …`, sorted by count
+ * desc then name, or `summary: none`. Names stay in code spans so legacy
+ * markdown syntax does not read `a_b_c` as italics.
  */
-function statItemLines(
-  label: string,
-  summary: string,
-  items: ReadonlyMap<string, number>,
-): string[] {
+function statItemsValue(summary: string, items: ReadonlyMap<string, number>): string {
   const sorted = [...items.entries()].sort(
     ([nameA, countA], [nameB, countB]) => countB - countA || nameA.localeCompare(nameB),
   );
-  return [
-    `${label} · ${summary}:${sorted.length ? "" : " none"}`,
-    ...sorted.map(([name, count]) => `    - \`${name}\` × ${count}`),
-  ];
+  const list = sorted.map(([name, count]) => `\`${name}\` ×${count}`).join(" · ");
+  return `${summary}: ${list || "none"}`;
 }
 
-/** Rounded box shown before the selected transcript content. */
+/**
+ * Stats header shown before the selected transcript content. Unboxed on
+ * purpose: a right border padded to the longest line (usually the session file
+ * path) overflows narrow windows and wraps every row in two.
+ */
 function renderTranscriptStats(
   stats: TranscriptStats,
   sessionFile: string | null | undefined,
 ): string {
-  // The session file path stays on one line because a mid-path break is
-  // unreadable, so it may widen the box; same for an oversized tool name.
-  const lines = [
-    `Session · ${stats.sessionTurns} turn${stats.sessionTurns === 1 ? "" : "s"} · ${stats.messageCount} message${stats.messageCount === 1 ? "" : "s"} · ${stats.durationMs === undefined ? "duration n/a" : fmtDuration(stats.durationMs)}`,
-    `File · ${sessionFile ?? "In-memory"}`,
-    `Result · ${stats.resultCounts.success} success · ${stats.resultCounts.errors} errors · ${stats.resultCounts.pending} pending`,
-    ...statItemLines(
-      "Tools",
-      `${stats.totalToolCalls} ${stats.nestedCallsComplete ? "total" : "recorded (incomplete)"}`,
-      stats.toolCalls,
-    ),
-    ...statItemLines(
-      "Skills",
-      `${[...stats.skills.values()].reduce((total, count) => total + count, 0)} reads`,
-      stats.skills,
-    ),
-  ];
-  const title = "📊 Transcript Stats";
-  const width = Math.max(title.length, ...lines.map((line) => line.length));
-  const row = (text: string) => `│ ${text.padEnd(width)} │`;
+  const row = (label: string, value: string) => `   ${label.padEnd(7)}${value}`;
+  const { success, errors, pending } = stats.resultCounts;
+  const skillReads = [...stats.skills.values()].reduce((total, count) => total + count, 0);
   return [
-    `╭${"─".repeat(width + 2)}╮`,
-    row(title),
-    ...lines.map(row),
-    `╰${"─".repeat(width + 2)}╯`,
+    `📊 Session · ${stats.sessionTurns} turn${stats.sessionTurns === 1 ? "" : "s"} · ${stats.messageCount} message${stats.messageCount === 1 ? "" : "s"} · ${stats.durationMs === undefined ? "duration n/a" : fmtDuration(stats.durationMs)}`,
+    row("File", sessionFile ?? "In-memory"),
+    row("Result", `${success} success · ${errors} errors · ${pending} pending`),
+    row(
+      "Tools",
+      statItemsValue(
+        `${stats.totalToolCalls} ${stats.nestedCallsComplete ? "total" : "recorded (incomplete)"}`,
+        stats.toolCalls,
+      ),
+    ),
+    row("Skills", statItemsValue(`${skillReads} reads`, stats.skills)),
   ].join("\n");
 }
 
@@ -336,13 +324,17 @@ function blockText(content: unknown): string {
     .join("\n");
 }
 
-/** Elapsed time as `3.2s` (<10s), `42s` (<60s), or `2m 5s`. */
+/** Elapsed time as `3.2s` (<10s), `42s` (<60s), `2m 5s` (<1h), or `17h 7m`. */
 function fmtDuration(ms: number): string {
   const s = ms / 1000;
   if (s < 10) return `${s.toFixed(1)}s`;
   if (s < 60) return `${Math.round(s)}s`;
-  const m = Math.floor(s / 60);
-  return `${m}m ${Math.round(s - m * 60)}s`;
+  if (s < 3600) {
+    const m = Math.floor(s / 60);
+    return `${m}m ${Math.round(s - m * 60)}s`;
+  }
+  const h = Math.floor(s / 3600);
+  return `${h}h ${Math.floor((s - h * 3600) / 60)}m`;
 }
 
 /** Entry timestamp as local `YYYY-MM-DD HH:mm:ss`; raw value if unparsable. */
@@ -773,8 +765,11 @@ function renderGrowthChart(
     // Growth rate = delta relative to the previous turn's context. Every
     // point's tokens are > 0, so the denominator is safe.
     const prevTokens = i > 0 ? points[i - 1]!.tokens : undefined;
+    // A turn label repeats on every tool-loop step; printing it only on the
+    // turn's first row makes each round read as one visual group.
+    const sameTurn = i > 0 && points[i - 1]!.turn === p.turn;
     const cells = [
-      `#${String(p.turn).padStart(3)}`,
+      sameTurn ? "    " : `#${String(p.turn).padStart(3)}`,
       fmtTokens(p.tokens).padStart(7),
       `${((p.tokens / denominator) * 100).toFixed(1)}%`.padStart(6),
       contextBar(p.tokens / denominator),
@@ -854,6 +849,123 @@ interface ToolResultInfo {
   nestedCalls?: NestedToolCalls;
 }
 
+/**
+ * A tool's arguments as the reader wants them: a one-line summary for the
+ * heading plus input fences. Every input fence carries a language tag, which
+ * the editor scripts use to tell input folds from (untagged) output folds.
+ */
+interface ToolArgsView {
+  summary?: string;
+  blocks: Array<{ lang: string; text: string }>;
+}
+
+/** Heading-safe single line, capped so the badge row stays one screen row. */
+function oneLine(text: string, max = 80): string {
+  const flat = text.replace(/\s+/g, " ").trim();
+  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+}
+
+/** Fence language for a file path's extension; `text` when there is none. */
+function langForPath(filePath: string): string {
+  return path.extname(filePath).slice(1).replace(/\W/g, "") || "text";
+}
+
+/**
+ * Built-in tools whose arguments carry code or file content render that
+ * content verbatim, since JSON escaping folds a multi-line script onto one
+ * line. Fields the special case does not consume, and every other tool, fall
+ * back to pretty-printed JSON.
+ */
+function toolArgsView(name: string | undefined, args: Record<string, unknown>): ToolArgsView {
+  const rest: Record<string, unknown> = { ...args };
+  const take = (key: string): string | undefined => {
+    const value = rest[key];
+    if (typeof value !== "string") return undefined;
+    delete rest[key];
+    return value;
+  };
+  const blocks: ToolArgsView["blocks"] = [];
+  let summary: string | undefined;
+  if (name === "bash") {
+    const command = take("command");
+    const description = take("description");
+    if (command !== undefined) blocks.push({ lang: "bash", text: command });
+    if (description) summary = oneLine(description);
+  } else if (name === "codemode") {
+    const code = take("code");
+    if (code !== undefined) blocks.push({ lang: "js", text: code });
+  } else if (name === "read" || name === "write" || name === "edit") {
+    const filePath = take("path") ?? take("file_path");
+    if (filePath !== undefined) summary = oneLine(filePath, 120);
+    const lang = langForPath(filePath ?? "");
+    if (name === "write") {
+      const content = take("content");
+      if (content !== undefined) blocks.push({ lang, text: content });
+    }
+    if (name === "edit" && Array.isArray(rest.edits) && rest.edits.every(isTextEdit)) {
+      const edits = rest.edits;
+      delete rest.edits;
+      const diff = edits.map((edit) => [
+        ...edit.oldText.split("\n").map((line) => `-${line}`),
+        ...edit.newText.split("\n").map((line) => `+${line}`),
+      ]);
+      blocks.push({ lang: "diff", text: diff.map((hunk) => hunk.join("\n")).join("\n@@\n") });
+    }
+  }
+  if (Object.keys(rest).length) {
+    blocks.push({ lang: "json", text: JSON.stringify(rest, null, 2) });
+  }
+  return { summary, blocks };
+}
+
+function isTextEdit(value: unknown): value is { oldText: string; newText: string } {
+  const edit = value as { oldText?: unknown; newText?: unknown } | null;
+  return typeof edit?.oldText === "string" && typeof edit.newText === "string";
+}
+
+/**
+ * Expand tool-output lines that are whole JSON objects carrying multi-line
+ * strings (codemode's `{"output":"…\\n…"}` records): scalar fields join on one
+ * line, and each multi-line string prints verbatim under a `── key ──` rule.
+ * Nested objects flatten to dotted keys. Other lines pass through unchanged.
+ */
+function expandJsonLines(text: string): string {
+  if (!text.includes("{")) return text;
+  return text
+    .split("\n")
+    .flatMap((line) => expandJsonLine(line) ?? [line])
+    .join("\n");
+}
+
+function expandJsonLine(line: string): string[] | undefined {
+  const trimmed = line.trim();
+  if (!trimmed.startsWith("{") || !trimmed.endsWith("}") || !trimmed.includes("\\n")) {
+    return undefined;
+  }
+  let value: unknown;
+  try {
+    value = JSON.parse(trimmed);
+  } catch {
+    return undefined;
+  }
+  const scalars: string[] = [];
+  const blocks: string[] = [];
+  const walk = (node: unknown, key: string): void => {
+    if (typeof node === "string" && node.includes("\n")) {
+      blocks.push(`── ${key || "value"} ──`, node.replace(/\n+$/, ""));
+    } else if (node !== null && typeof node === "object" && !Array.isArray(node)) {
+      for (const [child, childValue] of Object.entries(node)) {
+        walk(childValue, key ? `${key}.${child}` : child);
+      }
+    } else {
+      scalars.push(`${key}: ${typeof node === "string" ? node : JSON.stringify(node)}`);
+    }
+  };
+  walk(value, "");
+  if (!blocks.length) return undefined;
+  return [...(scalars.length ? [scalars.join(" · ")] : []), ...blocks];
+}
+
 function renderToolCall(
   call: ToolCallBlock,
   result: ToolResultInfo | undefined,
@@ -870,14 +982,16 @@ function renderToolCall(
   if (parentToolName) status += ` · via ${parentToolName}`;
   if (result?.durationMs !== undefined) status += ` · ${fmtDuration(result.durationMs)}`;
 
-  let argsBlock = "";
-  if (call.arguments && Object.keys(call.arguments).length) {
-    const json = JSON.stringify(call.arguments, null, 2);
-    const f = fenceFor(json);
-    argsBlock = `\n\n${f}json\n${json}\n${f}`;
-  }
+  const args = toolArgsView(call.name, call.arguments ?? {});
+  if (args.summary) status += ` · ${args.summary}`;
+  const argsBlock = args.blocks
+    .map(({ lang, text }) => {
+      const f = fenceFor(text);
+      return `\n\n${f}${lang}\n${text}\n${f}`;
+    })
+    .join("");
 
-  const resultText = result?.text.trim() ?? "";
+  const resultText = expandJsonLines(result?.text.trim() ?? "");
   let body = "";
   if (resultText) {
     const lines = resultText.split("\n");
@@ -1438,7 +1552,7 @@ function _G.MpiTranscriptFoldtext()
   end
   local open = vim.fn.getline(math.max(1, s - 1))
   local lang = open:match(tick3 .. "+(%w*)") or ""
-  local io = lang == "json" and "in" or "out"
+  local io = lang ~= "" and "in" or "out"
   return "  ▸ " .. name .. " " .. io .. " · " .. (e - s + 1) .. " lines"
 end
 vim.opt_local.foldtext = "v:lua.MpiTranscriptFoldtext()"
@@ -1610,7 +1724,9 @@ local function heading_label(info)
   local h = info.text:gsub("^#+%s+", "")
   local below = lines[info.lnum + 1] or ""
   if below == "" then below = lines[info.lnum + 2] or "" end
-  local dur = below:match([[· ([%d%.]+s) · %d%d%d%d%-]]) or below:match([[· (%d+m %d+s) · %d%d%d%d%-]])
+  local dur = below:match([[· ([%d%.]+s) · %d%d%d%d%-]])
+    or below:match([[· (%d+m %d+s) · %d%d%d%d%-]])
+    or below:match([[· (%d+h %d+m) · %d%d%d%d%-]])
   if dur then h = h .. " · " .. dur end
   return h
 end
@@ -1777,7 +1893,7 @@ function! MpiTranscriptFoldtext() abort
   endwhile
   let l:open = getline(max([1, l:s - 1]))
   let l:lang = matchstr(l:open, s:tick . '\\+\\zs\\w*')
-  let l:io = l:lang ==# 'json' ? 'in' : 'out'
+  let l:io = l:lang !=# '' ? 'in' : 'out'
   return '  ▸ ' . l:name . ' ' . l:io . ' · ' . (l:e - l:s + 1) . ' lines'
 endfunction
 setlocal foldtext=MpiTranscriptFoldtext()
@@ -1899,6 +2015,9 @@ function! MpiTranscriptStatus() abort
   let l:dur = matchstr(l:below, '· \\zs[0-9.]\\+s\\ze · [0-9][0-9][0-9][0-9]-')
   if l:dur ==# ''
     let l:dur = matchstr(l:below, '· \\zs[0-9]\\+m [0-9]\\+s\\ze · [0-9][0-9][0-9][0-9]-')
+  endif
+  if l:dur ==# ''
+    let l:dur = matchstr(l:below, '· \\zs[0-9]\\+h [0-9]\\+m\\ze · [0-9][0-9][0-9][0-9]-')
   endif
   if l:dur !=# ''
     let l:h = l:h . ' · ' . l:dur

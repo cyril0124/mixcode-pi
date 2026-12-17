@@ -82,7 +82,7 @@ const TRANSCRIPT_VIEW_MARKDOWN = [
   "}",
   "```",
   "",
-  "```text",
+  "```",
   "world",
   // Verbatim tool output shaped like transcript chrome. It must survive
   // to the screen as written.
@@ -685,20 +685,27 @@ test("buildViewText thinking: labels each block with its round", () => {
   assert.match(text, /\*\*Turn 2\*\*\n\nsecond thought/);
 });
 
-test("buildViewText chatlog: renders tool call arguments as a JSON block", () => {
+test("buildViewText chatlog: bash renders its command verbatim and leftover arguments as JSON", () => {
   const entries: SessionEntry[] = [
     assistantEntry([
       {
         type: "toolCall",
         id: "call-3",
         name: "bash",
-        arguments: { command: "git status", timeout: 60 },
+        arguments: {
+          command: "git status\ngit log -1",
+          description: "Inspect repository state",
+          timeout: 60,
+        },
       },
     ]),
     toolResultEntry("call-3", "clean"),
   ];
   const text = buildViewText("chatlog", entries);
-  assert.match(text, /```json\n\{\n {2}"command": "git status",\n {2}"timeout": 60\n\}\n```/);
+  assert.match(text, /### 🔧 Tool: bash — ✅ success · Inspect repository state\n/);
+  assert.match(text, /```bash\ngit status\ngit log -1\n```/);
+  assert.match(text, /```json\n\{\n {2}"timeout": 60\n\}\n```/);
+  assert.doesNotMatch(text, /"command"/);
 });
 
 test("buildViewText chatlog: omits the JSON block when arguments are empty", () => {
@@ -1314,13 +1321,13 @@ test("buildViewText: shows full-branch tool and SKILL statistics at the top", ()
   const text = buildViewText("chatlog", entries, { lastTurns: 1 });
   assert.match(
     text,
-    /^# Chat Export\n\n╭─+╮\n│ 📊 Transcript Stats +│\n│ Session · 2 turns · 7 messages · [\d.]+s +│\n│ File · In-memory +│\n│ Result · 2 success · 1 errors · 2 pending +│\n│ Tools · 5 total: +│\n│ +- `read` × 3 +│\n│ +- `bash` × 2 +│\n│ Skills · 2 reads: +│\n│ +- `worktree-dev` × 2 +│\n╰─+╯/m,
+    /^# Chat Export\n\n📊 Session · 2 turns · 7 messages · [\d.]+s\n {3}File {3}In-memory\n {3}Result 2 success · 1 errors · 2 pending\n {3}Tools {2}5 total: `read` ×3 · `bash` ×2\n {3}Skills 2 reads: `worktree-dev` ×2\n/m,
   );
   assert.match(text, /earlier 1 turn omitted/);
   assert.doesNotMatch(text, /q1/);
 });
 
-test("buildViewText: stats box lists each tool on its own line, sorted by count", () => {
+test("buildViewText: stats lists tools inline, sorted by count", () => {
   const toolNames = Array.from({ length: 4 }, (_, i) => `tool-with-a-long-name-${i}`);
   const entries: SessionEntry[] = [
     userEntry("q"),
@@ -1336,26 +1343,18 @@ test("buildViewText: stats box lists each tool on its own line, sorted by count"
   const text = buildViewText("chatlog", entries);
   // toolNames[0] is called twice, so it sorts first despite its id order.
   const expected = [
-    "│ Tools · 5 total:│",
-    `│     - \`${toolNames[0]}\` × 2│`,
-    ...toolNames.slice(1).map((name) => `│     - \`${name}\` × 1│`),
-  ];
-  const box = text
-    .slice(text.indexOf("╭"), text.indexOf("╯") + 1)
-    .split("\n")
-    // Box rows are padded to a uniform width; drop the padding for comparison.
-    .map((line) => line.replace(/ +│$/, "│"));
-  assert.deepEqual(
-    box.filter((line) => line.startsWith("│ Tools") || line.includes(" × ")),
-    expected,
-  );
+    `\`${toolNames[0]}\` ×2`,
+    ...toolNames.slice(1).map((name) => `\`${name}\` ×1`),
+  ].join(" · ");
+  const toolsLine = text.split("\n").find((line) => line.startsWith("   Tools "));
+  assert.equal(toolsLine, `   Tools  5 total: ${expected}`);
 });
 
-test("buildViewText: stats box keeps a long session file path on one line", () => {
+test("buildViewText: stats keeps a long session file path on one line", () => {
   const sessionFile =
     "/nfs/home/user/.pi/agent/sessions/2026/09/01/very-long-session-file-name.jsonl";
   const text = buildViewText("chatlog", [userEntry("q")], { sessionFile });
-  const fileLine = text.split("\n").find((line) => line.includes("File · "));
+  const fileLine = text.split("\n").find((line) => line.startsWith("   File "));
   assert.ok(fileLine?.includes(sessionFile), "session file path is broken across lines");
 });
 
@@ -1401,8 +1400,7 @@ test("buildViewText chatlog: failed SKILL.md read keeps the generic tool renderi
     toolResultEntry("call-sk3", "Error: ENOENT", true),
   ];
   const text = buildViewText("chatlog", entries);
-  assert.match(text, /### 🔧 Tool: read — ❌ error/);
-  assert.match(text, /```json/);
+  assert.match(text, /### 🔧 Tool: read — ❌ error · \/skills\/lost\/SKILL\.md\n/);
   assert.doesNotMatch(text, /📘/);
 });
 
@@ -1412,8 +1410,8 @@ test("buildViewText chatlog: SKILL.md read without frontmatter keeps the generic
     toolResultEntry("call-sk4", "# just markdown"),
   ];
   const text = buildViewText("chatlog", entries);
-  assert.match(text, /🔧 Tool: read/);
-  assert.match(text, /```json/);
+  assert.match(text, /🔧 Tool: read — ✅ success · \/skills\/raw\/SKILL\.md\n/);
+  assert.match(text, /# just markdown/);
 });
 
 test("buildViewText chatlog: ordinary read of a non-SKILL file keeps the generic rendering", () => {
@@ -1422,8 +1420,8 @@ test("buildViewText chatlog: ordinary read of a non-SKILL file keeps the generic
     toolResultEntry("call-r1", "const x = 1;"),
   ];
   const text = buildViewText("chatlog", entries);
-  assert.match(text, /### 🔧 Tool: read — ✅ success/);
-  assert.match(text, /```json/);
+  assert.match(text, /### 🔧 Tool: read — ✅ success · \/src\/index\.ts\n/);
+  assert.doesNotMatch(text, /```json/);
 });
 
 test("buildViewText chatlog: folded multiline description joins into one paragraph; name falls back to the directory", () => {

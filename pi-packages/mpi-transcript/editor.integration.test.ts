@@ -131,7 +131,7 @@ test("transcript auto mode opens nvim before vim through the command handler", a
     writeTranscriptConfig(agentDir, { editor: "builtin" });
     await command.handler("latest-user", ctx);
     assert.equal(inAppCalls, 2);
-    assert.ok(inAppContent?.includes(`│ File · ${sessionFile}`));
+    assert.ok(inAppContent?.includes(`   File   ${sessionFile}`));
     assert.deepEqual(lifecycle, [
       "stop",
       "start",
@@ -423,13 +423,13 @@ test("transcript command exports nested calls in chatlog but not in model contex
     };
     await command.handler("chatlog full", ctx);
     const full = views.at(-1)!;
-    assert.match(full, /Tools · 9 recorded \(incomplete\)/);
-    assert.match(full, /Result · 5 success · 3 errors · 1 pending/);
-    assert.match(full, /`read` × 3/);
-    assert.match(full, /`codemode` × 2/);
-    assert.match(full, /`edit` × 2/);
-    assert.match(full, /`review` × 2/);
-    assert.match(full, /`missing` × 1/);
+    assert.match(full, /Tools {2}9 recorded \(incomplete\)/);
+    assert.match(full, /Result 5 success · 3 errors · 1 pending/);
+    assert.match(full, /`read` ×3/);
+    assert.match(full, /`codemode` ×2/);
+    assert.match(full, /`edit` ×2/);
+    assert.match(full, /`review` ×2/);
+    assert.match(full, /`missing` ×1/);
     assert.doesNotMatch(full, /`decoy` ×/);
     assert.match(full, /Tool: codemode — ✅ success[\s\S]*filtered first-round output/);
     assert.match(full, /Tool: read — ✅ success · via codemode · 0\.0s/);
@@ -451,7 +451,7 @@ test("transcript command exports nested calls in chatlog but not in model contex
 
     await command.handler("chatlog 1 full", ctx);
     const tail = views.at(-1)!;
-    assert.match(tail, /Tools · 9 recorded \(incomplete\)/);
+    assert.match(tail, /Tools {2}9 recorded \(incomplete\)/);
     assert.match(tail, /earlier 1 turn omitted/);
     assert.match(tail, /saved\.ts/);
     assert.doesNotMatch(tail, /unfinished\.ts|filtered first-round output/);

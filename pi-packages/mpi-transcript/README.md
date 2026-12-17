@@ -21,6 +21,20 @@ To change the folding threshold, select `Fold threshold` and press Enter. Ctrl+U
 
 `/transcript context` renders the effective context from Pi's canonical session projection: branch resolution, compaction, and Pi 0.87 `context_edit` entries (omitted targets disappear; replaced targets show their replacement content; retained non-contributing compaction checkpoints are dropped). Other targets render the raw branch, where edited entries keep their original content. In every chat-style view (`context`, `chatlog`), a `✏️ Context Edit` section names the target entry. The label is the target's role plus a snippet of its content, or the raw entry id when the target is outside the slice. For replacements the section also quotes the replacement text.
 
+## Tool calls
+
+Each tool call renders as a heading with its status and duration, followed by its input and output. Arguments that carry code or file content print verbatim instead of as escaped JSON:
+
+| Tool | Heading suffix | Input block |
+| --- | --- | --- |
+| `bash` | `description` | `command` as `bash` |
+| `codemode` | none | `code` as `js` |
+| `read` | path | none |
+| `write` | path | `content`, tagged by file extension |
+| `edit` | path | `edits` as a `diff` (`-` old, `+` new, `@@` between edits) |
+
+Arguments the table does not consume, and all arguments of other tools, follow as pretty-printed JSON. Output lines that are whole JSON objects carrying multi-line strings, such as codemode's nested results, expand: scalar fields join on one line, and each multi-line string prints under a `── key ──` rule.
+
 ## Nested tool calls
 
 `/transcript chatlog` lists recorded calls made inside `codemode` or another tool after the outer call. Calls keep their recorded order and show available arguments, status, duration, and error. The `via` label identifies the outer tool, whose script and filtered output remain visible.
