@@ -21,6 +21,13 @@ test("config: removed configuration keys fail as unknown", () => {
   assert.ok(!parseStuckGuardConfig({ identicalRunThreshold: 3 }).ok);
 });
 
+test("config: retired similarCallThreshold key is ignored for existing config files", () => {
+  const result = parseStuckGuardConfig({ similarCallThreshold: 5 });
+  assert.ok(result.ok);
+  assert.deepEqual(result.config, DEFAULT_STUCK_GUARD_CONFIG);
+  assert.equal("similarCallThreshold" in result.config, false);
+});
+
 test("config: invalid provider watchdog values fail loudly", () => {
   assert.ok(!parseStuckGuardConfig({ streamWatchdogEnabled: "yes" }).ok);
   assert.ok(!parseStuckGuardConfig({ streamStartTimeoutSeconds: -1 }).ok);
@@ -54,7 +61,6 @@ test("config: valid provider watchdog values override defaults", () => {
     streamRetryStartTimeoutSeconds: 3,
     knownTimeoutCooldownSeconds: 9,
     schemaHintFailureThreshold: 2,
-    similarCallThreshold: 5,
     doomLoop: { action: "deny" },
   });
 });

@@ -1,6 +1,6 @@
 # mpi-stuck-guard
 
-`mpi-stuck-guard` blocks oversized recursive searches, detects identical, similar, and cyclic tool-call repetition, aborts stalled provider streams through the host retry path, and steers the model after repeated parameter-validation failures.
+`mpi-stuck-guard` blocks oversized recursive searches, detects identical and cyclic tool-call repetition, aborts stalled provider streams through the host retry path, and steers the model after repeated parameter-validation failures.
 
 ## Doom loop
 
@@ -11,32 +11,19 @@
   "doomLoop": {
     "action": "deny",
     "message": "Change the input before retrying."
-  },
-  "similarCallThreshold": 5
+  }
 }
 ```
 
 Identical calls use recursively sorted JSON object keys; array order and literal string contents remain significant. The action applies from the third consecutive call with the same tool and canonical arguments. Successful and failed calls both count.
 
-Similar calls use the last `similarCallThreshold` consecutive same-tool calls (default 5, integer 2–64). Similarity is evaluated after `tool_result` arrives (and directly when `doom_loop` blocks a call). When mean adjacent character-bigram Dice similarity over canonical arguments reaches 85% without observed progress, a visible steering reminder is sent. Similarity never blocks calls or opens approval dialogs.
-
-Progress resets similarity history based on tool outcome:
-
-- `read`: a successful text read clears similarity history when at least half its returned lines are outside the latest 64 recorded text ranges for that normalized path (including byte truncation, without resolving symlinks). An unseen normalized path on a non-error `read` (such as distinct images) starts a fresh baseline. This also applies to reads inside `codemode`. Changed contents at the same line range are not detected as progress.
-- `edit` and `write`: any successful call (`!isError`) clears similarity history; repeated failing calls (`isError`) with near-identical arguments still warn.
-- `grep`, `find`, and `ls`: a non-error call targeting an unseen normalized path (resolved against the working directory; an omitted `path` normalizes to `.`) or returning materially new output starts a fresh baseline. Repeated empty or no-match results on already-seen paths still warn.
-- `bash` and other tools: a non-error call whose trimmed output (sampled from up to 2048 leading and 2048 trailing characters) differs from the latest 16 recorded outputs for that tool (<85% bigram Dice similarity) starts a fresh baseline. Errors, empty outputs, and repeated or oscillating outputs do not count as progress.
-- Stale `tool_result` callbacks from an earlier tool generation (for example earlier edits in a mixed parallel batch that already switched to another tool) are ignored.
-
-While each rolling window continues to qualify, reminders repeat only at doubled counts and once at the 64-call ceiling. With the default threshold, reminders occur at 5, 10, 20, 40 and 64 calls. A different tool, a window below 85%, or observed progress resets the similarity episode and reminder gate.
-
 Cycles use the latest 64 tool calls. A fixed sequence of 2–6 calls repeated at least 3 times emits a visible advisory reminder. Each position must match both the tool and canonical arguments; changing arguments breaks the cycle. Reminders repeat at doubled repetition counts and once at the window ceiling. Rotations of the same sequence share one reminder gate. Cycles never block calls or request approval.
 
 After 3 consecutive blocked identical calls, the result includes `terminate: true` and `run stopped`. The host ends automatic tool continuation when every result in the current batch requests termination. Other allowed calls in a mixed batch can keep that batch running. Allow-once resets the blocked-call count but preserves repetition history.
 
-Similarity checks argument similarity together with the outcome signals above, not full semantic intent. Batches with near-identical parameters and near-identical outputs may still warn. Only identical calls use `doomLoop.action`; changing tools or argument contents breaks the identical streak.
+Only identical calls use `doomLoop.action`; changing tools or argument contents breaks the identical streak.
 
-`session_start` and `session_shutdown` clear all counters. Settings reload on `session_start` and `before_agent_start`; changing the action or similarity count starts fresh counters. Interactive and RPC user input clear similarity, cycle, and progress history, while preserving identical-call and consecutive-block counters. Extension input and model text do not reset these histories.
+`session_start` and `session_shutdown` clear all counters. Settings reload on `session_start` and `before_agent_start`; changing the action starts fresh counters. Interactive and RPC user input clear cycle history, while preserving identical-call and consecutive-block counters. Extension input and model text do not reset these histories.
 
 | Action | Result |
 |---|---|
@@ -46,7 +33,7 @@ Similarity checks argument similarity together with the outcome signals above, n
 
 `action` is required. Optional `message` is a literal string that accepts empty text and newlines. Unknown fields and invalid types are configuration errors. Messages are saved but displayed only for automatic `deny`, not for `allow`, `ask`, or user rejection.
 
-In `/stuck-guard config`, the Doom loop section edits the action, optional denial message, and similar-call count. Action cycles `allow` → `ask` → `deny` on Enter and saves immediately; an empty message answer removes that field. Saved changes apply on the next agent turn. The page cannot set an empty-string message; edit `mpi-stuck-guard.json` directly for that.
+In `/stuck-guard config`, the Doom loop section edits the action and optional denial message. Action cycles `allow` → `ask` → `deny` on Enter and saves immediately; an empty message answer removes that field. Saved changes apply on the next agent turn. The page cannot set an empty-string message; edit `mpi-stuck-guard.json` directly for that.
 
 Pi stops dispatching `tool_call` after an extension blocks it. This guard counts only calls that reach it, excluding earlier validation failures and extension blocks. Permission probes count like any other tool, but their results cover [permission rules](../mpi-permission/README.md#permission-probe), not this guard.
 
@@ -149,7 +136,6 @@ Config lives at `<agentDir>/mpi-stuck-guard.json`. Missing keys use defaults. Un
   "streamRetryStartTimeoutSeconds": 300,
   "knownTimeoutCooldownSeconds": 60,
   "doomLoop": { "action": "deny" },
-  "similarCallThreshold": 5,
   "schemaHintFailureThreshold": 2
 }
 ```
@@ -157,7 +143,6 @@ Config lives at `<agentDir>/mpi-stuck-guard.json`. Missing keys use defaults. Un
 | Key | Type | Default | Meaning |
 |---|---|---:|---|
 | `doomLoop` | object | `{ "action": "deny" }` | Repeated-call action and optional denial message; see [Doom loop](#doom-loop) |
-| `similarCallThreshold` | integer 2–64 | `5` | Same-tool call window for advisory similarity reminders; similar calls are never blocked |
 | `streamWatchdogEnabled` | boolean | `true` | Enables provider stream start and idle timeouts |
 | `providerIds` | string[] | `[]` | Providers to wrap; empty means all configured providers |
 | `streamStartTimeoutSeconds` | integer >= 0 | `300` | Maximum wait for the first provider event; `0` disables it |
@@ -188,7 +173,7 @@ Use these forms:
 /stuck-guard stats    # open current-session statistics
 ```
 
-`/stuck-guard config` opens the configuration page in the Editor area. Arguments other than `config` and `stats` are rejected. The page lets you toggle watchdog settings, cycle the Doom loop action, edit the Doom loop message, similar-call count and schema-hint threshold, and select Provider IDs through a searchable multi-select list.
+`/stuck-guard config` opens the configuration page in the Editor area. Arguments other than `config` and `stats` are rejected. The page lets you toggle watchdog settings, cycle the Doom loop action, edit the Doom loop message and schema-hint threshold, and select Provider IDs through a searchable multi-select list.
 
 `/stuck-guard stats` opens a read-only Editor page. It shows current-session counts for provider attempts, completed streams, start timeouts, idle timeouts, provider errors, user aborts, and retry cooldown events. Statistics are kept in memory and reset when the session starts; they are not written to `mpi-stuck-guard.json`.
 

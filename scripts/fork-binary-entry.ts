@@ -340,9 +340,6 @@ import stuckGuardProviderWrapper from "../pi-packages/mpi-stuck-guard/provider-w
 };
 import stuckGuardReadme from "../pi-packages/mpi-stuck-guard/README.md" with { type: "text" };
 import stuckGuardReadmeZh from "../pi-packages/mpi-stuck-guard/README.zh.md" with { type: "text" };
-import stuckGuardReadProgress from "../pi-packages/mpi-stuck-guard/read-progress.ts" with {
-  type: "text",
-};
 import stuckGuardSchemaHint from "../pi-packages/mpi-stuck-guard/schema-hint.ts" with {
   type: "text",
 };
@@ -351,9 +348,6 @@ import stuckGuardSearchGuard from "../pi-packages/mpi-stuck-guard/search-guard.t
 };
 import stuckGuardStats from "../pi-packages/mpi-stuck-guard/stats.ts" with { type: "text" };
 import stuckGuardStatsOverlay from "../pi-packages/mpi-stuck-guard/stats-overlay.ts" with {
-  type: "text",
-};
-import stuckGuardToolProgress from "../pi-packages/mpi-stuck-guard/tool-progress.ts" with {
   type: "text",
 };
 import systemInspectEditor from "../pi-packages/mpi-system-inspect/editor.ts" with { type: "text" };
@@ -740,8 +734,6 @@ if (!(await tryFastMixcodeCliSubcommand())) {
       "mpi-stuck-guard": {
         "index.ts": stuckGuardIndex,
         "doom-loop.ts": stuckGuardDoomLoop,
-        "read-progress.ts": stuckGuardReadProgress,
-        "tool-progress.ts": stuckGuardToolProgress,
         "cycle-detection.ts": stuckGuardCycleDetection,
         "README.md": stuckGuardReadme,
         "README.zh.md": stuckGuardReadmeZh,

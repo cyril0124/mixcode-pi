@@ -2,13 +2,23 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { test } from "node:test";
-import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
-import { Value } from "typebox/value";
+import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { withLoopSession, type LoopProbeCall } from "../../test/helpers/stuck-loop-session.js";
-import { parseStuckGuardConfig } from "./config.js";
-import schema from "./mpi-stuck-guard.schema.json" with { type: "json" };
 
 const config = { streamWatchdogEnabled: false, doomLoop: { action: "deny" } };
+
+function cycleNotices(session: AgentSession): AgentSession["messages"] {
+  return session.messages.filter(
+    (message) => message.role === "custom" && message.customType === "stuck-guard-cycle-loop",
+  );
+}
+
+function cycleCalls(period: number, repetitions: number): LoopProbeCall[] {
+  return Array.from({ length: period * repetitions }, (_, index) => ({
+    toolName: index % period === 0 ? "loop_probe" : "other_probe",
+    input: { operation: index % period, query: "inspect the same unchanged operation" },
+  }));
+}
 
 /** Vary content and key order while repeatedly reporting the same operation. */
 function progressCalls(count: number): LoopProbeCall[] {
@@ -60,42 +70,7 @@ test("canonical arguments catch nested key permutations without changing arrays 
   });
 });
 
-test("similar calls remain advisory through doubled counts and tracker saturation", async () => {
-  await withLoopSession(
-    { ...config, similarCallThreshold: 5 },
-    async ({ session, executed, prompt }) => {
-      await prompt(progressCalls(90));
-      assert.equal(executed.length, 90);
-      assert.equal(
-        session.messages.some((message) => message.role === "toolResult" && message.isError),
-        false,
-      );
-      const notices = session.messages.filter(
-        (message) => message.role === "custom" && message.customType === "stuck-guard-similar-loop",
-      );
-      const noticeCounts = notices.map(
-        (notice) =>
-          session.messages
-            .slice(0, session.messages.indexOf(notice))
-            .filter((message) => message.role === "toolResult" && !message.isError).length,
-      );
-      assert.deepEqual(noticeCounts, [5, 10, 20, 40, 64]);
-      assert.ok(notices.every((notice) => !JSON.stringify(notice).includes("deny policy")));
-      assert.equal(
-        session.messages.some(
-          (message) =>
-            message.role === "assistant" &&
-            message.content.some(
-              (block) => block.type === "text" && block.text === "Probe sequence finished.",
-            ),
-        ),
-        true,
-      );
-    },
-  );
-});
-
-test("similar warnings never veto changed arguments after isolated identical-call blocks", async () => {
+test("distinct arguments after isolated identical-call blocks remain allowed without advisories", async () => {
   await withLoopSession(config, async ({ session, executed, prompt }) => {
     const variants = progressCalls(4);
     const sequence = [0, 0, 0, 1, 1, 1, 2, 2, 2, 3];
@@ -108,160 +83,149 @@ test("similar warnings never veto changed arguments after isolated identical-cal
       assert.match(JSON.stringify(results[index]!.content), /stuck-guard: doom_loop/);
     }
     assert.equal(results[9]!.isError, false);
-    const notices = session.messages.filter(
-      (message) => message.role === "custom" && message.customType === "stuck-guard-similar-loop",
-    );
-    assert.equal(notices.length, 2);
-  });
-});
-
-test("changed tools and dissimilar inputs start fresh similarity episodes", async () => {
-  await withLoopSession(
-    { ...config, similarCallThreshold: 4 },
-    async ({ session, executed, prompt }) => {
-      const calls = progressCalls(7);
-      await prompt([
-        ...calls,
-        { toolName: "other_probe", input: { query: "another source" } },
-        ...progressCalls(7),
-        { input: { query: "completely different evidence with no shared progress fields" } },
-        ...progressCalls(7),
-      ]);
-      assert.equal(executed.length, 23);
-      assert.equal(
-        session.messages.some((message) => message.role === "toolResult" && message.isError),
-        false,
-      );
-      const notices = session.messages.filter(
-        (message) => message.role === "custom" && message.customType === "stuck-guard-similar-loop",
-      );
-      assert.equal(notices.length, 3);
-    },
-  );
-});
-
-test("a configured count reload resets an ongoing episode before the next prompt", async () => {
-  await withLoopSession(
-    { ...config, similarCallThreshold: 4 },
-    async ({ session, executed, prompt, configure }) => {
-      await prompt(progressCalls(7));
-      await configure({ ...config, similarCallThreshold: 6 });
-      await prompt(progressCalls(11));
-      assert.equal(executed.length, 18);
-      const notices = session.messages.filter(
-        (message) => message.role === "custom" && message.customType === "stuck-guard-similar-loop",
-      );
-      assert.equal(notices.length, 2);
-      assert.match(JSON.stringify(notices[1]), /6 calls/);
-      assert.equal(
-        session.messages.some((message) => message.role === "toolResult" && message.isError),
-        false,
-      );
-    },
-  );
-});
-
-test("varied work and allow policy do not trigger similarity protection", async () => {
-  await withLoopSession(config, async ({ session, executed, prompt }) => {
-    await prompt([
-      { input: { query: "alpha", limit: 50 } },
-      { input: { source: ["database", "network"], version: 9 } },
-      { input: { nested: { enabled: true, offset: 400 } } },
-      { input: { path: "/tmp/result.txt", contents: "new evidence" } },
-      { input: { failures: [4, 8, 19], severity: "high" } },
-      { input: { address: "0xabc", seed: 777 } },
-    ]);
-    assert.equal(executed.length, 6);
     assert.equal(
       session.messages.some((message) => message.role === "custom"),
       false,
     );
   });
-  await withLoopSession(
-    { ...config, doomLoop: { action: "allow" } },
-    async ({ session, executed, prompt }) => {
-      await prompt(progressCalls(15));
-      assert.equal(executed.length, 15);
-      assert.equal(
-        session.messages.some((message) => message.role === "custom"),
-        false,
-      );
-    },
-  );
 });
 
-test("similar calls under ask never open an approval dialog", async () => {
-  await withLoopSession(
-    { ...config, doomLoop: { action: "ask" }, similarCallThreshold: 4 },
-    async ({ session, executed, prompt }) => {
-      const optionsSeen: string[][] = [];
-      const ui: ExtensionUIContext = {
-        ...session.extensionRunner.getUIContext(),
-        select: async (_title, options) => {
-          optionsSeen.push(options);
-          return "Reject";
-        },
-      };
-      session.extensionRunner.setUIContext(ui, "tui");
-      await prompt(progressCalls(20));
-      assert.equal(executed.length, 20);
-      assert.deepEqual(optionsSeen, []);
-      assert.equal(
-        session.messages.some((message) => message.role === "toolResult" && message.isError),
-        false,
-      );
-      const notices = session.messages.filter(
-        (message) => message.role === "custom" && message.customType === "stuck-guard-similar-loop",
-      );
-      assert.equal(notices.length, 3);
-    },
-  );
-});
-
-test("distinct read targets and same-file pagination stay silent", async () => {
-  await withLoopSession(config, async ({ directory, session, prompt }) => {
+test("repeated near-identical reads and varied work stay silent", async () => {
+  await withLoopSession(config, async ({ directory, session, executed, prompt }) => {
     const contents = Array.from({ length: 100 }, (_, index) => `Source line ${index + 1}`).join(
       "\n",
     );
-    const paths = Array.from({ length: 12 }, (_, index) =>
-      path.join(directory, `source-module-${index}.txt`),
-    );
-    await Promise.all(paths.map((file) => fs.writeFile(file, contents)));
-    await prompt(
-      paths.map((file) => ({ toolName: "read", input: { path: file, offset: 1, limit: 5 } })),
-    );
-    assert.equal(session.messages.filter((message) => message.role === "custom").length, 0);
-    let results = session.messages.filter((message) => message.role === "toolResult");
-    assert.equal(results.length, 12);
-    assert.ok(results.every((result) => !result.isError));
-    await prompt(
-      Array.from({ length: 20 }, (_, index) => ({
+    const file = path.join(directory, "source-module.txt");
+    await fs.writeFile(file, contents);
+    await prompt([
+      ...Array.from({ length: 10 }, (_, index) => ({
         toolName: "read",
-        input: { path: paths[11]!, offset: index * 5 + 1, limit: 5 },
+        input: { path: file, offset: 1, limit: 20 + index },
       })),
-    );
-    results = session.messages.filter((message) => message.role === "toolResult");
-    assert.equal(results.length, 32);
+      ...progressCalls(10),
+    ]);
+    assert.equal(executed.length, 10);
+    const results = session.messages.filter((message) => message.role === "toolResult");
+    assert.equal(results.length, 20);
     assert.ok(results.every((result) => !result.isError));
-    assert.ok(JSON.stringify(results.at(-1)).includes("Source line 100"));
-    const notices = session.messages.filter(
-      (message) => message.role === "custom" && message.customType === "stuck-guard-similar-loop",
+    assert.equal(
+      session.messages.some((message) => message.role === "custom"),
+      false,
     );
-    assert.equal(notices.length, 0);
   });
 });
 
-test("similar threshold schema and parser agree on bounded integer counts", () => {
-  for (const value of [2, 5, 64]) {
-    const raw = { similarCallThreshold: value };
-    assert.equal(Value.Check(schema, raw), true);
-    const parsed = parseStuckGuardConfig(raw);
-    assert.ok(parsed.ok);
-    assert.equal(parsed.config.similarCallThreshold, value);
+for (const period of [2, 3, 4, 5, 6]) {
+  test(`period-${period} cycles warn at three repetitions without blocking`, async () => {
+    await withLoopSession(config, async ({ session, executed, prompt }) => {
+      await prompt(cycleCalls(period, 3));
+      assert.equal(executed.length, period * 3);
+      const warnings = cycleNotices(session);
+      assert.equal(warnings.length, 1);
+      assert.match(JSON.stringify(warnings[0]), /3 repetitions/);
+      assert.match(JSON.stringify(warnings[0]), new RegExp(`period ${period}`));
+    });
+  });
+}
+
+test("cycle reminders double and saturate without rotation spam; changed work breaks the cycle", async () => {
+  await withLoopSession(config, async ({ session, executed, prompt }) => {
+    await prompt(cycleCalls(2, 45));
+    assert.equal(executed.length, 90);
+    const warnings = cycleNotices(session);
+    assert.equal(warnings.length, 5);
+    for (const [index, count] of [3, 6, 12, 24, 32].entries()) {
+      assert.match(JSON.stringify(warnings[index]), new RegExp(`${count} repetitions`));
+    }
+    await prompt(
+      cycleCalls(2, 5).map((call, index) => ({
+        ...call,
+        input: { ...call.input, revision: index },
+      })),
+      "extension",
+    );
+    assert.equal(cycleNotices(session).length, 5);
+    await prompt(cycleCalls(2, 3), "extension");
+    assert.equal(cycleNotices(session).length, 6);
+  });
+});
+
+test("real user input resets cycle history; extension input preserves it", async () => {
+  for (const source of ["interactive", "rpc", "extension"] as const) {
+    await withLoopSession(config, async ({ session, prompt }) => {
+      await prompt(cycleCalls(2, 2));
+      await prompt(cycleCalls(2, 1), source);
+      assert.equal(cycleNotices(session).length, source === "extension" ? 1 : 0);
+    });
   }
-  for (const value of [0, 1, 65, 2.5, "5", null]) {
-    const raw = { similarCallThreshold: value };
-    assert.equal(Value.Check(schema, raw), false);
-    assert.equal(parseStuckGuardConfig(raw).ok, false);
+});
+
+test("codemode nested cycles warn while paginated reads stay silent", async () => {
+  await withLoopSession(config, async ({ directory, session, prompt }) => {
+    await fs.writeFile(
+      path.join(directory, "source.txt"),
+      Array.from({ length: 5000 }, (_, index) => `Source line ${index + 1}`).join("\n"),
+    );
+    await prompt([
+      {
+        toolName: "codemode",
+        input: {
+          code: `
+      for (let offset = 1; offset <= 2500; offset += 500) {
+        text(await tools.read({ path: "source.txt", offset, limit: 500 }));
+      }
+      const results = await Promise.all([2501, 3001, 3501, 4001, 4501].map(offset =>
+        tools.read({ path: "source.txt", offset, limit: 500 })));
+      for (const result of results) text(result);
+    `,
+        },
+      },
+    ]);
+    assert.equal(cycleNotices(session).length, 0);
+    const result = session.messages.find(
+      (message) => message.role === "toolResult" && message.toolName === "codemode",
+    );
+    assert.ok(result && result.role === "toolResult" && !result.isError);
+    assert.match(JSON.stringify(result), /Source line 5000/);
+    await prompt([
+      {
+        toolName: "codemode",
+        input: {
+          code: `
+      for (let i = 0; i < 3; i++) {
+        await tools.loop_probe({ payload: { operation: "read" } });
+        await tools.other_probe({ payload: { operation: "check" } });
+      }
+      text("Cycle completed.");
+    `,
+        },
+      },
+    ]);
+    assert.equal(cycleNotices(session).length, 1);
+  });
+});
+
+test("cycle detection obeys allow and never opens ask dialogs", async () => {
+  for (const action of ["allow", "ask"] as const) {
+    await withLoopSession(
+      { ...config, doomLoop: { action } },
+      async ({ session, executed, prompt }) => {
+        const dialogs: string[] = [];
+        session.extensionRunner.setUIContext(
+          {
+            ...session.extensionRunner.getUIContext(),
+            select: async (title) => {
+              dialogs.push(title);
+              return "Reject";
+            },
+          },
+          "tui",
+        );
+        await prompt(cycleCalls(3, 8));
+        assert.equal(executed.length, 24);
+        assert.deepEqual(dialogs, []);
+        assert.equal(cycleNotices(session).length, action === "allow" ? 0 : 2);
+      },
+    );
   }
 });
