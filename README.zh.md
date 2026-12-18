@@ -170,7 +170,21 @@ Batch dry-run: 3 request(s)
 
 ---
 
-## 常用快捷键
+## 常用 Slash 命令与快捷键
+
+在输入框键入 `/` 或按 `Ctrl+P` 可浏览全部命令。下表列出多标签操作中最常用的命令，完整列表见 [Agent Tabs](vendor/pi/docs/tabs.zh.md)：
+
+| 命令 | 作用 |
+| --- | --- |
+| `/new-session [title]` | 新开一个 Agent 标签页；加 `--no-focus` 则焦点留在当前标签。 |
+| `/clone` | 把当前分支复制到新标签页，两个标签各自继续对话。 |
+| `/jump` | 打开 Tab 跳转面板（等同 `Ctrl+T`）。 |
+| `/tab <序号\|标题>` | 直接聚焦某个已打开的标签页。 |
+| `/close-session` / `/delete-session` | 关闭当前标签页：前者保留会话文件，后者移入回收站。 |
+| `/resume` | 在独立标签页中打开历史会话。 |
+| `/rename <title>` / `/color [name]` | 重命名当前标签页，或设置标签颜色。 |
+| `/save-tabs [path]` / `/load-tabs [path\|name]` | 把标签布局保存为 `.tabs.json` 文件，或从中恢复。 |
+| `/toggle-zen-mode` / `/toggle-compact-mode` | 隐藏 Tab 栏，或把界面收成无边框单行。 |
 
 常用键位速查，完整绑定与自定义方式见应用内 `/hotkeys` 或[快捷键文档](vendor/pi/docs/keybindings.zh.md)：
 

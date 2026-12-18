@@ -170,7 +170,21 @@ Fourteen runnable examples live in [`examples/batch/`](examples/batch/). Referen
 
 ---
 
-## Keyboard shortcuts
+## Common slash commands & shortcuts
+
+Type `/` in the composer or press `Ctrl+P` to browse every command. The table lists the ones multi-tab work uses most; [Agent Tabs](vendor/pi/docs/tabs.md) has the full list:
+
+| Command | Action |
+| --- | --- |
+| `/new-session [title]` | Open a new agent tab; `--no-focus` keeps the current tab in front. |
+| `/clone` | Copy the active branch into a new tab; both tabs continue independently. |
+| `/jump` | Open the Tab Jump switcher (same as `Ctrl+T`). |
+| `/tab <index\|title>` | Focus an open tab directly. |
+| `/close-session` / `/delete-session` | Close the current tab, keeping its session file or moving it to the trash. |
+| `/resume` | Open a past session in a tab of its own. |
+| `/rename <title>` / `/color [name]` | Rename the current tab or set its chip color. |
+| `/save-tabs [path]` / `/load-tabs [path\|name]` | Save or restore a tab layout as a `.tabs.json` file. |
+| `/toggle-zen-mode` / `/toggle-compact-mode` | Hide the tab bar, or collapse all chrome into a one-row bar. |
 
 Core bindings only; run `/hotkeys` in-app or read [Keybindings](vendor/pi/docs/keybindings.md) for the full map and override syntax:
 
