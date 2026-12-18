@@ -2,7 +2,7 @@
 """Record MixCode README showcase GIFs using asciinema + agg.
 
 Usage:
-  ./scripts/record-readme-gifs.py                 # record all 10 shots
+  ./scripts/record-readme-gifs.py                 # record all 11 shots
   ./scripts/record-readme-gifs.py vim             # record a single shot
   ./scripts/record-readme-gifs.py vim skill       # record selected shots
 
@@ -19,6 +19,7 @@ Each shot below documents what the GIF demonstrates and how it is recorded:
 - tab-collab: @tab autocomplete + mpi ctl delegating a task to a peer tab and summarizing the reply
 - vim: history browsing in VIM mode
 - zen: zen mode hiding the tab bar, showing peer working/done markers
+- compact: compact mode collapsing tab bar, footer, clocks, and editor borders into a one-row bar with yielding right-aligned status and tab-switch toast
 - command-palette: Ctrl+P palette with fuzzy filter
 - right-widget: extension right panel widget (pi-tasks)
 - inline-widget: extension inline widget in the message flow
@@ -91,6 +92,7 @@ SHOTS = sys.argv[1:] or [
     "tab-collab",
     "vim",
     "zen",
+    "compact",
     "command-palette",
     "right-widget",
     "inline-widget",
@@ -623,6 +625,57 @@ def drive_zen(label: str, session: str) -> None:
     time.sleep(2.5)
 
 
+def drive_compact(label: str, session: str) -> None:
+    """Compact mode for narrow terminals: one-row borderless bar with yielding status.
+
+    Shows: /toggle-compact-mode drops the tab bar, dock footer, message send
+    clocks, and editor card borders, revealing the one-row bar with right-aligned
+    background-tab markers, model name, and context meter. Typing a single-row
+    draft causes the status strip to yield segment by segment (model -> dots ->
+    context) and return on clear; Tab switches to the running Worker-A with a
+    compact toast and active working status, Shift+Tab returns to Agent-01 with
+    its toast, and toggling compact mode back off restores the full chrome.
+    """
+    time.sleep(0.9)
+    clear_editor(label, session)
+    send_l(label, session, "/toggle-compact-mode")
+    time.sleep(0.35)
+    send_k(label, session, "Enter")
+    wait_pane(label, session, r"▎", 8.0)
+    # Hold so the reclaimed transcript rows, working spinner, done check, model,
+    # and context meter on the compact bar are clearly readable.
+    time.sleep(2.0)
+    wait_pane(label, session, "✓", 12.0)
+    # Grow a single-row draft past each status budget so model -> dots -> context
+    # yield in priority order without wrapping, then clear to restore the strip.
+    chunks = (
+        "Refactor the todo CLI parser so every subcommand validates todos.json in one helper ",
+        "and keeps",
+        " errors",
+        " concise",
+    )
+    for chunk in chunks:
+        send_l(label, session, chunk)
+        time.sleep(0.95)
+    time.sleep(0.5)
+    clear_editor(label, session)
+    time.sleep(0.9)
+    # Switch tabs with Tab / Shift+Tab: compact mode shows a toast naming the focused tab.
+    send_k(label, session, "Tab")
+    wait_pane(label, session, r"2/3 · Worker-A", 8.0)
+    time.sleep(1.6)
+    send_k(label, session, "S-Tab")
+    wait_pane(label, session, r"1/3 · Agent-01", 8.0)
+    time.sleep(1.3)
+    # Toggle compact mode back off on Agent-01 for a clean before/after loop.
+    clear_editor(label, session)
+    send_l(label, session, "/toggle-compact-mode")
+    time.sleep(0.35)
+    send_k(label, session, "Enter")
+    wait_pane(label, session, r"Agent-01 ·", 8.0)
+    time.sleep(2.0)
+
+
 def drive_command_palette(label: str, session: str) -> None:
     """Ctrl+P command palette with fuzzy filter.
 
@@ -745,6 +798,7 @@ DRIVERS = {
     "tab-collab": drive_tab_collab,
     "vim": drive_vim,
     "zen": drive_zen,
+    "compact": drive_compact,
     "command-palette": drive_command_palette,
     "right-widget": drive_right_widget,
     "inline-widget": drive_inline_widget,
@@ -800,7 +854,10 @@ def trim_cast(cast_path: pathlib.Path, shot_name: str, drive_start: float) -> No
 
     anchor = 0
     for i, e in enumerate(events):
-        if "MixCode" in e[2] and len(e[2]) > 400 and e[0] <= cutoff:
+        # Require a screen-clearing full frame (or fall back to the first MixCode
+        # frame) so differential tab-bar spinner ticks never replace a full paint.
+        is_full_redraw = "\x1b[2J" in e[2] or "\x1b[?1049h" in e[2] or len(e[2]) > 2000
+        if "MixCode" in e[2] and len(e[2]) > 400 and is_full_redraw and e[0] <= cutoff:
             anchor = i
     events = events[anchor:]
 
@@ -896,7 +953,7 @@ def _run_shot_isolated(
 
     extra_env = ""
     response_dir = shot_tmp / "responses"
-    if name in ("agents", "vim", "inline-widget", "skill"):
+    if name in ("agents", "vim", "inline-widget", "skill", "compact"):
         response_dir.mkdir()
         # Discover the observer only in this private agent directory; model
         # completions never depend on UI text.
@@ -1048,6 +1105,29 @@ def _run_shot_isolated(
         wait_pane(label, session, "Tab Jump", 6.0)
         send_l(label, session, "Agent-01")
         time.sleep(0.8)
+        send_k(label, session, "Enter")
+        wait_pane(label, session, r"Agent-01 ·", 8.0)
+        clear_editor(label, session)
+        time.sleep(0.5)
+    elif name == "compact":
+        # Seed a scrollable conversation (with message clocks visible) on Agent-01,
+        # plus one working peer (Worker-A) and one finished peer (Worker-B) so
+        # compact mode demonstrates both reclaimed rows and right-aligned status.
+        seed_chat(label, session, response_dir)
+        submit_line(label, session, "/new-session Worker-A")
+        wait_pane(label, session, r"Worker-A ·", 20.0)
+        time.sleep(0.5)
+        submit_line(label, session, "!sleep 45")
+        time.sleep(0.5)
+        submit_line(label, session, "/new-session Worker-B")
+        wait_pane(label, session, r"Worker-B ·", 20.0)
+        time.sleep(0.5)
+        submit_line(label, session, "/mark-done")
+        time.sleep(0.5)
+        send_k(label, session, "C-t")
+        wait_pane(label, session, "Tab Jump", 6.0)
+        send_l(label, session, "Agent-01")
+        time.sleep(0.6)
         send_k(label, session, "Enter")
         wait_pane(label, session, r"Agent-01 ·", 8.0)
         clear_editor(label, session)

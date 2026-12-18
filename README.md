@@ -24,7 +24,7 @@ A **multi-tab**, terminal-native AI coding agent powered by the pinned [Pi fork]
 - **Fork-native multi-tab workspace.** Tabs, MixCode Home, sessions, themes, and batch execution run directly in the pinned [Pi fork](vendor/pi) rather than a separate UI layer.
 - **Agent Tab collaboration.** `@tab` mentions autocomplete live peer tabs and inject hidden reference context paired with `mpi status` / `mpi ctl`, plus `/copy-session-info` to copy the current session summary. [Details](pi-packages/mpi-ctl/README.md).
 - **24 built-in extensions.** Embeds first-party `mpi-*` packages (also usable on plain [Pi](https://pi.dev)), their bundled skills, and the fork's runtime docs and examples.
-- **Zen & inline widget modes.** Hide the tab bar while keeping live peer status markers on the top rule, or render widgets inline in the chat tail or right-hand side panel.
+- **Zen, compact & inline widget modes.** Hide the tab bar while keeping live peer status markers on the top rule, collapse all chrome into a single-row borderless bar for narrow terminals, or render widgets inline in the chat tail or right-hand side panel.
 - **Terminal-first navigation.** Fullscreen windowed transcript with mouse selection, Vim transcript navigation, `Ctrl+P` command palette, `$skill` / `@file` / `@tab` autocomplete, and `/fzf` path insertion.
 - **Declarative batch automation.** Open and dispatch a fleet of agent tabs from Lua or TypeScript scripts, with `--batch-dry-run` validation.
 - **Runtime diagnostics & controls.** Per-turn inference speed (`tok/s`, `TTFT`, `stall`, `cost`) via [`/tps`](pi-packages/mpi-tps/README.md), footer elapsed and average response timing via [`mpi-working-timer`](pi-packages/mpi-working-timer/README.md), external session reload via [`/session-sync`](pi-packages/mpi-session-sync/README.md), system prompt/tool inspection via [`/system-prompt` and `/system-tools`](pi-packages/mpi-system-inspect/README.md), nested tool transcripts via [`/transcript chatlog`](pi-packages/mpi-transcript/README.md#nested-tool-calls), and loop protection via [`mpi-stuck-guard`](pi-packages/mpi-stuck-guard/README.md#doom-loop).
@@ -123,7 +123,15 @@ Hide the tab bar with `/toggle-zen-mode`. Non-focused agents that are working, w
   <img src="assets/readme-zen.gif" alt="Zen mode" width="900">
 </p>
 
-### 7. In-prompt skill references & autocomplete
+### 7. Compact mode
+
+Maximize transcript rows on narrow or split terminals with `/toggle-compact-mode`. It hides the tab bar, dock footer, message send clocks, and editor borders, turning the composer into a borderless one-row bar (`▎`) with a right-aligned status strip (working status, background-tab markers, short model name, context meter, and mode badges) that yields in priority order as your draft grows. Switching tabs shows a brief toast naming the focused tab.
+
+<p align="center">
+  <img src="assets/readme-compact.gif" alt="Compact mode" width="900">
+</p>
+
+### 8. In-prompt skill references & autocomplete
 
 Type `$` anywhere in the composer to fuzzy-complete project, global, and installed package skills and embed their instructions into the prompt payload. Set `MPI_PROJECT_SKILLS_ONLY=1` (and `MIXCODE_PROJECT_SKILLS_ONLY=1` for `$` scanning) to restrict sessions to project-local skills. Reference: [`mpi-skill-refs`](pi-packages/mpi-skill-refs/README.md), [Skill Isolation](vendor/pi/docs/skill-isolation.md).
 
@@ -131,7 +139,7 @@ Type `$` anywhere in the composer to fuzzy-complete project, global, and install
   <img src="assets/readme-skill.gif" alt="Skill references" width="900">
 </p>
 
-### 8. Command palette
+### 9. Command palette
 
 Press `Ctrl+P` to fuzzy search and execute built-in slash commands, extension commands, skill commands, and prompt templates without losing your current input draft. Reference: [Command Palette and Quit Confirmation](vendor/pi/docs/command-palette.md).
 
@@ -139,7 +147,7 @@ Press `Ctrl+P` to fuzzy search and execute built-in slash commands, extension co
   <img src="assets/readme-command-palette.gif" alt="Command palette" width="900">
 </p>
 
-### 9. Batch automation
+### 10. Batch automation
 
 Open a fleet of agent tabs from one Lua or TypeScript script, with per-tab workdir, model, thinking level, and ordered `prompts`. Run inside a live TUI with `/batch script.ts -- <args>`, or from the CLI with `mpi --batch script.ts -- <args>`. Validate plans without opening the TUI via `--batch-dry-run`:
 

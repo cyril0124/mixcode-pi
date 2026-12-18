@@ -16,7 +16,7 @@
 
 录制环境固定设置 `MPI_DISPLAY_MODEL=demo/model`、`MPI_DISPLAY_THINKING=Off`、`MPI_DISPLAY_WORKDIR=/demo/todo`、`MPI_PROJECT_SKILLS_ONLY=1` 和 `MIXCODE_PROJECT_SKILLS_ONLY=1`，预先信任临时工作目录（`defaultProjectTrust: "always"`），并关闭 Home 启动动画（`ui.homeAnimation: false`）。由于 fork 默认开启内联 widget，`right-widget` 和 `inline-widget` 场景会先以 `ui.inlineWidgets: false` 启动。
 
-`agents`、`vim`、`inline-widget` 和 `skill` 场景会在临时 agent 目录中加载 `scripts/readme-recorder-observer.ts`。所有等待完成的模型回合均按顺序执行（包括 `agents` 场景的多标签预置）：提交提示前脚本写入请求 ID，observer 在 `before_agent_start` 绑定该 ID，仅在 `agent_settled`（含重试和自动续跑结束后）写出最终回复。状态文件只存在于场景的私有临时目录中，结束后随之清理。
+`agents`、`vim`、`compact`、`inline-widget` 和 `skill` 场景会在临时 agent 目录中加载 `scripts/readme-recorder-observer.ts`。所有等待完成的模型回合均按顺序执行（包括 `agents` 场景的多标签预置）：提交提示前脚本写入请求 ID，observer 在 `before_agent_start` 绑定该 ID，仅在 `agent_settled`（含重试和自动续跑结束后）写出最终回复。状态文件只存在于场景的私有临时目录中，结束后随之清理。
 
 每次模型请求限时 120 秒。旧回复、用户输入回显或 `Working` 文案都不会被误判为完成；报错、取消、截断或空回复均会令场景失败。预置对话要求每轮至少返回 5 行非空内容以确保对话高度超出视口，`tab-collab` 场景要求同伴标签显示完成标记（`✓ Reviewer`）、输出两条未完成的演示 TODO 标题且 `Lead` 回到空闲状态，`skill` 场景要求最终答复包含两条未完成的演示 TODO 标题，widget 场景要求侧栏或内联区域出现任务内容，标签页聚焦超时同样判为失败。
 

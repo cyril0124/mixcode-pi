@@ -24,7 +24,7 @@
 - **直接使用 fork 的多 Tab 工作区。** Tab、MixCode Home、会话、主题与批处理全部由锁定的 [Pi fork](vendor/pi) 原生提供，不再维护第二套宿主 UI。
 - **多标签页协作。** 支持 `@tab` 补全存活的同伴标签页并注入隐藏引用上下文，配合 `mpi status` / `mpi ctl` 跨 Tab 或跨实例通信，并提供 `/copy-session-info` 复制当前会话摘要。[详情](pi-packages/mpi-ctl/README.zh.md)。
 - **内置 24 个第一方扩展。** 单文件内嵌全部 `mpi-*` 扩展（同样兼容原生 [Pi](https://pi.dev)）、配套 Skill 以及 fork 的运行期文档与示例。
-- **Zen 专注模式与灵活挂件布局。** 可隐藏顶部 Tab 栏并在分割线保留后台状态标记，也支持把扩展挂件放进对话流尾部或右侧分栏。
+- **Zen、Compact 与灵活挂件布局。** 可隐藏顶部 Tab 栏保留后台状态标记，或在窄屏下折叠顶栏、底栏与边框为单行输入框，也支持把扩展挂件放进对话流尾部或右侧分栏。
 - **终端优先交互。** 全屏窗口化对话与鼠标划选复制、Vim 对话浏览、`Ctrl+P` 命令面板、`$skill` / `@file` / `@tab` 补全以及 `/fzf` 路径插入。
 - **声明式 Batch 自动化。** 用 Lua 或 TypeScript 一次拉起整队 Agent Tab 并分发任务，支持 `--batch-dry-run` 预演校验。
 - **运行诊断与控制。** [`/tps`](pi-packages/mpi-tps/README.zh.md) 显示每轮推理速度（`tok/s`、`TTFT`、`stall`、`cost`）；[`mpi-working-timer`](pi-packages/mpi-working-timer/README.zh.md) 统计整次运行与单条回复平均耗时；[`/session-sync`](pi-packages/mpi-session-sync/README.zh.md) 检测外部会话写入并重载；[`/system-prompt` 与 `/system-tools`](pi-packages/mpi-system-inspect/README.zh.md) 检查生效提示词和工具 token 占比；[`/transcript chatlog`](pi-packages/mpi-transcript/README.zh.md#嵌套工具调用) 查看嵌套工具调用；[`mpi-stuck-guard`](pi-packages/mpi-stuck-guard/README.zh.md#doom-loop) 防护无进展循环调用。
@@ -123,7 +123,15 @@ cd mixcode-pi
   <img src="assets/readme-zen.gif" alt="Zen 模式" width="900">
 </p>
 
-### 7. 行内 Skill 引用与补全
+### 7. Compact 紧凑模式
+
+在窄屏或分屏终端下用 `/toggle-compact-mode` 腾出更多对话区行数。该模式隐藏顶部 Tab 栏、输入坞底栏、用户消息时间戳和输入框边框，将输入框收成无边框单行左侧竖条（`▎`）；末行右侧空白区依次展示运行状态、后台标签标记、短模型名、上下文进度条与模式徽标，随着草稿变长按优先级自动让位。切换标签页时会弹出简短 Toast 提示当前焦点标签。
+
+<p align="center">
+  <img src="assets/readme-compact.gif" alt="Compact 紧凑模式" width="900">
+</p>
+
+### 8. 行内 Skill 引用与补全
 
 在输入框中键入 `$` 即可模糊补全项目、全局及已安装包提供的 Skill，提交时自动展开对应说明。设置 `MPI_PROJECT_SKILLS_ONLY=1`（以及 `MIXCODE_PROJECT_SKILLS_ONLY=1` 限制 `$` 扫描）可将 Skill 范围锁定在当前工作目录内。详见 [`mpi-skill-refs`](pi-packages/mpi-skill-refs/README.zh.md)、[Skill 隔离](vendor/pi/docs/skill-isolation.zh.md)。
 
@@ -131,7 +139,7 @@ cd mixcode-pi
   <img src="assets/readme-skill.gif" alt="Skill 引用" width="900">
 </p>
 
-### 8. 命令面板
+### 9. 命令面板
 
 按 `Ctrl+P` 模糊检索并执行内置命令、扩展命令、Skill 命令和提示词模板，执行完毕后保留输入框原有草稿。详见[命令面板与退出确认](vendor/pi/docs/command-palette.zh.md)。
 
@@ -139,7 +147,7 @@ cd mixcode-pi
   <img src="assets/readme-command-palette.gif" alt="Command Palette" width="900">
 </p>
 
-### 9. Batch 批量自动化
+### 10. Batch 批量自动化
 
 用一个 Lua 或 TypeScript 脚本批量打开多个 Agent Tab，各自指定工作目录、模型、思考档位以及单条或多轮 `prompts`。在交互界面内执行 `/batch script.ts -- <args>`，或通过命令行 `mpi --batch script.ts -- <args>` 启动。先用 `--batch-dry-run` 打印执行计划并校验，不启动 TUI 也不写状态：
 

@@ -35,13 +35,13 @@ assets/readme-<shot>.gif
 ## Record
 
 ```sh
-./scripts/record-readme-gifs.py                    # all 10 shots, parallel
+./scripts/record-readme-gifs.py                    # all 11 shots, parallel
 ./scripts/record-readme-gifs.py multi-tab vim      # subset
 PARALLEL=0 ./scripts/record-readme-gifs.py         # sequential, compact
 MIXCODE_GIF_OUT_DIR=/tmp/gif-check ./scripts/record-readme-gifs.py zen  # dry run to temp dir
 ```
 
-Shots: `multi-tab agents tab-collab vim zen command-palette right-widget inline-widget skill batch`.
+Shots: `multi-tab agents tab-collab vim zen compact command-palette right-widget inline-widget skill batch`.
 Model configuration: [English](../../../scripts/record-readme-gifs.config.md) / [中文](../../../scripts/record-readme-gifs.config.zh.md).
 Output: `assets/readme-<shot>.gif` (or `MIXCODE_GIF_OUT_DIR`); stamp in `.readme-gif-stamp`.
 
@@ -86,8 +86,8 @@ print(im.n_frames, 'frames', round(tot / 1000, 1), 's')
 ```
 
 Baselines (sequential, correct): multi-tab ~220f/21s, agents ~105f/11s, tab-collab ~240f/19s,
-skill ~160f/14s, vim ~120f/12.5s, zen ~160f/12s, command-palette ~60f/7.5s, right-widget ~42f/7s,
-inline-widget ~75f/9.5s, batch ~110f/11s.
+skill ~160f/14s, vim ~120f/12.5s, zen ~160f/12s, compact ~165f/13.5s, command-palette ~60f/7.5s,
+right-widget ~42f/7s, inline-widget ~75f/9.5s, batch ~110f/11s.
 Parallel runs legitimately inflate 2–3x — a 2x inflation with same duration is fine; a 10x
 jump on a short shot with inflated duration means the trim anchor missed and boot was kept.
 
@@ -139,6 +139,7 @@ assert 'Command Palette' in text            # command-palette
 assert 'toggle-zen-mode' in text            # command-palette filter
 assert '· ZEN' in text                      # zen
 assert '✓' in text                          # zen peer done marker
+assert '2/3 · Worker-A' in text             # compact tab-switch toast
 assert 'VIM' in text                        # vim
 assert 'Tab Jump' in text                   # multi-tab
 assert 'list-open-todos' in text            # skill: $ completion popup
