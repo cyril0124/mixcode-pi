@@ -131,8 +131,13 @@ const MIN_SPLIT_COLUMN_WIDTH = 24;
 const MAX_INLINE_DIFF_LINE_LENGTH = 700;
 const ADD_ROW_BACKGROUND_MIX_RATIO = 0.12;
 const REMOVE_ROW_BACKGROUND_MIX_RATIO = 0.12;
-const ADD_INLINE_EMPHASIS_MIX_RATIO = 0.26;
-const REMOVE_INLINE_EMPHASIS_MIX_RATIO = 0.26;
+const ADD_INLINE_EMPHASIS_MIX_RATIO = 0.45;
+const REMOVE_INLINE_EMPHASIS_MIX_RATIO = 0.45;
+// Below this share of common words two lines are different statements: pairing them
+// would mark coincidental matches and paint the rest of both lines as changed.
+const MIN_PAIRED_LINE_SIMILARITY = 0.4;
+// Alignment compares every removed line with every added line of a block.
+const MAX_LINE_ALIGNMENT_CELLS = 10_000;
 const ADDITION_TINT_TARGET: RgbColor = { r: 84, g: 190, b: 118 };
 const DELETION_TINT_TARGET: RgbColor = { r: 232, g: 95, b: 122 };
 const ANSI_BG_RESET = "\x1b[49m";
@@ -225,7 +230,12 @@ function applyBackgroundToVisualRow(
     return "";
   }
 
-  const fitted = fitToWidth(text, width);
+  // A word highlight that wraps is still open at the end of the row; the padding
+  // after the last character belongs to the row, not to the highlighted word.
+  const fitted = fitToWidth(text, width).replace(
+    /( +)((?:\x1b\[[0-9;]*m)*)$/,
+    `${rowBgAnsi}$1$2`,
+  );
   const withStableBackground = keepBackgroundAcrossResets(fitted, rowBgAnsi);
   return stabilizeBackgroundResets(`${rowBgAnsi}${withStableBackground}${restoreBgAnsi}`);
 }
@@ -774,15 +784,26 @@ function buildSplitRows(entries: ParsedDiffEntry[]): SplitDiffRow[] {
       const added = addedResult.collected;
       index = addedResult.nextIndex;
 
-      const pairCount = Math.max(removed.length, added.length);
-      for (let pairIndex = 0; pairIndex < pairCount; pairIndex++) {
-        const left = removed[pairIndex];
-        const right = added[pairIndex];
-        rows.push({
-          left,
-          right,
-          hunkIndex: left?.hunkIndex ?? right?.hunkIndex ?? null,
-        });
+      let removedStart = 0;
+      let addedStart = 0;
+      for (const [removedEnd, addedEnd] of [
+        ...alignSimilarLines(removed, added),
+        [removed.length, added.length] as const,
+      ]) {
+        // Lines between two aligned pairs have no counterpart to prefer, so they share rows in order.
+        const gapRows = Math.max(removedEnd - removedStart, addedEnd - addedStart);
+        for (let offset = 0; offset < gapRows; offset++) {
+          const left = removedStart + offset < removedEnd ? removed[removedStart + offset] : undefined;
+          const right = addedStart + offset < addedEnd ? added[addedStart + offset] : undefined;
+          rows.push({ left, right, hunkIndex: left?.hunkIndex ?? right?.hunkIndex ?? null });
+        }
+        const left = removed[removedEnd];
+        const right = added[addedEnd];
+        if (left && right) {
+          rows.push({ left, right, hunkIndex: left.hunkIndex });
+        }
+        removedStart = removedEnd + 1;
+        addedStart = addedEnd + 1;
       }
       continue;
     }
@@ -798,6 +819,88 @@ function buildSplitRows(entries: ParsedDiffEntry[]): SplitDiffRow[] {
   }
 
   return rows;
+}
+
+/**
+ * Pairs of [removed index, added index], in order, that put each removed line beside
+ * the added line it most resembles. A line inserted or deleted inside the block then
+ * shifts no other line off its counterpart.
+ */
+function alignSimilarLines(
+  removed: DiffLineEntry[],
+  added: DiffLineEntry[],
+): Array<readonly [number, number]> {
+  if (removed.length * added.length > MAX_LINE_ALIGNMENT_CELLS) {
+    return [];
+  }
+
+  const removedWords = removed.map((line) => countLineWords(line.content));
+  const addedWords = added.map((line) => countLineWords(line.content));
+  const similarity = removedWords.map((left) =>
+    addedWords.map((right) => wordSimilarity(left, right)),
+  );
+
+  // best[i][j]: the highest total similarity reachable from removed[i..] and added[j..].
+  const best = Array.from({ length: removed.length + 1 }, () =>
+    Array<number>(added.length + 1).fill(0),
+  );
+  for (let i = removed.length - 1; i >= 0; i--) {
+    for (let j = added.length - 1; j >= 0; j--) {
+      const score = similarity[i]?.[j] ?? 0;
+      const paired =
+        score >= MIN_PAIRED_LINE_SIMILARITY ? score + (best[i + 1]?.[j + 1] ?? 0) : 0;
+      (best[i] as number[])[j] = Math.max(paired, best[i + 1]?.[j] ?? 0, best[i]?.[j + 1] ?? 0);
+    }
+  }
+
+  const pairs: Array<readonly [number, number]> = [];
+  let i = 0;
+  let j = 0;
+  while (i < removed.length && j < added.length) {
+    const score = similarity[i]?.[j] ?? 0;
+    const current = best[i]?.[j] ?? 0;
+    if (
+      score >= MIN_PAIRED_LINE_SIMILARITY &&
+      current === score + (best[i + 1]?.[j + 1] ?? 0)
+    ) {
+      pairs.push([i, j]);
+      i++;
+      j++;
+    } else if (current === (best[i + 1]?.[j] ?? 0)) {
+      i++;
+    } else {
+      j++;
+    }
+  }
+  return pairs;
+}
+
+/** How often each word occurs in a line; punctuation counts only when the line has no words. */
+function countLineWords(line: string): Map<string, number> {
+  const tokens = tokenizeInlineDiff(normalizeCodeWhitespace(line)).filter(
+    (token) => token.value.trim().length > 0,
+  );
+  const words = tokens.filter((token) => /[\p{L}\p{N}_]/u.test(token.value));
+  const counts = new Map<string, number>();
+  for (const token of words.length > 0 ? words : tokens) {
+    counts.set(token.value, (counts.get(token.value) ?? 0) + 1);
+  }
+  return counts;
+}
+
+/** Share of words two lines have in common, from 0 (none) to 1 (the same words). */
+function wordSimilarity(left: Map<string, number>, right: Map<string, number>): number {
+  let leftTotal = 0;
+  let shared = 0;
+  for (const [word, count] of left) {
+    leftTotal += count;
+    shared += Math.min(count, right.get(word) ?? 0);
+  }
+  let rightTotal = 0;
+  for (const count of right.values()) {
+    rightTotal += count;
+  }
+  return leftTotal + rightTotal === 0 ? 0 : (2 * shared) / (leftTotal + rightTotal);
 }
 
 function getCellLineNumber(line: DiffLineEntry, side: "left" | "right"): number | null {
@@ -1028,6 +1131,12 @@ function buildInlineHighlightMap(rows: SplitDiffRow[]): WeakMap<DiffLineEntry, D
 
     const leftText = normalizeCodeWhitespace(row.left.content);
     const rightText = normalizeCodeWhitespace(row.right.content);
+    if (
+      wordSimilarity(countLineWords(leftText), countLineWords(rightText)) <
+      MIN_PAIRED_LINE_SIMILARITY
+    ) {
+      continue;
+    }
     const inline = computeInlineDiffSpans(leftText, rightText);
     if (inline.left.length > 0) {
       highlights.set(row.left, inline.left);
