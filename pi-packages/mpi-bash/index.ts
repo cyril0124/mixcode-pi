@@ -16,6 +16,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { BashLogs } from "./bash-logs.js";
 import {
+  BASH_BLOCKING_EXECUTION_POLICY,
   BASH_EXECUTION_POLICY,
   BASH_DEFAULT_TIMEOUT_SECONDS,
   createDetachingBashOperations,
@@ -86,6 +87,7 @@ function withRequiredDescription<T extends ToolDefinition<any, any, any>>(defini
 
 const bashExtension: ExtensionFactory = (pi) => {
   let jobsOverlayOpen = false;
+  let detachEnabled = true;
   const openBashJobs = async (ctx: ExtensionContext, initialSelectedId?: number): Promise<void> => {
     const runs = backgroundStatus.list();
     if (runs.length === 0) return;
@@ -257,9 +259,12 @@ const bashExtension: ExtensionFactory = (pi) => {
     event.input.timeout ??= BASH_DEFAULT_TIMEOUT_SECONDS;
   });
 
-  pi.on("before_agent_start", (event) => {
+  pi.on("before_agent_start", (event, ctx?: ExtensionContext) => {
     // A named section composes with later hooks and persists in the transcript.
-    event.systemPromptOptions.sections["mpi-bash-policy"] = BASH_EXECUTION_POLICY;
+    event.systemPromptOptions.sections["mpi-bash-policy"] =
+      detachEnabled && ctx?.hasUI !== false
+        ? BASH_EXECUTION_POLICY
+        : BASH_BLOCKING_EXECUTION_POLICY;
   });
 
   pi.registerCommand("bash-jobs", {
@@ -277,13 +282,19 @@ const bashExtension: ExtensionFactory = (pi) => {
   // session-scoped, and pi lets a registered tool override the builtin by name.
   pi.on("session_shutdown", () => {
     jobsOverlayOpen = false;
+    detachEnabled = true;
     backgroundStatus.dispose();
     stopStallTimer();
   });
 
   pi.on("session_start", (_event, ctx: ExtensionContext) => {
+    // Headless sessions (subagents, print/JSON) exit when the turn ends, so detached exit notices cannot wake them.
+    const configuredForeground = resolveForegroundSeconds();
+    const foregroundSeconds = ctx.hasUI === false ? 0 : configuredForeground;
+    detachEnabled = foregroundSeconds > 0;
     backgroundStatus.bind(ctx);
-    startStallTimer(ctx);
+    if (detachEnabled) startStallTimer(ctx);
+    else stopStallTimer();
     void pruneOldLogs();
     const settings = SettingsManager.create(ctx.cwd);
     const definition = createBashToolDefinition(ctx.cwd, {
@@ -292,7 +303,7 @@ const bashExtension: ExtensionFactory = (pi) => {
       operations: createDetachingBashOperations({
         shellPath: settings.getShellPath(),
         commandPrefix: settings.getShellCommandPrefix(),
-        foregroundSeconds: resolveForegroundSeconds(),
+        foregroundSeconds,
         onDetached: (start) => backgroundStatus.add(start),
         getRunningPids: () => backgroundStatus.running().map((run) => run.id),
         onDetachedProcessExit: (run) => backgroundStatus.finish(run),

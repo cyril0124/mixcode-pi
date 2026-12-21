@@ -7,6 +7,7 @@ import { type Component, type TuiMouseEvent, visibleWidth } from "@earendil-work
 import { createBashToolDefinition } from "@earendil-works/pi-coding-agent";
 import bashExtension from "./index.js";
 import {
+  BASH_BLOCKING_EXECUTION_POLICY,
   BASH_EXECUTION_POLICY,
   createDetachingBashOperations,
   type DetachedRun,
@@ -1253,6 +1254,74 @@ test("clicking a background widget row opens BashLogs on that job and preserves 
     for (const exit of exits) {
       if (exit.logPath) fs.rmSync(exit.logPath, { force: true });
     }
+  } finally {
+    await handlers.session_shutdown?.[0]?.({}, {});
+    if (previousWindow === undefined) delete process.env.MPI_BASH_FOREGROUND_SECONDS;
+    else process.env.MPI_BASH_FOREGROUND_SECONDS = previousWindow;
+  }
+});
+
+test("headless sessions (hasUI === false) keep bash blocking and inject the blocking policy", async () => {
+  const handlers: Record<string, Array<(event: unknown, ctx: unknown) => unknown>> = {};
+  const sent: unknown[] = [];
+  let bash: BashTool | undefined;
+
+  const previousWindow = process.env.MPI_BASH_FOREGROUND_SECONDS;
+  process.env.MPI_BASH_FOREGROUND_SECONDS = "0.1";
+  try {
+    bashExtension({
+      on: (event: string, handler: (event: unknown, ctx: unknown) => unknown) => {
+        handlers[event] ??= [];
+        handlers[event].push(handler);
+      },
+      registerCommand: () => {},
+      registerTool: (tool: BashTool) => {
+        bash = tool;
+      },
+      registerMessageRenderer: () => {},
+      sendMessage: (message: unknown) => sent.push(message),
+    } as never);
+
+    const headlessCtx = {
+      cwd: process.cwd(),
+      hasUI: false,
+      ui: { setWidget: () => {}, notify: () => {} },
+      isIdle: () => true,
+    };
+    await handlers.session_start?.[0]?.({}, headlessCtx);
+    assert.ok(bash, "session_start must register the bash tool");
+
+    const promptEvent = { systemPromptOptions: { sections: {} as Record<string, string> } };
+    await handlers.before_agent_start?.[0]?.(promptEvent, headlessCtx);
+    assert.equal(
+      promptEvent.systemPromptOptions.sections["mpi-bash-policy"],
+      BASH_BLOCKING_EXECUTION_POLICY,
+    );
+
+    // Outlives the 0.1s foreground window, yet completes synchronously without detaching.
+    const result = await bash.execute("headless-blocking", {
+      command: "sleep 0.25; printf 'DONE\\n'",
+      timeout: 5,
+    });
+    const text = result.content.map((block) => block.text).join("\n");
+    assert.match(text, /DONE/);
+    assert.doesNotMatch(text, /\[mpi-bash\]/);
+    assert.equal(sent.length, 0, "headless blocking runs must not emit detached exit messages");
+
+    process.env.MPI_BASH_FOREGROUND_SECONDS = "0";
+    const uiCtx = {
+      cwd: process.cwd(),
+      hasUI: true,
+      ui: { setWidget: () => {}, notify: () => {} },
+      isIdle: () => true,
+    };
+    await handlers.session_start?.[0]?.({}, uiCtx);
+    const uiPromptEvent = { systemPromptOptions: { sections: {} as Record<string, string> } };
+    await handlers.before_agent_start?.[0]?.(uiPromptEvent, uiCtx);
+    assert.equal(
+      uiPromptEvent.systemPromptOptions.sections["mpi-bash-policy"],
+      BASH_BLOCKING_EXECUTION_POLICY,
+    );
   } finally {
     await handlers.session_shutdown?.[0]?.({}, {});
     if (previousWindow === undefined) delete process.env.MPI_BASH_FOREGROUND_SECONDS;
