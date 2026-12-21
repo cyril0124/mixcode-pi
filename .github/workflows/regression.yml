@@ -74,10 +74,34 @@ jobs:
       - name: Build release binaries
         run: ./release.sh --out-dir dist/release
 
-      - name: Upload release binaries
+      - name: Upload mpi-linux-x64
         uses: actions/upload-artifact@v4
         with:
-          name: mpi-binaries
-          path: dist/release/*
+          name: mpi-linux-x64
+          path: dist/release/mpi-linux-x64
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Upload mpi-linux-arm64
+        uses: actions/upload-artifact@v4
+        with:
+          name: mpi-linux-arm64
+          path: dist/release/mpi-linux-arm64
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Upload mpi-darwin-arm64
+        uses: actions/upload-artifact@v4
+        with:
+          name: mpi-darwin-arm64
+          path: dist/release/mpi-darwin-arm64
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Upload mpi-darwin-x64
+        uses: actions/upload-artifact@v4
+        with:
+          name: mpi-darwin-x64
+          path: dist/release/mpi-darwin-x64
           retention-days: 7
           if-no-files-found: error
