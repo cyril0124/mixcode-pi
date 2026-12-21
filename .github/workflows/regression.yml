@@ -53,3 +53,31 @@ jobs:
           git archive HEAD | tar -x -C "$dest"
           CDPATH="$PWD" VENDOR_PI=vendor/pi sh "$dest/install.sh" --prefix "$dest" --name stage
           "$dest/bin/stage" --version
+
+  build-artifacts:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.19.0"
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.5.0
+
+      - name: Build release binaries
+        run: ./release.sh --out-dir dist/release
+
+      - name: Upload release binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: mpi-binaries
+          path: dist/release/*
+          retention-days: 7
+          if-no-files-found: error
