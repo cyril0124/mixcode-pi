@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
+import { createRequire } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
@@ -156,9 +157,13 @@ test("uses the public renderer resolver without patching ToolExecutionComponent"
 
 test("uses configured expand keys and Pi's recorded duration through the real tool row", async () => {
   initTheme("dark");
-  const hostTui = await import("../../vendor/pi/packages/tui/dist/index.js");
+  // Resolve @earendil-works/pi-tui from coding-agent's own module graph so setKeybindings
+  // mutates the same singleton that keyText/keyHint read, whether linked or copied.
+  const codingAgentRequire = createRequire(import.meta.resolve("@earendil-works/pi-coding-agent"));
+  const hostTui = (await import(
+    codingAgentRequire.resolve("@earendil-works/pi-tui")
+  )) as typeof import("@earendil-works/pi-tui");
   const previousKeybindings = hostTui.getKeybindings();
-  // The installed coding-agent resolves this host TUI instance through its nested symlink.
   hostTui.setKeybindings(
     new hostTui.KeybindingsManager(
       {
