@@ -2,7 +2,7 @@ name: Regression
 
 on:
   push:
-    branches: [master]
+    branches: [master, pi-fork]
   pull_request:
 
 concurrency:
