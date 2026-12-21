@@ -134,7 +134,7 @@ for target in "${TARGETS[@]}"; do
   if bun build "$ENTRY" \
     src/utils/image-resize-worker.ts \
     src/extensions/codemode/worker.ts \
-    --compile --packages bundle --no-compile-autoload-bunfig --no-compile-autoload-dotenv \
+    --compile --trim --minify --bytecode --format=esm --packages bundle --no-compile-autoload-bunfig --no-compile-autoload-dotenv \
     --target="$target" --outfile "$out"; then
     if [ -f "$out" ]; then
       built+=("$out")

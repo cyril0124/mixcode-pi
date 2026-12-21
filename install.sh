@@ -168,7 +168,7 @@ info "Compiling standalone binary..."
 (cd "$BUILD_ROOT" && bun build scripts/fork-binary-entry.ts \
   src/utils/image-resize-worker.ts \
   src/extensions/codemode/worker.ts \
-  --compile --packages bundle --no-compile-autoload-bunfig --no-compile-autoload-dotenv \
+  --compile --trim --minify --bytecode --format=esm --packages bundle --no-compile-autoload-bunfig --no-compile-autoload-dotenv \
   --outfile "$binary")
 
 if [ ! -f "$binary" ]; then

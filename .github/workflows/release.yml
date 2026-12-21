@@ -23,7 +23,7 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         id: bun
         with:
-          bun-version: 1.4.2
+          bun-version: 1.5.0
 
       # release.sh builds the pinned fork and cross-compiles all
       # default targets (linux x64/arm64, darwin arm64/x64) on this runner.

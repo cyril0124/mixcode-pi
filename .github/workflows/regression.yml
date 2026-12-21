@@ -25,7 +25,7 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         id: bun
         with:
-          bun-version: 1.4.2
+          bun-version: 1.5.0
 
       # The root lock pins local fork-backed extension test dependencies.
       - name: Cache bun install cache
