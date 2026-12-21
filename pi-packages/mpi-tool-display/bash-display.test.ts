@@ -156,7 +156,7 @@ test("the collapsed row shows a dim one-line excerpt of the command", () => {
         expanded: false,
         executionStarted: true,
         isPartial: false,
-      } as never) as { render(width: number): string[] }
+      } as never)
     ).render(width)[0]!;
   const elidedRow = sgrRowFor(
     { description: "Read the gate results", command: "tail -8 /tmp/logs/one.log two" },
@@ -488,7 +488,7 @@ test("row rendering cost does not grow with the command length", () => {
     } as never);
     const started = performance.now();
     for (let index = 0; index < 500; index++) {
-      (component as { render(width: number): string[] }).render(120);
+      component.render(120);
     }
     return performance.now() - started;
   };

@@ -166,7 +166,7 @@ function renderRunningJobs(
   pids: readonly number[] | undefined,
   theme: Theme,
   width: number,
-): string[] {
+): readonly string[] {
   if (!pids) return [];
   // Pi Text wraps long lists so narrow terminals retain every PID.
   return new Text(theme.fg("dim", formatRunningJobs(pids)), 1, 0).render(width);

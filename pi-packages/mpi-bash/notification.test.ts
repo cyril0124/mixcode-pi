@@ -107,7 +107,7 @@ function harness(stallSeconds = 0.1) {
       idle = value;
     },
     emit,
-    render(notice: Notice, width = 100): string[] {
+    render(notice: Notice, width = 100): readonly string[] {
       return (
         renderers
           .get(notice.customType)?.(

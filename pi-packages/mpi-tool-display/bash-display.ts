@@ -433,7 +433,7 @@ class BashCallRow implements Component {
 
   invalidate(): void {}
 
-  render(width: number): string[] {
+  render(width: number): readonly string[] {
     if (!this.compact || this.context.expanded) {
       const expanded = buildBashCallText(this.args, this.theme, this.spinnerFrame, this.elapsedMs);
       return new Text(expanded, 0, 0).render(width);

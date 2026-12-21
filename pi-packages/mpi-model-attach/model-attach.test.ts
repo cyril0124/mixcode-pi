@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { getModel } from "@earendil-works/pi-ai/compat";
+import { createFauxCore } from "@earendil-works/pi-ai";
 import {
   createAgentSession,
   createSyntheticSourceInfo,
@@ -467,10 +467,11 @@ describe("before_agent_start skill updates", () => {
         extensionFactories: [modelAttachExtension],
       });
       await resourceLoader.reload();
+      const faux = createFauxCore({ models: [{ id: "skill-hook-test" }] });
       const { session } = await createAgentSession({
         cwd: dir,
         agentDir: dir,
-        model: getModel("anthropic", "claude-sonnet-4-5"),
+        model: faux.getModel(),
         resourceLoader,
         settingsManager,
         sessionManager: SessionManager.inMemory(dir),
