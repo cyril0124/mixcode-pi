@@ -263,8 +263,11 @@ test("the pager follows a live log and leaves a finished one alone", async () =>
   }
 });
 
-function backgroundLogs(): string[] {
-  return fs.readdirSync(os.tmpdir()).filter((file) => /^mpi-bash-[\w-]+\.log$/.test(file));
+function backgroundLogsForPid(pid: string): string[] {
+  const prefix = `mpi-bash-${pid}-`;
+  return fs
+    .readdirSync(os.tmpdir())
+    .filter((file) => file.startsWith(prefix) && file.endsWith(".log"));
 }
 
 /** Poll until `read` returns a value, or fail after 5s. */
@@ -735,15 +738,17 @@ test("pruning removes logs past their retention and keeps the rest", async () =>
 });
 
 test("a command that never detaches leaves no log behind", async () => {
-  const logsBefore = new Set(backgroundLogs());
-  const result = await operations(30).exec('printf "hi\\n"', process.cwd(), {
-    onData: () => {},
+  const output = collector();
+  const result = await operations(30).exec('printf "%s\\n" "$$"', process.cwd(), {
+    onData: output.onData,
     env: process.env,
   });
   assert.equal(result.exitCode, 0);
+  const pid = output.text().trim();
+  assert.match(pid, /^\d+$/);
   await new Promise((resolve) => setTimeout(resolve, 100));
   assert.deepEqual(
-    backgroundLogs().filter((file) => !logsBefore.has(file)),
+    backgroundLogsForPid(pid),
     [],
     "a foreground command's output is already in the tool result",
   );
