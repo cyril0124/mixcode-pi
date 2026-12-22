@@ -51,7 +51,11 @@ interface SessionHarness {
   latestStatus(): string | undefined;
   fire(event: string, payload?: unknown): void;
   runSync(args?: string): Promise<void>;
+  runSyncAuto(args?: string): Promise<void>;
   completions(prefix: string): Array<{ label: string; value: string; description?: string }> | null;
+  syncAutoCompletions(
+    prefix: string,
+  ): Array<{ label: string; value: string; description?: string }> | null;
 }
 
 interface Harness {
@@ -88,6 +92,12 @@ function createHarness(options: { dispatchCommands?: boolean } = {}): Harness {
     const handlers = new Map<string, (event: unknown, ctx: ExtensionContext) => void>();
     let syncHandler: ((args: string, ctx: ExtensionCommandContext) => Promise<void>) | undefined;
     let completionFn:
+      | ((prefix: string) => Array<{ label: string; value: string; description?: string }> | null)
+      | undefined;
+    let syncAutoHandler:
+      | ((args: string, ctx: ExtensionCommandContext) => Promise<void>)
+      | undefined;
+    let syncAutoCompletionFn:
       | ((prefix: string) => Array<{ label: string; value: string; description?: string }> | null)
       | undefined;
 
@@ -133,6 +143,9 @@ function createHarness(options: { dispatchCommands?: boolean } = {}): Harness {
         if (name === "session-sync") {
           syncHandler = opts.handler;
           completionFn = opts.getArgumentCompletions;
+        } else if (name === "session-sync-auto") {
+          syncAutoHandler = opts.handler;
+          syncAutoCompletionFn = opts.getArgumentCompletions;
         }
       },
       sendUserMessage: (content: unknown, msgOptions?: { expandPromptTemplates?: boolean }) => {
@@ -177,7 +190,12 @@ function createHarness(options: { dispatchCommands?: boolean } = {}): Harness {
         assert.ok(syncHandler, "no /session-sync command registered");
         await syncHandler(args, ctx);
       },
+      runSyncAuto: async (args = "") => {
+        assert.ok(syncAutoHandler, "no /session-sync-auto command registered");
+        await syncAutoHandler(args, ctx);
+      },
       completions: (prefix) => completionFn?.(prefix) ?? null,
+      syncAutoCompletions: (prefix) => syncAutoCompletionFn?.(prefix) ?? null,
     };
   };
 
@@ -623,6 +641,83 @@ test("uses O(1) getEntryCount() instead of cloning entries via getEntries()", ()
     tab.fire("session_start");
     harness.tick();
     assert.equal(getEntriesCalls, 0);
+  } finally {
+    harness.dispose();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("/session-sync-auto enables 2s auto-sync, overrides previous interval, survives reload, and guards args", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mpi-session-sync-auto-"));
+  const harness = createHarness();
+  try {
+    // Unpersisted in-memory session refuses auto-sync.
+    const memTab = harness.openSession(SessionManager.inMemory());
+    memTab.fire("session_start");
+    await memTab.runSyncAuto();
+    assert.equal(memTab.notifications.at(-1)?.level, "warning");
+    assert.match(memTab.notifications.at(-1)?.message ?? "", /not persisted/i);
+    memTab.fire("session_shutdown");
+
+    const { session, filePath } = createPersistedSession(dir);
+    const tab = harness.openSession(session);
+    tab.fire("session_start");
+
+    // Overrides an existing slower interval down to 2s and keeps auto-sync enabled on repeated calls.
+    await tab.runSync("auto on 10s");
+    assert.deepEqual(harness.timerDelays(), [10_000]);
+
+    await tab.runSyncAuto();
+    assert.deepEqual(harness.timerDelays(), [2_000]);
+    assert.equal(tab.latestStatus(), formatAutoSyncStatus(2_000, false));
+    assert.match(tab.notifications.at(-1)?.message ?? "", /Auto-sync enabled \(every 2s\)/);
+
+    await tab.runSyncAuto();
+    assert.deepEqual(harness.timerDelays(), [2_000]);
+    assert.equal(tab.latestStatus(), formatAutoSyncStatus(2_000, false));
+
+    // External write triggers auto-reload via `/session-sync`.
+    appendExternalUserMessage(filePath, session.getLeafId(), "external update via shortcut");
+    harness.tick();
+    await harness.flushAsync();
+    assert.deepEqual(tab.sentMessages, [
+      {
+        content: "/session-sync",
+        options: { expandPromptTemplates: true },
+      },
+    ]);
+    assert.deepEqual(tab.switchedPaths, [filePath]);
+
+    // Survives session reload at 2s cadence.
+    tab.fire("session_shutdown");
+    const reloaded = SessionManager.open(filePath, dir);
+    const nextTab = harness.openSession(reloaded);
+    nextTab.fire("session_start");
+    assert.deepEqual(harness.timerDelays(), [2_000]);
+    assert.equal(nextTab.latestStatus(), formatAutoSyncStatus(2_000, false));
+
+    // Help flags and explicit error on unknown args.
+    for (const flag of ["help", "--help", "-h"]) {
+      await nextTab.runSyncAuto(flag);
+      assert.equal(nextTab.notifications.at(-1)?.level, "info");
+      assert.match(nextTab.notifications.at(-1)?.message ?? "", /Usage: \/session-sync-auto/);
+    }
+    await nextTab.runSyncAuto("5s");
+    assert.equal(nextTab.notifications.at(-1)?.level, "error");
+    assert.match(nextTab.notifications.at(-1)?.message ?? "", /Unknown argument: 5s/);
+    assert.match(nextTab.notifications.at(-1)?.message ?? "", /Usage: \/session-sync-auto/);
+
+    // Completions expose only help.
+    assert.deepEqual(
+      nextTab.syncAutoCompletions("")?.map((item) => item.label),
+      ["help"],
+    );
+    assert.deepEqual(
+      nextTab.syncAutoCompletions("he")?.map((item) => item.label),
+      ["help"],
+    );
+    assert.equal(nextTab.syncAutoCompletions("help "), null);
+    assert.equal(nextTab.syncAutoCompletions("x"), null);
   } finally {
     harness.dispose();
     rmSync(dir, { recursive: true, force: true });

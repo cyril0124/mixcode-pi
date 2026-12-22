@@ -23,3 +23,5 @@ Detect external writes to the active session `.jsonl` file and reload it on dema
 | `/session-sync auto off` | Disable auto-sync for the current session |
 | `/session-sync auto status` | Show whether auto-sync is enabled, its interval, and whether an external update is pending |
 | `/session-sync help`, `/session-sync --help`, `/session-sync -h` | Print command usage |
+| `/session-sync-auto` | Shortcut for `/session-sync auto on 2s` |
+| `/session-sync-auto help`, `/session-sync-auto --help`, `/session-sync-auto -h` | Print shortcut command usage |

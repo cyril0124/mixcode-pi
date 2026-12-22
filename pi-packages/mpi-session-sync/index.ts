@@ -24,6 +24,9 @@ export const POLL_INTERVAL_MS = 2_000;
 /** Default auto-sync cadence when enabled without an explicit interval. */
 export const DEFAULT_AUTO_SYNC_INTERVAL_MS = 5_000;
 
+/** Fixed auto-sync cadence used by the `/session-sync-auto` shortcut command. */
+export const SESSION_SYNC_AUTO_INTERVAL_MS = 2_000;
+
 /** Minimum allowed auto-sync interval to avoid tight reload loops. */
 export const MIN_AUTO_SYNC_INTERVAL_MS = 1_000;
 
@@ -32,6 +35,8 @@ export const MAX_AUTO_SYNC_INTERVAL_MS = 86_400_000;
 
 const SYNC_USAGE =
   "Usage: /session-sync [auto [on [interval] | off | status | <interval>] | help|--help|-h]";
+
+const SYNC_AUTO_USAGE = "Usage: /session-sync-auto [help|--help|-h]";
 
 /**
  * Process-scoped store for per-session auto-sync settings.
@@ -539,6 +544,31 @@ const extension: ExtensionFactory = (pi: ExtensionAPI) => {
     ctx.ui.notify(`Unknown argument: ${trimmed}. ${SYNC_USAGE}`, "error");
   };
 
+  const handleSyncAutoCommand = async (
+    args: string,
+    ctx: ExtensionCommandContext,
+  ): Promise<void> => {
+    const trimmed = args.trim();
+    const intervalLabel = formatInterval(SESSION_SYNC_AUTO_INTERVAL_MS);
+
+    if (trimmed.length === 0) {
+      await enableAutoSync(ctx, intervalLabel);
+      return;
+    }
+
+    const tokens = trimmed.split(/\s+/);
+    const first = tokens[0] ?? "";
+    if (isHelpToken(first) && tokens.length === 1) {
+      ctx.ui.notify(
+        `${SYNC_AUTO_USAGE} — Shortcut for /session-sync auto on ${intervalLabel}.`,
+        "info",
+      );
+      return;
+    }
+
+    ctx.ui.notify(`Unknown argument: ${trimmed}. ${SYNC_AUTO_USAGE}`, "error");
+  };
+
   pi.on("session_start", (_event: SessionStartEvent, ctx) => startSession(ctx));
   pi.on("session_tree", (_event: SessionTreeEvent, ctx) => syncAfterLocalEvent(ctx));
   pi.on("session_compact", (_event: SessionCompactEvent, ctx) => syncAfterLocalEvent(ctx));
@@ -630,6 +660,26 @@ const extension: ExtensionFactory = (pi: ExtensionAPI) => {
       return null;
     },
     handler: handleSyncCommand,
+  });
+
+  pi.registerCommand("session-sync-auto", {
+    description: `Enable auto-sync every ${formatInterval(SESSION_SYNC_AUTO_INTERVAL_MS)} for this session`,
+    getArgumentCompletions: (prefix: string) => {
+      const trimmed = prefix.trim();
+      if (!trimmed) {
+        return [{ label: "help", description: "Show usage", value: "help" }];
+      }
+      const trailingSpace = /\s$/.test(prefix);
+      const tokens = trimmed.split(/\s+/);
+      if (tokens.length === 1 && !trailingSpace) {
+        const first = (tokens[0] ?? "").toLowerCase();
+        if ("help".startsWith(first)) {
+          return [{ label: "help", description: "Show usage", value: "help" }];
+        }
+      }
+      return null;
+    },
+    handler: handleSyncAutoCommand,
   });
 };
 

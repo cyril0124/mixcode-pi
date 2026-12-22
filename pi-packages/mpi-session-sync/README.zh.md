@@ -23,3 +23,5 @@
 | `/session-sync auto off` | 关闭当前会话的自动同步 |
 | `/session-sync auto status` | 查看当前会话的自动同步开关、间隔与待同步状态 |
 | `/session-sync help`、`/session-sync --help`、`/session-sync -h` | 查看命令用法 |
+| `/session-sync-auto` | `/session-sync auto on 2s` 的简写，按每 `2s` 开启当前会话自动同步 |
+| `/session-sync-auto help`、`/session-sync-auto --help`、`/session-sync-auto -h` | 查看快捷命令用法 |
