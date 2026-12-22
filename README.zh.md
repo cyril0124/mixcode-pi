@@ -71,7 +71,7 @@ cd mixcode-pi
 可用 `mpi install` 或 `settings.json` 中的 `packages` 直接安装社区扩展（如 `npm:@tintinweb/pi-tasks`），也可直接使用内置的 24 个 `mpi-*` 扩展：
 
 - [`mpi-auto-rename`](pi-packages/mpi-auto-rename/README.zh.md)：根据上下文自动生成会话标题（`/auto-rename`）。
-- [`mpi-bash`](pi-packages/mpi-bash/README.zh.md)：为 Bash 工具设置默认超时，长命令自动转入后台并在结束后通知，配套 `/bash-jobs` 查看日志。
+- [`mpi-bash`](pi-packages/mpi-bash/README.zh.md)：长命令自动转入后台并在结束后通知，配套 `/bash-jobs` 查看日志。
 - [`mpi-batch-skill`](pi-packages/mpi-batch-skill/README.zh.md)：编写与校验 Batch 脚本的内置技能（`$mpi-batch`、`/skill:mpi-batch`）。
 - [`mpi-codex-relay`](pi-packages/mpi-codex-relay/README.zh.md)：使用本地 Codex 凭据接入中转服务的 Codex 风格端点（`codex-relay` provider）。
 - [`mpi-command-router`](pi-packages/mpi-command-router/README.zh.md)：通过按次注入的 `PATH` 包装器，将指定 Bash 命令路由到自定义脚本或程序。

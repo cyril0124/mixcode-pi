@@ -2,7 +2,7 @@
 
 [中文文档](README.zh.md)
 
-Bash execution policy: a default timeout, a foreground window, automatic detach to the background, an automatic completion notice, and `/bash-jobs` for reading a background command's full log.
+Bash execution policy: a foreground window, automatic detach to the background, an automatic completion notice, and `/bash-jobs` for reading a background command's full log.
 
 The extension registers `bash` through Pi's `createBashToolDefinition` with custom `BashOperations`. It uses Pi's tool parameters, rendering, and output truncation, honors `commandPrefix` and `shellPath`, and passes MixCode's per-spawn tab environment.
 
@@ -40,7 +40,7 @@ A command that starts termination before the foreground window expires stays in 
 | `MPI_BASH_FOREGROUND_SECONDS` | `30` | Foreground blocking window in seconds. `0` disables detaching entirely: bash blocks until the command ends or its timeout kills it. Headless sessions (`hasUI === false`, such as subagents and print/JSON modes) always keep bash blocking. A non-numeric or negative value fails loudly at session start. |
 | `MPI_BASH_STALL_SECONDS` | `60` | Log silence before the first [stall reminder](#stall-reminders); later reminders double it. `0` disables stall reminders entirely. A non-numeric or negative value fails loudly when the extension loads. |
 
-The injected default `timeout` is `300` seconds and applies only when the model omits `timeout`.
+No default `timeout` is injected; timeout termination applies only when `timeout` is passed explicitly.
 
 At `before_agent_start`, the execution policy is assigned to `systemPromptOptions.sections["mpi-bash-policy"]` (a blocking-only policy when detaching is off, including headless sessions or `MPI_BASH_FOREGROUND_SECONDS=0`). Pi records it in the session transcript and composes it with other structured instructions without forcing a whole-prompt replacement. The note remains present when bash is inactive. Unchanged policy text does not produce repeated prompt updates.
 

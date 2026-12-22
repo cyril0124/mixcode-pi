@@ -10,12 +10,6 @@ import { type BashOperations, getShellConfig } from "@earendil-works/pi-coding-a
  * the log file a detached command writes, and the notices both produce.
  */
 
-/**
- * Injected when the model omits `timeout`. It starts termination after this
- * total runtime, including time spent in the background after detaching.
- */
-export const BASH_DEFAULT_TIMEOUT_SECONDS = 300;
-
 const PROCESS_TREE_TERM_GRACE_MS = 3000;
 
 /** Foreground blocking window before a command is handed to the background. */
@@ -84,9 +78,9 @@ export function stripCommandPrelude(command: string, commandPrefix?: string): st
 const EXIT_STDIO_GRACE_MS = 100;
 
 /** Policy when detaching is off (headless/subagent sessions or `MPI_BASH_FOREGROUND_SECONDS=0`). */
-export const BASH_BLOCKING_EXECUTION_POLICY = `Bash execution policy: the bash tool applies a default timeout of ${BASH_DEFAULT_TIMEOUT_SECONDS} seconds when the timeout argument is omitted. Commands run in the foreground until they finish or time out; on Unix timeout starts termination with SIGTERM, followed by SIGKILL after up to ${PROCESS_TREE_TERM_GRACE_MS / 1000} seconds for cleanup.`;
+export const BASH_BLOCKING_EXECUTION_POLICY = `Bash execution policy: the bash tool applies no default timeout when the timeout argument is omitted. Commands run in the foreground until they finish or reach an explicit timeout; on Unix timeout starts termination with SIGTERM, followed by SIGKILL after up to ${PROCESS_TREE_TERM_GRACE_MS / 1000} seconds for cleanup.`;
 
-export const BASH_EXECUTION_POLICY = `Bash execution policy: the bash tool applies a default timeout of ${BASH_DEFAULT_TIMEOUT_SECONDS} seconds when the timeout argument is omitted. The timeout covers foreground and background execution; on Unix it starts termination with SIGTERM, followed by SIGKILL after up to ${PROCESS_TREE_TERM_GRACE_MS / 1000} seconds for cleanup. A command still running after a shorter foreground window is moved to the background instead of being killed: the tool result then reports its pid and a log file. Follow it with \`tail\`, stop it with \`kill\`. Its exit code is delivered to you automatically as a message that starts a new turn, so never wait with \`sleep\`, a poll loop, or \`tail -f\`: keep working on anything that does not depend on it, and end the turn only when nothing else can proceed.`;
+export const BASH_EXECUTION_POLICY = `Bash execution policy: the bash tool applies no default timeout when the timeout argument is omitted. An explicit timeout covers foreground and background execution; on Unix it starts termination with SIGTERM, followed by SIGKILL after up to ${PROCESS_TREE_TERM_GRACE_MS / 1000} seconds for cleanup. A command still running after a shorter foreground window is moved to the background instead of being killed: the tool result then reports its pid and a log file. Follow it with \`tail\`, stop it with \`kill\`. Its exit code is delivered to you automatically as a message that starts a new turn, so never wait with \`sleep\`, a poll loop, or \`tail -f\`: keep working on anything that does not depend on it, and end the turn only when nothing else can proceed.`;
 
 /**
  * Foreground window in seconds. `0` disables detaching, which restores pi's

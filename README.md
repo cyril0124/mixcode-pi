@@ -71,7 +71,7 @@ Tabs communicate within the same `mpi` instance or across instances without stea
 Install community Pi packages directly through `mpi install` or `settings.json` (`packages`, e.g. `npm:@tintinweb/pi-tasks`), or use the 24 embedded `mpi-*` packages:
 
 - [`mpi-auto-rename`](pi-packages/mpi-auto-rename/README.md): Context-derived session titles (`/auto-rename`).
-- [`mpi-bash`](pi-packages/mpi-bash/README.md): Default bash timeout, foreground window that auto-detaches long commands to the background with completion notices, and `/bash-jobs`.
+- [`mpi-bash`](pi-packages/mpi-bash/README.md): Foreground window that auto-detaches long commands to the background with completion notices, and `/bash-jobs`.
 - [`mpi-batch-skill`](pi-packages/mpi-batch-skill/README.md): Bundled skill for authoring and validating batch scripts (`$mpi-batch`, `/skill:mpi-batch`).
 - [`mpi-codex-relay`](pi-packages/mpi-codex-relay/README.md): Adds the `codex-relay` provider for a relay's Codex-style endpoint using local Codex credentials.
 - [`mpi-command-router`](pi-packages/mpi-command-router/README.md): Routes selected Bash command names to configured executables or scripts through per-call `PATH` wrappers.

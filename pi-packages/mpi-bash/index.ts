@@ -11,14 +11,12 @@ import {
   type ExtensionFactory,
   getAgentDir,
   SettingsManager,
-  type ToolCallEvent,
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { BashLogs } from "./bash-logs.js";
 import {
   BASH_BLOCKING_EXECUTION_POLICY,
   BASH_EXECUTION_POLICY,
-  BASH_DEFAULT_TIMEOUT_SECONDS,
   createDetachingBashOperations,
   formatCompletionNotice,
   formatRunningJobs,
@@ -253,11 +251,6 @@ const bashExtension: ExtensionFactory = (pi) => {
       };
     },
   );
-
-  pi.on("tool_call", (event: ToolCallEvent) => {
-    if (event.toolName !== "bash") return;
-    event.input.timeout ??= BASH_DEFAULT_TIMEOUT_SECONDS;
-  });
 
   pi.on("before_agent_start", (event, ctx?: ExtensionContext) => {
     // A named section composes with later hooks and persists in the transcript.

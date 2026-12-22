@@ -281,12 +281,18 @@ async function waitFor<T>(read: () => T | undefined): Promise<T> {
 }
 
 test("bash policy states the timeout and detach contract", () => {
-  assert.match(BASH_EXECUTION_POLICY, /default timeout of 300 seconds/);
+  assert.match(BASH_EXECUTION_POLICY, /no default timeout/);
+  assert.match(
+    BASH_EXECUTION_POLICY,
+    /explicit timeout covers foreground and background execution/,
+  );
   assert.match(BASH_EXECUTION_POLICY, /moved to the background instead of being killed/);
   assert.match(BASH_EXECUTION_POLICY, /exit code is delivered to you automatically/);
+  assert.match(BASH_BLOCKING_EXECUTION_POLICY, /no default timeout/);
+  assert.match(BASH_BLOCKING_EXECUTION_POLICY, /explicit timeout/);
 });
 
-test("bash tool calls get the default timeout only when it is missing", async () => {
+test("bash extension does not inject a default timeout on tool calls", async () => {
   type BashToolCall = {
     type: "tool_call";
     toolName: "bash";
@@ -309,8 +315,8 @@ test("bash tool calls get the default timeout only when it is missing", async ()
     toolCallId: "1",
     input: { command: "pwd" },
   };
-  await handlers.tool_call?.[0]?.(event);
-  assert.equal(event.input.timeout, 300);
+  for (const handler of handlers.tool_call ?? []) await handler(event);
+  assert.equal(event.input.timeout, undefined);
 
   const explicit: BashToolCall = {
     type: "tool_call",
@@ -318,7 +324,7 @@ test("bash tool calls get the default timeout only when it is missing", async ()
     toolCallId: "2",
     input: { command: "pwd", timeout: 12 },
   };
-  await handlers.tool_call?.[0]?.(explicit);
+  for (const handler of handlers.tool_call ?? []) await handler(explicit);
   assert.equal(explicit.input.timeout, 12);
 });
 
