@@ -859,3 +859,58 @@ test("evaluateToolCallDecisions: depth-limit overflow surfaces as a deny under b
   });
   assert.equal(decisions[0]!.action, "deny");
 });
+
+// ─── regex: patterns ────────────────────────────────────────────────────────
+
+test("matchesPattern and parsePermissionConfig: regex: patterns anchor full subject and fail loud on invalid syntax", () => {
+  const rmTmp = "regex:rm -rf(?: /tmp/(?!\\.|/|\\*?(?:\\s|$))(?:(?!\\.\\.)\\S)+)+";
+  assert.equal(matchesPattern(rmTmp, "rm -rf /tmp/a1 /tmp/b2 /tmp/c3"), true);
+  assert.equal(matchesPattern(rmTmp, "rm -rf /tmp/a1 /home/user"), false);
+  assert.equal(matchesPattern(rmTmp, "rm -rf /tmp/a1 /home/user /tmp/b2"), false);
+  assert.equal(matchesPattern(rmTmp, "rm -rf /tmp/"), false);
+  assert.equal(matchesPattern(rmTmp, "rm -rf /tmp/*"), false);
+  assert.equal(matchesPattern(rmTmp, "rm -rf /tmp/../etc"), false);
+  assert.equal(matchesPattern(rmTmp, "rm -rf /tmp/a/../b"), false);
+
+  assert.equal(parsePermissionConfig({ bash: { [rmTmp]: "allow" } }).ok, true);
+  assert.equal(parsePermissionConfig({ bash: { "regex:": "allow" } }).ok, false);
+  assert.equal(parsePermissionConfig({ bash: { "regex:[unclosed": "allow" } }).ok, false);
+  assert.equal(parsePermissionConfig({ bash: { "regex:a)|(?:b": "allow" } }).ok, false);
+  assert.equal(matchesPattern("regex:a)|(?:b", "a extra"), false);
+  assert.equal(matchesPattern("regex:", ""), false);
+  assert.equal(matchesPattern("regex:[unclosed", "[unclosed"), false);
+  assert.equal(matchesPattern("regex:foo.bar", "foo\nbar"), true);
+
+  // `$` inside regex: stays a regex anchor and is not expanded as an env variable.
+  assert.deepEqual(expandPatternVariables("regex:^foo$", CTX), {
+    ok: true,
+    pattern: "regex:^foo$",
+  });
+
+  const layers = layersOf([
+    "project",
+    {
+      bash: {
+        "rm -r*": "deny",
+        [rmTmp]: "allow",
+      },
+    },
+  ]);
+  const allowed = evaluateToolCallDecisions({
+    layers,
+    toolName: "bash",
+    input: { command: "rm -rf /tmp/audit_1 /tmp/audit_2 /tmp/audit_3.log" },
+    cwd: CWD,
+    home: HOME,
+  });
+  assert.equal(allowed[0]!.action, "allow");
+
+  const denied = evaluateToolCallDecisions({
+    layers,
+    toolName: "bash",
+    input: { command: "rm -rf /tmp/audit_1 /home/alice/repo /tmp/audit_2" },
+    cwd: CWD,
+    home: HOME,
+  });
+  assert.equal(denied[0]!.action, "deny");
+});

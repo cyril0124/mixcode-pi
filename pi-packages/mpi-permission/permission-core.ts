@@ -267,6 +267,13 @@ export function parsePermissionConfig(
     for (const [pattern, action] of Object.entries(value)) {
       if (!pattern)
         return { ok: false, error: `${JSON.stringify(key)}: patterns must be non-empty` };
+      const regexCheck = validateRegexPattern(pattern);
+      if (!regexCheck.ok) {
+        return {
+          ok: false,
+          error: `${JSON.stringify(key)}[${JSON.stringify(pattern)}]: ${regexCheck.error}`,
+        };
+      }
       const parsed = parsePermissionEffect(
         action,
         `${JSON.stringify(key)}[${JSON.stringify(pattern)}]`,
@@ -346,6 +353,32 @@ type PatternExpansion = { ok: true; pattern: string } | { ok: false; unresolved:
 const PATTERN_REFERENCE =
   /\\([$])|(^~)(?=$|[\\/])|\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))/g;
 
+const REGEX_PATTERN_PREFIX = "regex:";
+
+function extractRegexSource(pattern: string): string | null {
+  return pattern.startsWith(REGEX_PATTERN_PREFIX)
+    ? pattern.slice(REGEX_PATTERN_PREFIX.length)
+    : null;
+}
+
+function validateRegexPattern(pattern: string): { ok: true } | { ok: false; error: string } {
+  const source = extractRegexSource(pattern);
+  if (source === null) return { ok: true };
+  if (!source) return { ok: false, error: "regex pattern must be non-empty" };
+  try {
+    // Compile raw source first so unbalanced parens cannot break out of ^(?:...)$.
+    new RegExp(source, "s");
+    // Compiled with dotAll (`s`) to stay consistent with wildcard `*` spanning newlines.
+    new RegExp(`^(?:${source})$`, "s");
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: `invalid regex: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+}
+
 /**
  * Expand a config pattern against the match-time environment.
  * Runs on every match, so environment and cwd changes apply without a reload.
@@ -357,6 +390,8 @@ const PATTERN_REFERENCE =
  * so a `*` or `?` inside a value still acts as a wildcard.
  */
 export function expandPatternVariables(pattern: string, ctx: PatternContext): PatternExpansion {
+  // Regex patterns use `$` as an end-of-input anchor, so variable expansion is skipped.
+  if (extractRegexSource(pattern) !== null) return { ok: true, pattern };
   const unresolved: string[] = [];
   const expanded = pattern.replace(
     PATTERN_REFERENCE,
@@ -375,8 +410,18 @@ export function expandPatternVariables(pattern: string, ctx: PatternContext): Pa
   return unresolved.length > 0 ? { ok: false, unresolved } : { ok: true, pattern: expanded };
 }
 
-/** Anchored wildcard match: `*` = zero or more chars, `?` = exactly one. */
+/** Anchored wildcard match (`*` / `?`), or full-subject regex when prefixed with `regex:`. */
 export function matchesPattern(pattern: string, subject: string): boolean {
+  const regexSource = extractRegexSource(pattern);
+  if (regexSource !== null) {
+    if (!regexSource) return false;
+    try {
+      new RegExp(regexSource, "s");
+      return new RegExp(`^(?:${regexSource})$`, "s").test(subject);
+    } catch {
+      return false;
+    }
+  }
   let regex = "";
   for (const ch of pattern) {
     if (ch === "*") regex += ".*";
@@ -413,6 +458,9 @@ function patternMatchesCandidates(
   ctx: PatternContext,
   trimTrailingSeparator: boolean,
 ): boolean {
+  if (extractRegexSource(pattern) !== null) {
+    return candidates.some((candidate) => matchesPattern(pattern, candidate));
+  }
   const expansion = expandPatternVariables(pattern, ctx);
   if (!expansion.ok) return false;
   const expanded = expansion.pattern;

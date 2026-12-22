@@ -53,6 +53,7 @@ For a custom deny message, use `{ "action": "deny", "message": "Ask the user to 
 ## 4. Matching
 
 - `*` = any chars (including `/`), `?` = one char, else literal.
+- `regex:<source>` evaluates as a full-subject JavaScript regex (`^(?:<source>)$`, dotAll `s`). Variable expansion is skipped so `$` stays a regex anchor; an empty or invalid regex fails config parsing.
 - Patterns expand variables at match time: leading `~` and `$HOME` = home, `$PWD` = session cwd, `$NAME` / `${NAME}` = that environment variable, anywhere in the pattern. Values are inserted verbatim, so `*` inside a value still acts as a wildcard.
 - A pattern whose variable is unset or empty matches nothing: the rule is skipped. `$` that starts no name stays literal (`a$1`, `a${}`).
 - `\$` is a literal `$` and suppresses expansion, for patterns that target command text containing a reference (`rm \$TMPDIR/*` in JSON: `"rm \\$TMPDIR/*"`).

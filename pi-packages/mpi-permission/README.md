@@ -87,6 +87,7 @@ The result contains `action`, the boolean fields `wouldAllow`, `wouldAsk`, and `
 ## Matching
 
 - `*` matches zero or more characters (including `/`), `?` matches exactly one; everything else is literal.
+- A pattern starting with `regex:` is evaluated as a full-subject JavaScript regular expression (`^(?:<source>)$` with dotAll `s`). Variable expansion is skipped so `$` stays a regex anchor, and an empty or invalid regex fails config parsing.
 - Patterns expand variables at match time: a leading `~` or `$HOME` becomes the home directory, `$PWD` the session working directory, and `$NAME` or `${NAME}` the value of that environment variable. Any position works, so `$TMPDIR/*` and `src/$NAME/*` both expand. Substituted values are inserted verbatim, so a `*` or `?` inside a value still acts as a wildcard.
 - A pattern whose variable is unset or empty matches nothing: the rule is skipped rather than matching the literal `$NAME` text. A `$` that starts no name stays literal (`a$1`, `a${}`).
 - `\$` is a literal `$` and suppresses expansion, for patterns that match command text containing a reference (`rm \$TMPDIR/*` matches the Bash segment `rm $TMPDIR/x`, not `rm /tmp/x`). The JSON escape is written `\\$`.
