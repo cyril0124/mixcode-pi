@@ -39,10 +39,11 @@ A command that starts termination before the foreground window expires stays in 
 | --- | --- | --- |
 | `MPI_BASH_FOREGROUND_SECONDS` | `30` | Foreground blocking window in seconds. `0` disables detaching entirely: bash blocks until the command ends or its timeout kills it. Headless sessions (`hasUI === false`, such as subagents and print/JSON modes) always keep bash blocking. A non-numeric or negative value fails loudly at session start. |
 | `MPI_BASH_STALL_SECONDS` | `60` | Log silence before the first [stall reminder](#stall-reminders); later reminders double it. `0` disables stall reminders entirely. A non-numeric or negative value fails loudly when the extension loads. |
+| `MPI_BASH_IDLE_TIMEOUT_SECONDS` | `300` | Silence limit in seconds for headless sessions (`hasUI === false`) when `timeout` is omitted. Any stdout/stderr output resets the timer; `0` disables idle termination. A malformed, negative, or out-of-range value fails loudly at session start. |
 
-No default `timeout` is injected; timeout termination applies only when `timeout` is passed explicitly.
+No default wall-clock `timeout` is injected; explicit `timeout` governs total runtime and disables the headless idle watchdog for that call.
 
-At `before_agent_start`, the execution policy is assigned to `systemPromptOptions.sections["mpi-bash-policy"]` (a blocking-only policy when detaching is off, including headless sessions or `MPI_BASH_FOREGROUND_SECONDS=0`). Pi records it in the session transcript and composes it with other structured instructions without forcing a whole-prompt replacement. The note remains present when bash is inactive. Unchanged policy text does not produce repeated prompt updates.
+At `before_agent_start`, the execution policy is assigned to `systemPromptOptions.sections["mpi-bash-policy"]` (a blocking-only policy when detaching is off, including headless sessions or `MPI_BASH_FOREGROUND_SECONDS=0`, noting the idle timeout when active). Pi records it in the session transcript and composes it with other structured instructions without forcing a whole-prompt replacement. The note remains present when bash is inactive. Unchanged policy text does not produce repeated prompt updates.
 
 ## Visibility
 

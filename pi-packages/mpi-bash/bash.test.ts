@@ -10,11 +10,14 @@ import {
   BASH_BLOCKING_EXECUTION_POLICY,
   BASH_EXECUTION_POLICY,
   createDetachingBashOperations,
+  DEFAULT_IDLE_TIMEOUT_SECONDS,
   type DetachedRun,
   type DetachedStart,
+  formatBashExecutionPolicy,
   formatCompletionNotice,
   pruneOldLogs,
   resolveForegroundSeconds,
+  resolveIdleTimeoutSeconds,
   stripCommandPrelude,
 } from "./exec.js";
 import { readLogForView, renderBackgroundWidget, renderCompletionMessage } from "./widget.js";
@@ -335,6 +338,18 @@ test("foreground window rejects a malformed value instead of defaulting", () => 
     () => resolveForegroundSeconds({ MPI_BASH_FOREGROUND_SECONDS: "soon" }),
     /MPI_BASH_FOREGROUND_SECONDS/,
   );
+});
+
+test("idle timeout rejects malformed, negative, or out-of-range values", () => {
+  assert.equal(resolveIdleTimeoutSeconds({}), DEFAULT_IDLE_TIMEOUT_SECONDS);
+  assert.equal(resolveIdleTimeoutSeconds({ MPI_BASH_IDLE_TIMEOUT_SECONDS: "0" }), 0);
+  assert.equal(resolveIdleTimeoutSeconds({ MPI_BASH_IDLE_TIMEOUT_SECONDS: "600" }), 600);
+  for (const invalid of ["-1", "never", "3000000"]) {
+    assert.throws(
+      () => resolveIdleTimeoutSeconds({ MPI_BASH_IDLE_TIMEOUT_SECONDS: invalid }),
+      /MPI_BASH_IDLE_TIMEOUT_SECONDS/,
+    );
+  }
 });
 
 test("the widget spends one line per run at any width", () => {
@@ -1306,7 +1321,7 @@ test("headless sessions (hasUI === false) keep bash blocking and inject the bloc
     await handlers.before_agent_start?.[0]?.(promptEvent, headlessCtx);
     assert.equal(
       promptEvent.systemPromptOptions.sections["mpi-bash-policy"],
-      BASH_BLOCKING_EXECUTION_POLICY,
+      formatBashExecutionPolicy(false, DEFAULT_IDLE_TIMEOUT_SECONDS),
     );
 
     // Outlives the 0.1s foreground window, yet completes synchronously without detaching.
@@ -1337,5 +1352,121 @@ test("headless sessions (hasUI === false) keep bash blocking and inject the bloc
     await handlers.session_shutdown?.[0]?.({}, {});
     if (previousWindow === undefined) delete process.env.MPI_BASH_FOREGROUND_SECONDS;
     else process.env.MPI_BASH_FOREGROUND_SECONDS = previousWindow;
+  }
+});
+
+test("idle timeout kills silent blocking commands, resets on output, and yields to explicit timeout", async () => {
+  const idleOps = createDetachingBashOperations({
+    shellPath: undefined,
+    foregroundSeconds: 0,
+    idleTimeoutSeconds: 0.3,
+    onDetachedExit: () => {},
+  });
+
+  // Silent hang after partial output is terminated and preserves the output tail.
+  await assert.rejects(
+    idleOps.exec('printf "BEFORE_STALL\n"; sleep 5', process.cwd(), {
+      onData: () => {},
+      env: process.env,
+    }),
+    /BEFORE_STALL[\s\S]*no stdout\/stderr output \(idle timeout\)/,
+  );
+
+  // Ongoing output keeps resetting the idle timer past the 0.3s window.
+  const active = collector();
+  const activeResult = await idleOps.exec(
+    'for i in 1 2 3 4; do printf "tick %s\n" "$i"; sleep 0.15; done',
+    process.cwd(),
+    { onData: active.onData, env: process.env },
+  );
+  assert.equal(activeResult.exitCode, 0);
+  assert.match(active.text(), /tick 4/);
+
+  // An explicit timeout governs instead of the idle watchdog.
+  const explicitResult = await idleOps.exec("sleep 0.5; printf 'OK\n'", process.cwd(), {
+    onData: () => {},
+    env: process.env,
+    timeout: 5,
+  });
+  assert.equal(explicitResult.exitCode, 0);
+
+  // SIGTERM cleanup output is captured in the tail and never cancels idleTimedOut.
+  if (process.platform !== "win32") {
+    await assert.rejects(
+      idleOps.exec(
+        'trap \'printf "CLEANUP_DONE\\n"; exit 0\' TERM; printf "WAITING\\n"; sleep 5 & wait $!',
+        process.cwd(),
+        { onData: () => {}, env: process.env },
+      ),
+      /WAITING[\s\S]*CLEANUP_DONE[\s\S]*no stdout\/stderr output \(idle timeout\)/,
+    );
+  }
+
+  // Output exceeding NOTICE_TAIL_BYTES marks truncation without splitting a leading UTF-8 char.
+  await assert.rejects(
+    idleOps.exec(
+      `"${process.execPath}" -e "process.stdout.write('中'.repeat(1000) + '\\n')" && sleep 5`,
+      process.cwd(),
+      { onData: () => {}, env: process.env },
+    ),
+    (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.match(error.message, /\[mpi-bash\] earlier output truncated; showing last 2000 bytes/);
+      assert.doesNotMatch(error.message, /\uFFFD/);
+      assert.match(error.message, /no stdout\/stderr output \(idle timeout\)/);
+      return true;
+    },
+  );
+});
+
+test("headless session enforces MPI_BASH_IDLE_TIMEOUT_SECONDS and honors 0 to disable", async () => {
+  const handlers: Record<string, Array<(event: unknown, ctx: unknown) => unknown>> = {};
+  let bash: BashTool | undefined;
+  const previousIdle = process.env.MPI_BASH_IDLE_TIMEOUT_SECONDS;
+  process.env.MPI_BASH_IDLE_TIMEOUT_SECONDS = "0.3";
+  try {
+    bashExtension({
+      on: (event: string, handler: (event: unknown, ctx: unknown) => unknown) => {
+        handlers[event] ??= [];
+        handlers[event].push(handler);
+      },
+      registerCommand: () => {},
+      registerTool: (tool: BashTool) => {
+        bash = tool;
+      },
+      registerMessageRenderer: () => {},
+      sendMessage: () => {},
+    } as never);
+
+    const headlessCtx = {
+      cwd: process.cwd(),
+      hasUI: false,
+      ui: { setWidget: () => {}, notify: () => {} },
+    };
+    await handlers.session_start?.[0]?.({}, headlessCtx);
+    assert.ok(bash, "session_start must register the bash tool");
+
+    await assert.rejects(
+      bash.execute("headless-idle", { command: 'printf "STARTED\n"; sleep 5' }),
+      /STARTED[\s\S]*no stdout\/stderr output \(idle timeout\)/,
+    );
+
+    // 0 disables idle termination and restores the plain blocking policy.
+    process.env.MPI_BASH_IDLE_TIMEOUT_SECONDS = "0";
+    await handlers.session_start?.[0]?.({}, headlessCtx);
+    const promptEvent = { systemPromptOptions: { sections: {} as Record<string, string> } };
+    await handlers.before_agent_start?.[0]?.(promptEvent, headlessCtx);
+    assert.equal(
+      promptEvent.systemPromptOptions.sections["mpi-bash-policy"],
+      BASH_BLOCKING_EXECUTION_POLICY,
+    );
+    const result = await bash.execute("headless-idle-disabled", {
+      command: 'sleep 0.45; printf "SURVIVED\n"',
+    });
+    assert.match(result.content.map((block) => block.text).join("\n"), /SURVIVED/);
+  } finally {
+    await handlers.session_shutdown?.[0]?.({}, {});
+    if (previousIdle === undefined) delete process.env.MPI_BASH_IDLE_TIMEOUT_SECONDS;
+    else process.env.MPI_BASH_IDLE_TIMEOUT_SECONDS = previousIdle;
   }
 });

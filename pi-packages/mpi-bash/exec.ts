@@ -15,6 +15,9 @@ const PROCESS_TREE_TERM_GRACE_MS = 3000;
 /** Foreground blocking window before a command is handed to the background. */
 const DEFAULT_FOREGROUND_SECONDS = 30;
 
+/** Default silence limit in headless sessions when `timeout` is omitted. */
+export const DEFAULT_IDLE_TIMEOUT_SECONDS = 300;
+
 /** Output kept in memory after detaching, to quote in the completion notice. */
 const NOTICE_TAIL_BYTES = 2000;
 
@@ -81,6 +84,12 @@ const EXIT_STDIO_GRACE_MS = 100;
 export const BASH_BLOCKING_EXECUTION_POLICY = `Bash execution policy: the bash tool applies no default timeout when the timeout argument is omitted. Commands run in the foreground until they finish or reach an explicit timeout; on Unix timeout starts termination with SIGTERM, followed by SIGKILL after up to ${PROCESS_TREE_TERM_GRACE_MS / 1000} seconds for cleanup.`;
 
 export const BASH_EXECUTION_POLICY = `Bash execution policy: the bash tool applies no default timeout when the timeout argument is omitted. An explicit timeout covers foreground and background execution; on Unix it starts termination with SIGTERM, followed by SIGKILL after up to ${PROCESS_TREE_TERM_GRACE_MS / 1000} seconds for cleanup. A command still running after a shorter foreground window is moved to the background instead of being killed: the tool result then reports its pid and a log file. Follow it with \`tail\`, stop it with \`kill\`. Its exit code is delivered to you automatically as a message that starts a new turn, so never wait with \`sleep\`, a poll loop, or \`tail -f\`: keep working on anything that does not depend on it, and end the turn only when nothing else can proceed.`;
+
+export function formatBashExecutionPolicy(detachEnabled: boolean, idleTimeoutSeconds = 0): string {
+  if (detachEnabled) return BASH_EXECUTION_POLICY;
+  if (idleTimeoutSeconds <= 0) return BASH_BLOCKING_EXECUTION_POLICY;
+  return `${BASH_BLOCKING_EXECUTION_POLICY} When timeout is omitted, a command that produces no stdout/stderr output for ${idleTimeoutSeconds} seconds is terminated as stalled; emit periodic progress or pass an explicit timeout if long silence is expected.`;
+}
 
 /**
  * Foreground window in seconds. `0` disables detaching, which restores pi's
@@ -186,6 +195,39 @@ export function formatCompletionNotice(
 
 /** Node's timer ceiling; pi rejects longer timeouts rather than truncating them. */
 const MAX_TIMEOUT_MS = 2_147_483_647;
+const MAX_TIMER_SECONDS = Math.floor(MAX_TIMEOUT_MS / 1000);
+
+/**
+ * Silence window in seconds before a headless command with no explicit `timeout`
+ * is terminated. `0` disables idle termination.
+ *
+ * Throws on a malformed value instead of silently using the default.
+ */
+export function resolveIdleTimeoutSeconds(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.MPI_BASH_IDLE_TIMEOUT_SECONDS;
+  if (raw === undefined || raw.trim() === "") return DEFAULT_IDLE_TIMEOUT_SECONDS;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value < 0 || value > MAX_TIMER_SECONDS) {
+    throw new Error(
+      `MPI_BASH_IDLE_TIMEOUT_SECONDS must be a non-negative number of seconds up to ${MAX_TIMER_SECONDS}, got: ${raw}`,
+    );
+  }
+  return value;
+}
+
+/** Decode the rolling output tail without splitting a leading UTF-8 codepoint. */
+function formatIdleTimeoutTail(tail: Buffer, truncated: boolean): string {
+  let start = 0;
+  if (truncated) {
+    // Skip UTF-8 continuation bytes (10xxxxxx) left behind by the byte slice.
+    while (start < tail.length && (tail[start]! & 0xc0) === 0x80) start++;
+  }
+  const text = tail.subarray(start).toString("utf8").trimEnd();
+  if (!text) return "";
+  return truncated
+    ? `[mpi-bash] earlier output truncated; showing last ${NOTICE_TAIL_BYTES} bytes\n${text}`
+    : text;
+}
 
 /** Timeout validation mirroring pi's bash tool, which this execution replaces. */
 function resolveTimeoutMs(timeout: number | undefined): number | undefined {
@@ -470,6 +512,8 @@ export interface DetachedStart {
 export function createDetachingBashOperations(options: {
   shellPath: string | undefined;
   foregroundSeconds: number;
+  /** Terminate blocking commands after this many silent seconds when `timeout` is omitted. `0` disables. */
+  idleTimeoutSeconds?: number;
   /** Pi's shell command prefix; dropped together with a prelude it precedes. */
   commandPrefix?: string;
   onDetached?: (start: DetachedStart) => void;
@@ -518,6 +562,8 @@ export function createDetachingBashOperations(options: {
 
       let detached = false;
       let timedOut = false;
+      let idleTimedOut = false;
+      let idleTimer: ReturnType<typeof setTimeout> | undefined;
       let logError: string | undefined;
       let tail = Buffer.alloc(0);
       let tailTruncated = false;
@@ -530,6 +576,41 @@ export function createDetachingBashOperations(options: {
       let bufferedBytes = 0;
       let bufferedDropped = false;
       let logStream: fs.WriteStream | undefined;
+
+      const stopping = Promise.withResolvers<"stopping">();
+      const stopFailure = Promise.withResolvers<never>();
+      let termination: ProcessTreeTermination | undefined;
+      const stop = () => {
+        if (!child.pid || termination) return;
+        // Signal failures belong to the tool result, never an uncaught timer or
+        // AbortSignal callback. Observe escalation failures before shell exit.
+        try {
+          termination = terminateProcessTree(child.pid);
+        } catch (error) {
+          stopFailure.reject(error);
+          return;
+        }
+        void termination.settled.catch(stopFailure.reject);
+        stopping.resolve("stopping");
+      };
+      if (child.pid) stopHandlers.set(child.pid, stop);
+      const onAbort = stop;
+      if (signal) signal.addEventListener("abort", onAbort, { once: true });
+
+      const idleTimeoutSeconds = options.idleTimeoutSeconds ?? 0;
+      // Only guard commands with no explicit wall-clock `timeout` and no detach handover.
+      const idleTimeoutMs =
+        timeoutMs === undefined && options.foregroundSeconds <= 0 && idleTimeoutSeconds > 0
+          ? idleTimeoutSeconds * 1000
+          : undefined;
+      const resetIdleTimer = () => {
+        if (idleTimeoutMs === undefined || idleTimedOut || termination || detached) return;
+        if (idleTimer) clearTimeout(idleTimer);
+        idleTimer = setTimeout(() => {
+          idleTimedOut = true;
+          stop();
+        }, idleTimeoutMs);
+      };
 
       const handleChunk = (data: Buffer) => {
         if (buffered) {
@@ -552,31 +633,12 @@ export function createDetachingBashOperations(options: {
             danglingLine = true;
           }
         }
+        if (data.length > 0) resetIdleTimer();
         // Past detach the tool result is finalized, so it stops receiving output.
         if (!detached) onData(data);
       };
       child.stdout?.on("data", handleChunk);
       child.stderr?.on("data", handleChunk);
-
-      const stopping = Promise.withResolvers<"stopping">();
-      const stopFailure = Promise.withResolvers<never>();
-      let termination: ProcessTreeTermination | undefined;
-      const stop = () => {
-        if (!child.pid || termination) return;
-        // Signal failures belong to the tool result, never an uncaught timer or
-        // AbortSignal callback. Observe escalation failures before shell exit.
-        try {
-          termination = terminateProcessTree(child.pid);
-        } catch (error) {
-          stopFailure.reject(error);
-          return;
-        }
-        void termination.settled.catch(stopFailure.reject);
-        stopping.resolve("stopping");
-      };
-      if (child.pid) stopHandlers.set(child.pid, stop);
-      const onAbort = stop;
-      if (signal) signal.addEventListener("abort", onAbort, { once: true });
 
       const timeoutTimer =
         timeoutMs === undefined
@@ -585,12 +647,14 @@ export function createDetachingBashOperations(options: {
               timedOut = true;
               stop();
             }, timeoutMs);
+      resetIdleTimer();
 
       const exited = Promise.race([
         waitForExit(child, () => termination),
         stopFailure.promise,
       ]).finally(() => {
         if (timeoutTimer) clearTimeout(timeoutTimer);
+        if (idleTimer) clearTimeout(idleTimer);
         if (signal) signal.removeEventListener("abort", onAbort);
         if (child.pid) {
           foregroundChildren.delete(child.pid);
@@ -625,9 +689,18 @@ export function createDetachingBashOperations(options: {
         buffered = undefined;
         if (signal?.aborted) throw new Error("aborted");
         if (timedOut) throw new Error(`timeout:${timeout}`);
+        if (idleTimedOut) {
+          const outputTail = formatIdleTimeoutTail(tail, tailTruncated);
+          const reason = `Command terminated after ${idleTimeoutSeconds}s with no stdout/stderr output (idle timeout). Pass an explicit timeout or emit periodic progress if long silence is expected.`;
+          throw new Error(outputTail ? `${outputTail}\n\n${reason}` : reason);
+        }
         return { exitCode };
       }
       detached = true;
+      if (idleTimer) {
+        clearTimeout(idleTimer);
+        idleTimer = undefined;
+      }
 
       // The name carries a sequence number: pids are reused, and a new command
       // must never truncate a finished run's log that `/bash-jobs` still lists.

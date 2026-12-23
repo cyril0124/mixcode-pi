@@ -15,14 +15,14 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { BashLogs } from "./bash-logs.js";
 import {
-  BASH_BLOCKING_EXECUTION_POLICY,
-  BASH_EXECUTION_POLICY,
   createDetachingBashOperations,
+  formatBashExecutionPolicy,
   formatCompletionNotice,
   formatRunningJobs,
-  stopBashJob,
   pruneOldLogs,
   resolveForegroundSeconds,
+  resolveIdleTimeoutSeconds,
+  stopBashJob,
   xmlElement,
 } from "./exec.js";
 import {
@@ -86,6 +86,7 @@ function withRequiredDescription<T extends ToolDefinition<any, any, any>>(defini
 const bashExtension: ExtensionFactory = (pi) => {
   let jobsOverlayOpen = false;
   let detachEnabled = true;
+  let idleTimeoutSeconds = 0;
   const openBashJobs = async (ctx: ExtensionContext, initialSelectedId?: number): Promise<void> => {
     const runs = backgroundStatus.list();
     if (runs.length === 0) return;
@@ -254,10 +255,10 @@ const bashExtension: ExtensionFactory = (pi) => {
 
   pi.on("before_agent_start", (event, ctx?: ExtensionContext) => {
     // A named section composes with later hooks and persists in the transcript.
-    event.systemPromptOptions.sections["mpi-bash-policy"] =
-      detachEnabled && ctx?.hasUI !== false
-        ? BASH_EXECUTION_POLICY
-        : BASH_BLOCKING_EXECUTION_POLICY;
+    event.systemPromptOptions.sections["mpi-bash-policy"] = formatBashExecutionPolicy(
+      detachEnabled && ctx?.hasUI !== false,
+      ctx?.hasUI === false ? idleTimeoutSeconds : 0,
+    );
   });
 
   pi.registerCommand("bash-jobs", {
@@ -276,6 +277,7 @@ const bashExtension: ExtensionFactory = (pi) => {
   pi.on("session_shutdown", () => {
     jobsOverlayOpen = false;
     detachEnabled = true;
+    idleTimeoutSeconds = 0;
     backgroundStatus.dispose();
     stopStallTimer();
   });
@@ -284,6 +286,8 @@ const bashExtension: ExtensionFactory = (pi) => {
     // Headless sessions (subagents, print/JSON) exit when the turn ends, so detached exit notices cannot wake them.
     const configuredForeground = resolveForegroundSeconds();
     const foregroundSeconds = ctx.hasUI === false ? 0 : configuredForeground;
+    const configuredIdleTimeout = resolveIdleTimeoutSeconds();
+    idleTimeoutSeconds = ctx.hasUI === false ? configuredIdleTimeout : 0;
     detachEnabled = foregroundSeconds > 0;
     backgroundStatus.bind(ctx);
     if (detachEnabled) startStallTimer(ctx);
@@ -297,6 +301,7 @@ const bashExtension: ExtensionFactory = (pi) => {
         shellPath: settings.getShellPath(),
         commandPrefix: settings.getShellCommandPrefix(),
         foregroundSeconds,
+        idleTimeoutSeconds,
         onDetached: (start) => backgroundStatus.add(start),
         getRunningPids: () => backgroundStatus.running().map((run) => run.id),
         onDetachedProcessExit: (run) => backgroundStatus.finish(run),

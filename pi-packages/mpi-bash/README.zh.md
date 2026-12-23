@@ -39,10 +39,11 @@ Bash 执行策略：前台窗口、到期自动转后台、结束自动回报，
 | --- | --- | --- |
 | `MPI_BASH_FOREGROUND_SECONDS` | `30` | 前台阻塞窗口秒数。`0` 表示完全关闭转后台：bash 一直阻塞到命令结束或被超时杀死。无 UI 会话（`hasUI === false`，如子代理、print/JSON 模式）始终保持前台阻塞。非数字或负数会在会话启动时直接报错。 |
 | `MPI_BASH_STALL_SECONDS` | `60` | 首次[停滞提醒](#停滞提醒)所需的日志静默秒数，之后每次翻倍。`0` 完全关闭停滞提醒。非数字或负数会在扩展加载时直接报错。 |
+| `MPI_BASH_IDLE_TIMEOUT_SECONDS` | `300` | 无 UI 会话（`hasUI === false`）未传 `timeout` 时的静默超时秒数。只要有 stdout/stderr 输出即重置计时；`0` 关闭静默终止。非数字、负数或超限时在会话启动时直接报错。 |
 
-不会注入默认 `timeout`；仅在显式传入 `timeout` 参数时才会触发超时终止。
+不会注入默认总时长 `timeout`；显式传入 `timeout` 时按总时长控制，并跳过该次调用的无 UI 静默看门狗。
 
-`before_agent_start` 将执行策略写入 `systemPromptOptions.sections["mpi-bash-policy"]`（关闭转后台时写入纯前台阻塞策略，包括无 UI 会话或 `MPI_BASH_FOREGROUND_SECONDS=0`）。Pi 会将它记录到会话历史，并与其他结构化指令组合，无需强制替换整段提示词。bash 未激活时仍保留这段说明；策略文字未变化时不会重复生成提示词更新。
+`before_agent_start` 将执行策略写入 `systemPromptOptions.sections["mpi-bash-policy"]`（关闭转后台时写入纯前台阻塞策略，包括无 UI 会话或 `MPI_BASH_FOREGROUND_SECONDS=0`；无 UI 静默超时开启时会一并说明）。Pi 会将它记录到会话历史，并与其他结构化指令组合，无需强制替换整段提示词。bash 未激活时仍保留这段说明；策略文字未变化时不会重复生成提示词更新。
 
 ## 可见性
 
