@@ -1,10 +1,61 @@
 import { randomUUID } from "node:crypto";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { AgentSession, ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 
 const IDLE_MS = 5 * 60_000;
 const MAX_WARNINGS = 3;
 const SUBAGENT_SESSION = /^[^#\s]+#[0-9A-Za-z]{8}$/;
+
+const managerKey = Symbol.for("pi-subagents:manager");
+
+type Manager = {
+  getRecord(id: string): { id: string; session?: AgentSession; outputFile?: string } | undefined;
+};
+
+function diagnostics(id: string): string {
+  const fallback = "No live tool details. Check the output file from the original Agent result.";
+  try {
+    const manager = (globalThis as typeof globalThis & { [managerKey]?: Manager })[managerKey];
+    const record = manager?.getRecord(id);
+    if (record?.id !== id) return fallback;
+    const lines: string[] = [];
+    const returned = new Set<string>();
+    const recent: string[] = [];
+    let sawAssistant = false;
+    const messages = record.session?.messages ?? [];
+    for (const message of messages.slice(-32).reverse()) {
+      if (message.role === "toolResult") {
+        returned.add(message.toolCallId);
+        if (recent.length < 3) {
+          recent.push(message.toolName + (message.isError ? " (error)" : ""));
+        }
+      }
+      if (message.role !== "assistant" || sawAssistant) continue;
+      sawAssistant = true;
+      for (const block of message.content) {
+        if (block.type !== "toolCall" || returned.has(block.id)) continue;
+        const command = block.arguments?.command;
+        const executable =
+          block.name === "bash" && typeof command === "string"
+            ? /^\s*(make|ninja|cargo|bun|npm|pytest|git|rg|sleep|tail|python3?)\b(?=\s|$)/.exec(
+                command,
+              )?.[1]
+            : undefined;
+        lines.push(
+          "Requested, no recorded result: " + block.name + (executable ? " / " + executable : ""),
+        );
+        if (lines.length === 3) break;
+      }
+      if (recent.length === 3) break;
+    }
+    if (recent.length) lines.push("Recent results (newest first): " + recent.join(", "));
+    if (record.outputFile)
+      lines.push("Transcript (not live stdout): " + JSON.stringify(record.outputFile));
+    return lines.join("\n") || fallback;
+  } catch {
+    return fallback;
+  }
+}
 
 interface AgentInfo {
   id: string;
@@ -87,8 +138,10 @@ export default function subagentWatchdog(pi: ExtensionAPI) {
             customType: "subagent-watchdog",
             display: true,
             content:
-              `Background agent ${id} (${type ?? "agent"}: ${description ?? ""}) has had no activity events for ${idle}m (running ${total}m, alert ${watch.warnings}/${MAX_WARNINGS}). ` +
-              `A long tool call may still be running. Inspect with get_subagent_result({ agent_id: "${id}", verbose: true }) before using steer_subagent or stop_subagent.`,
+              `Background agent ${id} (${type ?? "agent"}: ${description ?? ""}) has had no activity events for ${idle}m (running ${total}m, alert ${watch.warnings}/${MAX_WARNINGS}).\n` +
+              diagnostics(id) +
+              "\n" +
+              `Silence alone does not prove a stall. Check progress before steering or stopping.`,
           },
           { deliverAs: "steer", triggerTurn: true },
         );

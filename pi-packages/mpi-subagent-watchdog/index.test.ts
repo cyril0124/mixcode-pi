@@ -132,3 +132,48 @@ test("stop distinguishes RPC failure, settling and confirmation; failure keeps r
   jest.advanceTimersByTime(20 * minute);
   expect(notices).toHaveLength(1);
 });
+
+test("idle notice distinguishes parallel calls and survives an unavailable manager", () => {
+  const key = Symbol.for("pi-subagents:manager");
+  const globals = globalThis as typeof globalThis & { [key]?: unknown };
+  const original = Object.getOwnPropertyDescriptor(globals, key);
+  try {
+    const { create, notices } = session();
+    create();
+    globals[key] = {
+      getRecord: (id: string) => ({
+        id,
+        outputFile: "/tmp/agent.output",
+        session: {
+          messages: [
+            {
+              role: "assistant",
+              content: [
+                { type: "toolCall", id: "1", name: "read" },
+                {
+                  type: "toolCall",
+                  id: "2",
+                  name: "bash",
+                  arguments: { command: "make TOKEN=private" },
+                },
+              ],
+            },
+            { role: "toolResult", toolCallId: "1", toolName: "read", content: "private" },
+          ],
+        },
+      }),
+    };
+    jest.advanceTimersByTime(5 * minute);
+    expect(notices[0]).toContain("Requested, no recorded result: bash / make");
+    expect(notices[0]).toContain("Recent results (newest first): read");
+    expect(notices[0]).toContain("/tmp/agent.output");
+    expect(notices[0]).not.toContain("private");
+    expect(notices[0]).not.toContain("no recorded result: read");
+    delete globals[key];
+    jest.advanceTimersByTime(10 * minute);
+    expect(notices[1]).toContain("No live tool details");
+  } finally {
+    if (original) Object.defineProperty(globals, key, original);
+    else delete globals[key];
+  }
+});
