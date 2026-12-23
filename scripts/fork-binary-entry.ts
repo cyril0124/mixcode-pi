@@ -350,6 +350,18 @@ import stuckGuardStats from "../pi-packages/mpi-stuck-guard/stats.ts" with { typ
 import stuckGuardStatsOverlay from "../pi-packages/mpi-stuck-guard/stats-overlay.ts" with {
   type: "text",
 };
+import subagentWatchdogIndex from "../pi-packages/mpi-subagent-watchdog/index.ts" with {
+  type: "text",
+};
+import subagentWatchdogPackageJson from "../pi-packages/mpi-subagent-watchdog/package.json" with {
+  type: "text",
+};
+import subagentWatchdogReadme from "../pi-packages/mpi-subagent-watchdog/README.md" with {
+  type: "text",
+};
+import subagentWatchdogReadmeZh from "../pi-packages/mpi-subagent-watchdog/README.zh.md" with {
+  type: "text",
+};
 import systemInspectEditor from "../pi-packages/mpi-system-inspect/editor.ts" with { type: "text" };
 import systemInspectIndex from "../pi-packages/mpi-system-inspect/index.ts" with { type: "text" };
 import systemInspectPackageJson from "../pi-packages/mpi-system-inspect/package.json" with {
@@ -749,6 +761,12 @@ if (!(await tryFastMixcodeCliSubcommand())) {
         "mpi-stuck-guard.schema.json": stuckGuardSchemaJson,
         "schema-hint.ts": stuckGuardSchemaHint,
         "package.json": stuckGuardPackageJson,
+      },
+      "mpi-subagent-watchdog": {
+        "index.ts": subagentWatchdogIndex,
+        "package.json": subagentWatchdogPackageJson,
+        "README.md": subagentWatchdogReadme,
+        "README.zh.md": subagentWatchdogReadmeZh,
       },
       "mpi-batch-skill": {
         "index.ts": mpiBatchIndex,

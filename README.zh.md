@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-基于固定版本 [Pi fork](vendor/pi) 的**多 Tab** 终端 AI 编程助手，打包为单个独立可执行文件，内置 [`pi-packages/`](pi-packages/) 中的 24 个第一方扩展。
+基于固定版本 [Pi fork](vendor/pi) 的**多 Tab** 终端 AI 编程助手，打包为单个独立可执行文件，内置 [`pi-packages/`](pi-packages/) 中的 25 个第一方扩展。
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/github/license/cyril0124/mixcode-pi?style=for-the-badge" alt="License"></a>
@@ -23,7 +23,7 @@
 - **单文件安装。** `install.sh` 只在 `<prefix>/bin/` 安装一个可执行文件（默认名为 `mpi`）；Bun 和 Node/npm 仅在构建时需要，运行时无外部依赖。
 - **直接使用 fork 的多 Tab 工作区。** Tab、MixCode Home、会话、主题与批处理全部由锁定的 [Pi fork](vendor/pi) 原生提供，不再维护第二套宿主 UI。
 - **多标签页协作。** 支持 `@tab` 补全存活的同伴标签页并注入隐藏引用上下文，配合 `mpi status` / `mpi ctl` 跨 Tab 或跨实例通信，并提供 `/copy-session-info` 复制当前会话摘要。[详情](pi-packages/mpi-ctl/README.zh.md)。
-- **内置 24 个第一方扩展。** 单文件内嵌全部 `mpi-*` 扩展（同样兼容原生 [Pi](https://pi.dev)）、配套 Skill 以及 fork 的运行期文档与示例。
+- **内置 25 个第一方扩展。** 单文件内嵌全部 `mpi-*` 扩展（同样兼容原生 [Pi](https://pi.dev)）、配套 Skill 以及 fork 的运行期文档与示例。
 - **Zen、Compact 与灵活挂件布局。** 可隐藏顶部 Tab 栏保留后台状态标记，或在窄屏下折叠顶栏、底栏与边框为单行输入框，也支持把扩展挂件放进对话流尾部或右侧分栏。
 - **终端优先交互。** 全屏窗口化对话与鼠标划选复制、Vim 对话浏览、`Ctrl+P` 命令面板、`$skill` / `@file` / `@tab` 补全以及 `/fzf` 路径插入。
 - **声明式 Batch 自动化。** 用 Lua 或 TypeScript 一次拉起整队 Agent Tab 并分发任务，支持 `--batch-dry-run` 预演校验。
@@ -66,9 +66,9 @@ cd mixcode-pi
   <img src="assets/readme-tab-collab.gif" alt="Agent Tab 跨标签协作" width="900">
 </p>
 
-### 3. Pi 生态兼容与 24 个内置扩展
+### 3. Pi 生态兼容与 25 个内置扩展
 
-可用 `mpi install` 或 `settings.json` 中的 `packages` 直接安装社区扩展（如 `npm:@tintinweb/pi-tasks`），也可直接使用内置的 24 个 `mpi-*` 扩展：
+可用 `mpi install` 或 `settings.json` 中的 `packages` 直接安装社区扩展（如 `npm:@tintinweb/pi-tasks`），也可直接使用内置的 25 个 `mpi-*` 扩展：
 
 - [`mpi-auto-rename`](pi-packages/mpi-auto-rename/README.zh.md)：根据上下文自动生成会话标题（`/auto-rename`）。
 - [`mpi-bash`](pi-packages/mpi-bash/README.zh.md)：长命令自动转入后台并在结束后通知，配套 `/bash-jobs` 查看日志。
@@ -87,6 +87,7 @@ cd mixcode-pi
 - [`mpi-prompt-history`](pi-packages/mpi-prompt-history/README.zh.md)：提示词历史记录与交互浏览器，正则搜索实时高亮匹配文本（`/prompt-history`，`Ctrl+G` 切换范围）。
 - [`mpi-session-sync`](pi-packages/mpi-session-sync/README.zh.md)：轮询当前会话文件的外部写入，支持手动重载或定时自动同步（`/session-sync`）。
 - [`mpi-skill-refs`](pi-packages/mpi-skill-refs/README.zh.md)：行内 `$skill` 模糊补全与提示词展开。
+- [`mpi-subagent-watchdog`](pi-packages/mpi-subagent-watchdog/README.zh.md)：后台子代理连续 5 分钟没有活动时提醒主代理，不会自动停止任务。
 - [`mpi-stuck-guard`](pi-packages/mpi-stuck-guard/README.zh.md)：拦截超大递归搜索，识别无进展重复调用、Provider 流停滞和反复参数校验失败（`/stuck-guard`）。
 - [`mpi-system-inspect`](pi-packages/mpi-system-inspect/README.zh.md)：查看实际生效的系统提示词、已启用工具定义及 token 占比（`/system-prompt`、`/system-tools`）。
 - [`mpi-tool-display`](pi-packages/mpi-tool-display/README.zh.md)：工具调用与思考块的紧凑分组渲染。
