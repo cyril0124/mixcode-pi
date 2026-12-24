@@ -70,6 +70,7 @@ export interface CompactResultSummary {
 export interface CompactSummaryParts {
   primary: string;
   secondaryDim?: string;
+  diffCounts?: { added: number; removed: number };
   errorDetail?: string;
 }
 
@@ -578,19 +579,21 @@ export function buildCompactSummaryParts(
     case "edit": {
       const short = shortenPath(getToolPathArg(args)) || "...";
       let secondaryDim: string | undefined;
+      let diffCounts: { added: number; removed: number } | undefined;
       if (
         !isError &&
         resultSummary?.editAdded !== undefined &&
         resultSummary?.editRemoved !== undefined
       ) {
         secondaryDim = `(+${resultSummary.editAdded} -${resultSummary.editRemoved})`;
+        diffCounts = { added: resultSummary.editAdded, removed: resultSummary.editRemoved };
       } else if (!isError) {
         const lines = getEditLineCount(args);
         if (lines > 0) {
           secondaryDim = `(${formatCount(lines, "line", "lines")})`;
         }
       }
-      return { primary: short, secondaryDim, errorDetail };
+      return { primary: short, secondaryDim, diffCounts, errorDetail };
     }
 
     case "write": {

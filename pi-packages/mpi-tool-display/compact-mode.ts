@@ -278,6 +278,19 @@ function buildCompactRowLine(
   return `${leftPad}${prefixStyled}${middleStyled}${" ".repeat(rightGapWidth)}${durationStyled}`;
 }
 
+function styleSecondarySegment(
+  parts: CompactSummaryParts,
+  text: string,
+  theme: RenderTheme,
+): string {
+  if (parts.diffCounts && text === parts.secondaryDim) {
+    const added = `+${parts.diffCounts.added}`;
+    const removed = `-${parts.diffCounts.removed}`;
+    return `${theme.fg("dim", "(")}${theme.fg("toolDiffAdded", added)}${theme.fg("dim", " ")}${theme.fg("toolDiffRemoved", removed)}${theme.fg("dim", ")")}`;
+  }
+  return theme.fg("dim", text);
+}
+
 function formatSummarySegment(
   parts: CompactSummaryParts,
   theme: RenderTheme,
@@ -346,8 +359,9 @@ function formatSummarySegment(
           ? secondaryDim
           : stripAllEscapes(truncateToWidth(secondaryDim, remaining, "…"));
       const shownSecondaryWidth = visibleWidth(shownSecondary);
+      const styledSecondary = styleSecondarySegment(parts, shownSecondary, theme);
       return {
-        styled: `${theme.fg("accent", shownPrimary)}${gap}${theme.fg("dim", shownSecondary)}`,
+        styled: `${theme.fg("accent", shownPrimary)}${gap}${styledSecondary}`,
         width: shownPrimaryWidth + gap.length + shownSecondaryWidth,
       };
     }

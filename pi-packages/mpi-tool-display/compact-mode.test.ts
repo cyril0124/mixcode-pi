@@ -674,6 +674,111 @@ test("compact row applies expected theme roles and stays within width across nar
   assert.match(failStyled, /<error>fail<\/error>/);
   assert.match(failStyled, /<error>\(exit 1\) · boom<\/error>/);
   assert.match(failStyled, /<dim>1\.2s<\/dim>/);
+
+  // Edit diff counts color only +N/-M with diff theme roles; fallback/write counts and literal
+  // bash excerpts matching (+N -M) remain dim.
+  const editWrapped = wrapCompactToolRenderers("edit", {
+    renderCall: () => new Text("edit call", 0, 0),
+    renderResult: () => new Text("edit result", 0, 0),
+  });
+  const editDiffContext = {
+    ...okContext,
+    toolCallId: "t-edit-diff",
+    state: {} as Record<string, unknown>,
+    args: { path: "src/config.ts", oldText: "a", newText: "b\nc" },
+    durationMs: 48,
+  };
+  const editDiffRow = editWrapped.renderCall!(
+    editDiffContext.args,
+    theme as never,
+    editDiffContext as never,
+  );
+  editWrapped.renderResult!(
+    {
+      content: [{ type: "text", text: "ok" }],
+      details: { diff: "@@ -1 +1,2 @@\n-a\n+b\n+c", patch: "" },
+    },
+    { expanded: false, isPartial: false },
+    theme as never,
+    editDiffContext as never,
+  );
+  const editDiffStyled = editDiffRow.render(80)[0]!;
+  assert.ok(
+    editDiffStyled.includes(
+      "<dim>(</dim><toolDiffAdded>+2</toolDiffAdded><dim> </dim><toolDiffRemoved>-1</toolDiffRemoved><dim>)</dim>",
+    ),
+    `expected colored edit diff counts in ${editDiffStyled}`,
+  );
+  for (const width of [18, 24, 28, 32, 48, 80]) {
+    const rendered = editDiffRow.render(width);
+    assert.equal(rendered.length, 1);
+    const plain = rendered[0]!.replace(/<\/?[a-zA-Z]+>/g, "");
+    assert.ok(
+      visibleWidth(plain) <= width,
+      `edit width ${width} overflowed (${visibleWidth(plain)}): ${JSON.stringify(plain)}`,
+    );
+  }
+
+  const editFallbackContext = {
+    ...editDiffContext,
+    toolCallId: "t-edit-fallback",
+    state: {} as Record<string, unknown>,
+  };
+  const editFallbackRow = editWrapped.renderCall!(
+    editFallbackContext.args,
+    theme as never,
+    editFallbackContext as never,
+  );
+  editWrapped.renderResult!(
+    { content: [{ type: "text", text: "ok" }], details: undefined },
+    { expanded: false, isPartial: false },
+    theme as never,
+    editFallbackContext as never,
+  );
+  assert.ok(editFallbackRow.render(80)[0]!.includes("<dim>(2 lines)</dim>"));
+
+  const writeWrapped = wrapCompactToolRenderers("write", {
+    renderCall: () => new Text("write call", 0, 0),
+    renderResult: () => new Text("write result", 0, 0),
+  });
+  const writeContext = {
+    ...okContext,
+    toolCallId: "t-write",
+    state: {} as Record<string, unknown>,
+    args: { path: "src/new.ts", content: "one\ntwo\nthree" },
+    durationMs: 19,
+  };
+  const writeRow = writeWrapped.renderCall!(
+    writeContext.args,
+    theme as never,
+    writeContext as never,
+  );
+  writeWrapped.renderResult!(
+    { content: [{ type: "text", text: "wrote 13 bytes" }], details: undefined },
+    { expanded: false, isPartial: false },
+    theme as never,
+    writeContext as never,
+  );
+  assert.ok(writeRow.render(80)[0]!.includes("<dim>(3 lines)</dim>"));
+
+  const literalBashContext = {
+    ...okContext,
+    toolCallId: "t-bash-literal",
+    state: {} as Record<string, unknown>,
+    args: { command: "(+1 -2)", description: "Check label" },
+  };
+  const literalBashRow = wrapped.renderCall!(
+    literalBashContext.args,
+    theme as never,
+    literalBashContext as never,
+  );
+  wrapped.renderResult!(
+    { content: [{ type: "text", text: "ok" }], details: undefined },
+    { expanded: false, isPartial: false },
+    theme as never,
+    literalBashContext as never,
+  );
+  assert.ok(literalBashRow.render(80)[0]!.includes("<dim>(+1 -2)</dim>"));
 });
 
 test("compact mode sets hidden thinking label to Thinking..., leaves non-compact sessions untouched, and expands on click", async () => {
