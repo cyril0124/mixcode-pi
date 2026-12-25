@@ -109,7 +109,11 @@ if ! command_exists bun; then
   fi
 fi
 
-info "bun $(bun --version)"
+bun_version="$(bun --version)"
+info "bun $bun_version"
+case "$bun_version" in
+  0.*|1.[0-4].*) error "bun >= 1.5.0 is required (found $bun_version). Run: bun upgrade" ;;
+esac
 
 # npm is a build prerequisite for the fork workspace, not a runtime dependency.
 command_exists npm || error "npm is required to build the Pi fork"
