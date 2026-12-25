@@ -2,7 +2,7 @@
 
 [中文文档](README.zh.md)
 
-A **multi-tab**, terminal-native AI coding agent powered by the pinned [Pi fork](vendor/pi), packaged as a single standalone executable with 25 built-in extensions in [`pi-packages/`](pi-packages/).
+A **multi-tab**, terminal-native AI coding agent powered by the pinned [Pi fork](vendor/pi), packaged as a single standalone executable with 26 built-in extensions in [`pi-packages/`](pi-packages/).
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/github/license/cyril0124/mixcode-pi?style=for-the-badge" alt="License"></a>
@@ -23,7 +23,7 @@ A **multi-tab**, terminal-native AI coding agent powered by the pinned [Pi fork]
 - **Single standalone executable.** `install.sh` installs one executable (named `mpi` by default) in `<prefix>/bin/`; Bun and Node/npm are build-only prerequisites, not runtime dependencies.
 - **Fork-native multi-tab workspace.** Tabs, MixCode Home, sessions, themes, and batch execution run directly in the pinned [Pi fork](vendor/pi) rather than a separate UI layer.
 - **Agent Tab collaboration.** `@tab` mentions autocomplete live peer tabs and inject hidden reference context paired with `mpi status` / `mpi ctl`, plus `/copy-session-info` to copy the current session summary. [Details](pi-packages/mpi-ctl/README.md).
-- **25 built-in extensions.** Embeds first-party `mpi-*` packages (also usable on plain [Pi](https://pi.dev)), their bundled skills, and the fork's runtime docs and examples.
+- **26 built-in extensions.** Embeds first-party `mpi-*` packages (also usable on plain [Pi](https://pi.dev)), their bundled skills, and the fork's runtime docs and examples.
 - **Zen, compact & inline widget modes.** Hide the tab bar while keeping live peer status markers on the top rule, collapse all chrome into a single-row borderless bar for narrow terminals, or render widgets inline in the chat tail or right-hand side panel.
 - **Terminal-first navigation.** Fullscreen windowed transcript with mouse selection, Vim transcript navigation, `Ctrl+P` command palette, `$skill` / `@file` / `@tab` autocomplete, and `/fzf` path insertion.
 - **Declarative batch automation.** Open and dispatch a fleet of agent tabs from Lua or TypeScript scripts, with `--batch-dry-run` validation.
@@ -66,10 +66,11 @@ Tabs communicate within the same `mpi` instance or across instances without stea
   <img src="assets/readme-tab-collab.gif" alt="Agent Tab collaboration with @tab and mpi ctl" width="900">
 </p>
 
-### 3. Full Pi ecosystem & 25 built-in extensions
+### 3. Full Pi ecosystem & 26 built-in extensions
 
-Install community Pi packages directly through `mpi install` or `settings.json` (`packages`, e.g. `npm:@tintinweb/pi-tasks`), or use the 25 embedded `mpi-*` packages:
+Install community Pi packages directly through `mpi install` or `settings.json` (`packages`, e.g. `npm:@tintinweb/pi-tasks`), or use the 26 embedded `mpi-*` packages:
 
+- [`mpi-ask-user-question`](pi-packages/mpi-ask-user-question/README.md): Structured user questionnaire tool (`ask_user_question`) with native TUI and Tern TSP rendering.
 - [`mpi-auto-rename`](pi-packages/mpi-auto-rename/README.md): Context-derived session titles (`/auto-rename`).
 - [`mpi-bash`](pi-packages/mpi-bash/README.md): Foreground window that auto-detaches long commands to the background with completion notices, and `/bash-jobs`.
 - [`mpi-batch-skill`](pi-packages/mpi-batch-skill/README.md): Bundled skill for authoring and validating batch scripts (`$mpi-batch`, `/skill:mpi-batch`).

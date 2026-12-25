@@ -19,6 +19,20 @@ if (process.versions?.bun && Object.keys(process.env).length === 0) {
   } catch {}
 }
 
+import askUserDialog from "../pi-packages/mpi-ask-user-question/dialog.ts" with { type: "text" };
+import askUserIndex from "../pi-packages/mpi-ask-user-question/index.ts" with { type: "text" };
+import askUserPackageJson from "../pi-packages/mpi-ask-user-question/package.json" with {
+  type: "text",
+};
+import askUserReadmeMd from "../pi-packages/mpi-ask-user-question/README.md" with { type: "text" };
+import askUserReadmeZhMd from "../pi-packages/mpi-ask-user-question/README.zh.md" with {
+  type: "text",
+};
+import askUserState from "../pi-packages/mpi-ask-user-question/state.ts" with { type: "text" };
+import askUserTranscript from "../pi-packages/mpi-ask-user-question/transcript.ts" with {
+  type: "text",
+};
+import askUserTypes from "../pi-packages/mpi-ask-user-question/types.ts" with { type: "text" };
 import autoRenameConfig from "../pi-packages/mpi-auto-rename/config.ts" with { type: "text" };
 import autoRenameConfigOverlay from "../pi-packages/mpi-auto-rename/config-overlay.ts" with {
   type: "text",
@@ -631,6 +645,16 @@ if (!(await tryFastMixcodeCliSubcommand())) {
     codingAgentDocs,
     forkExamples,
     builtinPackages: {
+      "mpi-ask-user-question": {
+        "index.ts": askUserIndex,
+        "types.ts": askUserTypes,
+        "state.ts": askUserState,
+        "dialog.ts": askUserDialog,
+        "transcript.ts": askUserTranscript,
+        "package.json": askUserPackageJson,
+        "README.md": askUserReadmeMd,
+        "README.zh.md": askUserReadmeZhMd,
+      },
       "mpi-codex-relay": {
         "index.ts": codexRelayIndex,
         "package.json": codexRelayPackageJson,

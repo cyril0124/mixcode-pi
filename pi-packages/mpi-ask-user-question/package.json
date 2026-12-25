@@ -1,0 +1,11 @@
+{
+  "name": "mpi-ask-user-question",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Structured user questionnaire tool with native TUI and Tern TSP rendering",
+  "pi": {
+    "extensions": [
+      "./index.ts"
+    ]
+  }
+}
