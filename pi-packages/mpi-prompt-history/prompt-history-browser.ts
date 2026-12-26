@@ -28,6 +28,40 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { Key, matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 
+// ─── Minimal structural TSP types (keeps pure Pi free of host-only imports) ──
+
+interface TspNode {
+  readonly id: string;
+  readonly k: string;
+  readonly p?: Record<string, unknown>;
+  readonly c?: readonly TspNode[];
+}
+
+interface TspRenderContext {
+  readonly cols: number;
+  readonly rows: number;
+}
+
+interface TspEvent {
+  readonly ev: string;
+  readonly id?: string;
+  readonly act?: string;
+  readonly item?: string;
+  readonly text?: string;
+  readonly from?: number;
+  readonly to?: number;
+  readonly cursor?: number;
+}
+
+const TSP_OV_ID = "mpi.ph.ov";
+const TSP_CLOSE_ID = `${TSP_OV_ID}.close`;
+const TSP_SCOPE_ID = `${TSP_OV_ID}.scope`;
+const TSP_SEARCH_ID = `${TSP_OV_ID}.search`;
+const TSP_LIST_ID = `${TSP_OV_ID}.list`;
+const TSP_ITEM_PREFIX = `${TSP_OV_ID}.item.`;
+const TSP_FOOT_ID = `${TSP_OV_ID}.foot`;
+const TSP_MAX_LIST_ITEMS = 300;
+
 // ─── Types ───────────────────────────────────────────────────────────────────
 
 interface PromptItem {
@@ -369,6 +403,9 @@ export function createPromptHistoryBrowserComponent(config: PromptHistoryBrowser
   render(width: number): string[];
   invalidate(): void;
   handleInput(data: string): void;
+  renderTsp(context: TspRenderContext): TspNode;
+  handleTspEvent(event: TspEvent): boolean;
+  getTspFocusId(): string | null;
 } {
   const { tui, theme, done, copy, loadWorkdirItems, loadGlobalItems } = config;
   const sessionItems = buildItems(config.items);
@@ -474,11 +511,26 @@ export function createPromptHistoryBrowserComponent(config: PromptHistoryBrowser
     tui.requestRender();
   }
 
+  function switchScope(nextScope: Scope): void {
+    if (nextScope === state.scope) return;
+    if (!availableScopes().includes(nextScope)) return;
+    state.scope = nextScope;
+    state.selectedIndex = 0;
+    if (
+      state.scope !== "session" &&
+      (scopeLoads[state.scope].kind === "idle" || scopeLoads[state.scope].kind === "error")
+    ) {
+      startScopeLoad(state.scope);
+    }
+    tui.requestRender();
+  }
+
   function handleInput(data: string): void {
     if (matchesKey(data, Key.escape) || matchesKey(data, Key.ctrl("c"))) {
       if (state.searching) {
         state.searching = false;
         state.query = "";
+        state.queryCursor = 0;
         state.selectedIndex = 0;
         tui.requestRender();
         return;
@@ -501,15 +553,7 @@ export function createPromptHistoryBrowserComponent(config: PromptHistoryBrowser
       if (scopes.length < 2) return;
       const currentIndex = scopes.indexOf(state.scope);
       const nextScope = scopes[(currentIndex + 1) % scopes.length]!;
-      state.scope = nextScope;
-      state.selectedIndex = 0;
-      if (
-        state.scope !== "session" &&
-        (scopeLoads[state.scope].kind === "idle" || scopeLoads[state.scope].kind === "error")
-      ) {
-        startScopeLoad(state.scope);
-      }
-      tui.requestRender();
+      switchScope(nextScope);
       return;
     }
 
@@ -609,6 +653,470 @@ export function createPromptHistoryBrowserComponent(config: PromptHistoryBrowser
     }
   }
 
+  function renderTsp(context: TspRenderContext): TspNode {
+    const isNarrow = context.cols < 84;
+    const scopes = availableScopes();
+    const currentLoad = state.scope === "session" ? undefined : scopeLoads[state.scope];
+    const pending = currentLoad !== undefined && currentLoad.kind !== "ready";
+    const totalCount = pending ? "…" : String(scopeItems().length);
+    const workdirTail = config.workdir?.split("/").filter(Boolean).pop();
+    const scopeMeta =
+      state.scope === "session"
+        ? `Session · ${totalCount}`
+        : state.scope === "workdir"
+          ? `${workdirTail ? `Workdir (${workdirTail})` : "Workdir"} · ${totalCount}`
+          : `Global · ${totalCount}`;
+
+    const filterResult = pending || currentLoad?.kind === "error" ? undefined : filteredItems();
+    const items = filterResult?.items ?? [];
+    const clampedIndex =
+      items.length > 0 ? Math.max(0, Math.min(state.selectedIndex, items.length - 1)) : 0;
+    const selectedItem = items[clampedIndex];
+
+    const bodyNodes: TspNode[] = [];
+
+    if (scopes.length > 1) {
+      const scopeLabels: Record<Scope, string> = {
+        session: "Session",
+        workdir: "Workdir",
+        global: "Global",
+      };
+      bodyNodes.push({
+        id: TSP_SCOPE_ID,
+        k: "tabs",
+        p: {
+          variant: "segmented",
+          active: state.scope,
+          items: scopes.map((scope) => ({
+            id: scope,
+            label: scopeLabels[scope],
+          })),
+        },
+      });
+    }
+
+    bodyNodes.push({
+      id: TSP_SEARCH_ID,
+      k: "input",
+      p: {
+        variant: "field",
+        icon: "search",
+        clear: true,
+        keys: ["/"],
+        text: state.query,
+        cursor: Math.max(0, Math.min(state.queryCursor, state.query.length)),
+        placeholder: "Filter prompts (regex supported)…",
+        aria: "Filter prompts",
+      },
+    });
+
+    if (currentLoad?.kind === "loading") {
+      bodyNodes.push({
+        id: `${TSP_OV_ID}.loading`,
+        k: "row",
+        p: { gap: "sm", align: "center" },
+        c: [
+          {
+            id: `${TSP_OV_ID}.spin`,
+            k: "spinner",
+            p: { text: `Loading ${state.scope} history…`, tone: "accent" },
+          },
+        ],
+      });
+    } else if (currentLoad?.kind === "error") {
+      bodyNodes.push({
+        id: `${TSP_OV_ID}.load-err`,
+        k: "card",
+        p: { tone: "error", icon: "warn", head: "Failed to load history" },
+        c: [
+          {
+            id: `${TSP_OV_ID}.load-err.t`,
+            k: "text",
+            p: { text: currentLoad.message, wrap: "word" },
+          },
+        ],
+      });
+    } else if (filterResult?.error) {
+      bodyNodes.push({
+        id: `${TSP_OV_ID}.regex-err`,
+        k: "card",
+        p: { tone: "warning", icon: "warn", head: "Invalid regular expression" },
+        c: [
+          {
+            id: `${TSP_OV_ID}.regex-err.t`,
+            k: "text",
+            p: { text: filterResult.error, wrap: "word" },
+          },
+        ],
+      });
+    } else if (items.length === 0) {
+      const hasQuery = state.query.trim().length > 0;
+      bodyNodes.push({
+        id: `${TSP_OV_ID}.empty`,
+        k: "empty",
+        p: {
+          icon: hasQuery ? "search" : "history",
+          title: hasQuery ? "No matching prompts" : "No prompts in this scope",
+          text: hasQuery
+            ? "Adjust or clear the search query to see recorded prompts."
+            : scopes.length > 1
+              ? "Switch to Workdir or Global scope to inspect earlier sessions."
+              : "Prompts you submit in this session will appear here.",
+        },
+        c: hasQuery
+          ? [
+              {
+                id: `${TSP_OV_ID}.empty.clear`,
+                k: "button",
+                p: {
+                  text: "Clear filter",
+                  variant: "quiet",
+                  size: "sm",
+                  keys: ["esc"],
+                  actions: { click: "clear-filter" },
+                },
+              },
+            ]
+          : [],
+      });
+    } else {
+      const windowStart =
+        items.length > TSP_MAX_LIST_ITEMS
+          ? Math.max(
+              0,
+              Math.min(
+                clampedIndex - Math.floor(TSP_MAX_LIST_ITEMS / 2),
+                items.length - TSP_MAX_LIST_ITEMS,
+              ),
+            )
+          : 0;
+      const windowItems = items.slice(windowStart, windowStart + TSP_MAX_LIST_ITEMS);
+      const listChildren: TspNode[] = windowItems.map((item, offset) => {
+        const idx = windowStart + offset;
+        const oneLine = item.text.replace(/\s+/g, " ").trim() || "(empty)";
+        const summary = oneLine.length > 96 ? `${oneLine.slice(0, 95)}…` : oneLine;
+        const meta = item.timeDisplay ? `#${item.index} · ${item.timeDisplay}` : `#${item.index}`;
+        return {
+          id: `${TSP_ITEM_PREFIX}${idx}`,
+          k: "item",
+          p: {
+            label: summary,
+            value: meta,
+          },
+        };
+      });
+
+      const listCol: TspNode = {
+        id: `${TSP_OV_ID}.list-col`,
+        k: "col",
+        p: { gap: "xs", min: { w: "0ch" } },
+        c: [
+          {
+            id: TSP_LIST_ID,
+            k: "list",
+            p: {
+              selected: `${TSP_ITEM_PREFIX}${clampedIndex}`,
+              ...(state.query.trim() ? { filter: state.query.trim() } : {}),
+              max: { lines: isNarrow ? 7 : 12 },
+              virtual: windowItems.length > 80,
+            },
+            c: listChildren,
+          },
+          ...(items.length > TSP_MAX_LIST_ITEMS
+            ? [
+                {
+                  id: `${TSP_OV_ID}.list-note`,
+                  k: "text",
+                  p: {
+                    role: "mpi.dlg.sub",
+                    text: `Showing ${windowItems.length} of ${items.length} prompts — filter to narrow`,
+                  },
+                } satisfies TspNode,
+              ]
+            : []),
+        ],
+      };
+
+      const previewLineCount = selectedItem ? selectedItem.text.split("\n").length : 0;
+      const previewCharCount = selectedItem ? selectedItem.text.length : 0;
+      const previewCol: TspNode = {
+        id: `${TSP_OV_ID}.preview`,
+        k: "col",
+        p: { role: "mpi.dlg.preview", gap: "sm", min: { w: "0ch" } },
+        c: [
+          {
+            id: `${TSP_OV_ID}.preview.head`,
+            k: "row",
+            p: { role: "mpi.dlg.preview.head", gap: "sm", align: "center" },
+            c: [
+              {
+                id: `${TSP_OV_ID}.preview.num`,
+                k: "text",
+                p: {
+                  spans: [{ t: selectedItem ? `#${selectedItem.index}` : "Preview", s: "strong" }],
+                  wrap: "none",
+                },
+              },
+              ...(selectedItem?.timeDisplay
+                ? [
+                    {
+                      id: `${TSP_OV_ID}.preview.time`,
+                      k: "text",
+                      p: {
+                        spans: [{ t: selectedItem.timeDisplay, s: "muted" }],
+                        wrap: "none",
+                      },
+                    } satisfies TspNode,
+                  ]
+                : []),
+              { id: `${TSP_OV_ID}.preview.sp`, k: "spacer", p: { size: "xs", grow: 1 } },
+              {
+                id: `${TSP_OV_ID}.preview.meta`,
+                k: "text",
+                p: {
+                  spans: [
+                    {
+                      t: `${previewLineCount} ${previewLineCount === 1 ? "line" : "lines"} · ${previewCharCount} chars`,
+                      s: "muted",
+                    },
+                  ],
+                  wrap: "none",
+                },
+              },
+            ],
+          },
+          {
+            id: `${TSP_OV_ID}.preview.text`,
+            k: "text",
+            p: {
+              text: selectedItem?.text ?? "",
+              wrap: "word",
+              selectable: true,
+            },
+          },
+        ],
+      };
+
+      bodyNodes.push(
+        isNarrow
+          ? {
+              id: `${TSP_OV_ID}.stack`,
+              k: "col",
+              p: { gap: "sm" },
+              c: [listCol, previewCol],
+            }
+          : {
+              id: `${TSP_OV_ID}.cols`,
+              k: "row",
+              p: { role: "mpi.dlg.columns", gap: "md" },
+              c: [listCol, previewCol],
+            },
+      );
+    }
+
+    const hasSelection = selectedItem !== undefined;
+    const footChildren: TspNode[] = [
+      ...(!isNarrow
+        ? [
+            {
+              id: `${TSP_OV_ID}.hint`,
+              k: "text",
+              p: {
+                role: "mpi.dlg.sub",
+                text:
+                  scopes.length > 1
+                    ? "↑↓/jk move · Enter insert · / search · Ctrl+G scope"
+                    : "↑↓/jk move · Enter insert · / search",
+                truncate: "end",
+                grow: 1,
+                min: { w: "0ch" },
+              },
+            } satisfies TspNode,
+          ]
+        : [{ id: `${TSP_OV_ID}.foot-sp`, k: "spacer", p: { size: "xs", grow: 1 } }]),
+      ...(copy
+        ? [
+            {
+              id: `${TSP_OV_ID}.copy`,
+              k: "button",
+              p: {
+                text: "Copy",
+                icon: "copy",
+                variant: "quiet",
+                keys: ["c"],
+                disabled: !hasSelection,
+                actions: { click: "copy" },
+              },
+            } satisfies TspNode,
+          ]
+        : []),
+      {
+        id: `${TSP_OV_ID}.cancel`,
+        k: "button",
+        p: {
+          text: "Close",
+          variant: "quiet",
+          actions: { click: "close" },
+        },
+      },
+      {
+        id: `${TSP_OV_ID}.insert`,
+        k: "button",
+        p: {
+          text: "Insert",
+          icon: "send",
+          variant: "primary",
+          keys: ["enter"],
+          disabled: !hasSelection,
+          actions: { click: "insert" },
+        },
+      },
+    ];
+
+    return {
+      id: TSP_OV_ID,
+      k: "overlay",
+      p: {
+        anchor: "center",
+        size: isNarrow ? "full" : "lg",
+        modal: true,
+        role: "mpi.dlg.sheet",
+        ...(isNarrow ? { mark: "narrow" } : {}),
+        icon: "history",
+        head: "Prompt History",
+        meta: scopeMeta,
+        end: TSP_CLOSE_ID,
+        foot: TSP_FOOT_ID,
+        actions: { outside: "close" },
+      },
+      c: [
+        {
+          id: TSP_CLOSE_ID,
+          k: "button",
+          p: {
+            icon: "x",
+            variant: "quiet",
+            size: "sm",
+            aria: "Close prompt history",
+            title: "Close (Esc)",
+            actions: { click: "close" },
+          },
+        },
+        ...bodyNodes,
+        {
+          id: TSP_FOOT_ID,
+          k: "row",
+          p: { role: "mpi.dlg.foot", gap: "sm", align: "center" },
+          c: footChildren,
+        },
+      ],
+    };
+  }
+
+  function handleTspEvent(event: TspEvent): boolean {
+    const id = typeof event.id === "string" ? event.id : "";
+
+    if (id === TSP_SCOPE_ID && event.ev === "select" && typeof event.item === "string") {
+      if (event.item === "session" || event.item === "workdir" || event.item === "global") {
+        switchScope(event.item);
+        return true;
+      }
+      return false;
+    }
+
+    if (id === TSP_SEARCH_ID) {
+      if (event.ev === "focus") {
+        state.searching = true;
+        state.queryCursor = state.query.length;
+        tui.requestRender();
+        return true;
+      }
+      if (event.ev === "blur") {
+        state.searching = false;
+        tui.requestRender();
+        return true;
+      }
+      if (event.ev === "edit") {
+        const from = Math.max(0, Math.min(state.query.length, event.from ?? 0));
+        const to = Math.max(from, Math.min(state.query.length, event.to ?? from));
+        const inserted = typeof event.text === "string" ? event.text : "";
+        state.query = state.query.slice(0, from) + inserted + state.query.slice(to);
+        state.queryCursor =
+          typeof event.cursor === "number"
+            ? Math.max(0, Math.min(state.query.length, event.cursor))
+            : from + inserted.length;
+        state.searching = true;
+        state.selectedIndex = 0;
+        tui.requestRender();
+        return true;
+      }
+      if (event.ev === "submit") {
+        const prompt = selectedPrompt();
+        if (prompt !== undefined) finish(prompt);
+        return true;
+      }
+      if (event.ev === "action" && event.act === "clear") {
+        state.query = "";
+        state.queryCursor = 0;
+        state.selectedIndex = 0;
+        tui.requestRender();
+        return true;
+      }
+      return false;
+    }
+
+    if (
+      id === TSP_LIST_ID &&
+      (event.ev === "select" || event.ev === "activate") &&
+      typeof event.item === "string" &&
+      event.item.startsWith(TSP_ITEM_PREFIX)
+    ) {
+      const idx = Number.parseInt(event.item.slice(TSP_ITEM_PREFIX.length), 10);
+      const count = visibleItems().length;
+      if (!Number.isInteger(idx) || idx < 0 || idx >= count) return false;
+      state.selectedIndex = idx;
+      if (event.ev === "activate") {
+        const prompt = selectedPrompt();
+        if (prompt !== undefined) finish(prompt);
+        return true;
+      }
+      tui.requestRender();
+      return true;
+    }
+
+    if (event.ev === "action" && typeof event.act === "string") {
+      switch (event.act) {
+        case "clear-filter": {
+          state.query = "";
+          state.queryCursor = 0;
+          state.searching = false;
+          state.selectedIndex = 0;
+          tui.requestRender();
+          return true;
+        }
+        case "copy": {
+          const prompt = selectedPrompt();
+          if (copy && prompt !== undefined) {
+            copy(prompt);
+            finish(null);
+          }
+          return true;
+        }
+        case "insert": {
+          const prompt = selectedPrompt();
+          if (prompt !== undefined) finish(prompt);
+          return true;
+        }
+        case "close": {
+          finish(null);
+          return true;
+        }
+      }
+    }
+
+    return false;
+  }
+
   return {
     render(width: number): string[] {
       const inner = Math.max(0, width - 2);
@@ -647,5 +1155,10 @@ export function createPromptHistoryBrowserComponent(config: PromptHistoryBrowser
     },
     invalidate(): void {},
     handleInput,
+    renderTsp,
+    handleTspEvent,
+    getTspFocusId(): string | null {
+      return state.searching ? TSP_SEARCH_ID : null;
+    },
   };
 }

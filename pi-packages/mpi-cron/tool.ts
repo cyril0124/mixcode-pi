@@ -10,6 +10,7 @@ import type { ExtensionContext, Theme, ToolDefinition } from "@earendil-works/pi
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { CronParseError, describeSchedule, formatUntil, parseSchedule } from "./cron-engine.js";
+import type { TspNode } from "./cron-widget.js";
 import { type CronHub, isJobVisibleToSession } from "./hub.js";
 import type { CronJob } from "./types.js";
 
@@ -355,17 +356,132 @@ export function createCronTool(
     renderCall(args, theme: Theme) {
       const target = args.jobId ? ` ${args.jobId}` : "";
       const name = args.name ? ` "${args.name}"` : "";
-      return new Text(
+      const text = new Text(
         theme.fg("accent", `cron ${args.action}`) + theme.fg("text", `${target}${name}`),
         0,
         0,
       );
+      return {
+        render: (width: number) => text.render(width),
+        invalidate: () => text.invalidate(),
+        renderTsp: (): TspNode => ({
+          id: "call",
+          k: "row",
+          p: { gap: "sm", align: "center" },
+          c: [
+            { id: "ic", k: "icon", p: { name: "clock", tone: "accent" } },
+            { id: "act", k: "badge", p: { text: `cron ${args.action}`, tone: "accent" } },
+            ...(args.name || args.jobId
+              ? [
+                  {
+                    id: "target",
+                    k: "text",
+                    p: {
+                      spans: [{ t: args.name ?? args.jobId ?? "", s: "strong" }],
+                      truncate: "end",
+                    },
+                  } satisfies TspNode,
+                ]
+              : []),
+            ...(args.schedule
+              ? [
+                  {
+                    id: "sched",
+                    k: "badge",
+                    p: { text: args.schedule, tone: "neutral" },
+                  } satisfies TspNode,
+                ]
+              : []),
+          ],
+        }),
+      };
     },
 
     renderResult(result, _options, theme: Theme) {
       const text = result.content.map((part) => (part.type === "text" ? part.text : "")).join("\n");
-      if (result.details?.error) return new Text(theme.fg("error", text), 0, 0);
-      return new Text(text, 0, 0);
+      const fallback = result.details?.error
+        ? new Text(theme.fg("error", text), 0, 0)
+        : new Text(text, 0, 0);
+      return {
+        render: (width: number) => fallback.render(width),
+        invalidate: () => fallback.invalidate(),
+        renderTsp: (): TspNode => {
+          const details = result.details;
+          if (details?.error) {
+            return {
+              id: "err",
+              k: "card",
+              p: { tone: "error", icon: "warn", head: "Cron action failed" },
+              c: [{ id: "err.t", k: "text", p: { text: details.error, wrap: "word" } }],
+            };
+          }
+          if (details?.jobs && details.jobs.length > 0 && details.action === "list") {
+            const now = Date.now();
+            return {
+              id: "jobs",
+              k: "table",
+              p: {
+                cols: [
+                  { id: "state", head: "State", priority: 3 },
+                  { id: "name", head: "Job", grow: 1, truncate: "end", priority: 5 },
+                  { id: "schedule", head: "Schedule", mono: true, priority: 3 },
+                  { id: "next", head: "Next", align: "end", mono: true, priority: 4 },
+                  { id: "runs", head: "Runs", align: "end", mono: true, priority: 2 },
+                ],
+                rows: details.jobs.map((job) => ({
+                  id: job.id,
+                  cells: {
+                    state: {
+                      badge: {
+                        text: job.claim ? "running" : job.enabled ? "active" : "paused",
+                        tone: job.claim ? "warning" : job.enabled ? "success" : "neutral",
+                      },
+                    },
+                    name: job.name,
+                    schedule: describeSchedule(job.schedule),
+                    next:
+                      job.claim !== undefined
+                        ? "running"
+                        : !job.enabled
+                          ? "paused"
+                          : job.nextRun !== undefined
+                            ? formatUntil(job.nextRun, now)
+                            : "—",
+                    runs: String(job.runCount),
+                  },
+                })),
+              },
+            };
+          }
+          if (details?.jobs?.length === 1 && details.action !== "cleanup") {
+            const job = details.jobs[0]!;
+            return {
+              id: "job",
+              k: "kv",
+              p: {
+                items: [
+                  { k: "Job", v: [{ t: `${job.name} (${job.id})`, s: "strong" }] },
+                  { k: "Schedule", v: [{ t: describeSchedule(job.schedule), s: "code" }] },
+                  {
+                    k: "State",
+                    v: details.skipped
+                      ? [{ t: "skipped (already running or paused)", s: "warning" }]
+                      : job.enabled
+                        ? [{ t: "active", s: "success" }]
+                        : [{ t: "paused", s: "muted" }],
+                  },
+                  { k: "Prompt", v: job.prompt },
+                ],
+              },
+            };
+          }
+          return {
+            id: "summary",
+            k: "text",
+            p: { text, wrap: "word" },
+          };
+        },
+      };
     },
   };
 }

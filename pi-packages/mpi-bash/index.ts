@@ -39,7 +39,9 @@ import {
   hasEnded,
   readLogForView,
   renderCompletionMessage,
+  renderCompletionMessageTsp,
   renderStallMessage,
+  renderStallMessageTsp,
   type StallDetails,
   type StallMessageDetails,
 } from "./widget.js";
@@ -233,6 +235,7 @@ const bashExtension: ExtensionFactory = (pi) => {
       if (!details) return undefined;
       return {
         render: (width: number) => renderCompletionMessage(details, theme, width),
+        renderTsp: () => renderCompletionMessageTsp(details),
         invalidate: () => {},
       };
     },
@@ -248,6 +251,7 @@ const bashExtension: ExtensionFactory = (pi) => {
       const runningPids = Array.isArray(details) ? undefined : details.runningPids;
       return {
         render: (width: number) => renderStallMessage(jobs, theme, width, runningPids),
+        renderTsp: () => renderStallMessageTsp(jobs, runningPids),
         invalidate: () => {},
       };
     },

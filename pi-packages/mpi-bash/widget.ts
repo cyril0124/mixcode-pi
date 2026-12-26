@@ -12,6 +12,21 @@ import {
 } from "@earendil-works/pi-tui";
 import { type DetachedRun, type DetachedStart, formatElapsed, formatRunningJobs } from "./exec.js";
 
+/** Minimal structural TSP types so pure Pi stays free of host-only imports. */
+export interface TspNode {
+  readonly id: string;
+  readonly k: string;
+  readonly p?: Record<string, unknown>;
+  readonly c?: readonly TspNode[];
+}
+
+export interface TspEvent {
+  readonly ev: string;
+  readonly id?: string;
+  readonly act?: string;
+  readonly item?: string;
+}
+
 /**
  * Surfaces for background commands: the widget above the editor, the rows of
  * the `/bash-jobs` overlay, and the session's record of what has been detached.
@@ -251,6 +266,194 @@ export function renderStallMessage(
   return [...panels, ...renderRunningJobs(runningPids, theme, width)];
 }
 
+/** Native TSP card for a finished background command (`bash-detached-exit`). */
+export function renderCompletionMessageTsp(details: DetachedExitDetails): TspNode {
+  const [icon, tone, badgeText] = details.timedOut
+    ? (["clock", "warning", "timeout"] as const)
+    : details.exitCode === 0
+      ? (["check", "success", "exit 0"] as const)
+      : (["x-circle", "error", `exit ${details.exitCode ?? "?"}`] as const);
+
+  const command = details.command.replace(/\s+/g, " ").trim();
+  const children: TspNode[] = [
+    {
+      id: "badge",
+      k: "badge",
+      p: { text: badgeText, tone },
+    },
+    {
+      id: "cmd",
+      k: "row",
+      p: { gap: "sm", align: "center" },
+      c: [
+        { id: "cmd.ic", k: "icon", p: { name: "terminal", tone: "muted" } },
+        {
+          id: "cmd.t",
+          k: "text",
+          p: { spans: [{ t: command, s: "code" }], wrap: "word", grow: 1, min: { w: "0ch" } },
+        },
+      ],
+    },
+  ];
+
+  if (details.logError) {
+    children.push({
+      id: "log-error",
+      k: "text",
+      p: { text: details.logError, tone: "error", wrap: "word" },
+    });
+  } else {
+    const lines = details.tail.split(/\r?\n/);
+    if (lines.at(-1) === "") lines.pop();
+    const shown = lines.slice(-COMPLETION_TAIL_LINES);
+    if (shown.length > 0) {
+      const total = details.lineCount;
+      const start = Math.max(1, total - shown.length + 1);
+      const omitted = total - shown.length;
+      if (omitted > 0) {
+        const label = omitted === 1 ? "1 line omitted" : `${omitted} lines omitted`;
+        children.push({
+          id: "omitted",
+          k: "text",
+          p: {
+            spans: [{ t: `… ${label} (full log: ${details.logPath})`, s: "muted" }],
+            wrap: "word",
+          },
+        });
+      }
+      children.push({
+        id: "tail",
+        k: "code",
+        p: {
+          text: shown.join("\n"),
+          start,
+          numbers: true,
+          wrap: true,
+          path: details.logPath,
+          preview: { lines: 8 },
+        },
+      });
+    }
+  }
+
+  if (details.runningPids !== undefined) {
+    children.push({
+      id: "running",
+      k: "text",
+      p: { spans: [{ t: formatRunningJobs(details.runningPids), s: "muted" }], wrap: "word" },
+    });
+  }
+
+  return {
+    id: "card",
+    k: "card",
+    p: {
+      icon,
+      tone,
+      head:
+        details.id === undefined
+          ? "Background job finished"
+          : `Background job finished · PID ${details.id}`,
+      meta: formatElapsed(details.elapsedMs),
+      end: "badge",
+    },
+    c: children,
+  };
+}
+
+/** Native TSP card for stalled background commands (`bash-detached-stall`). */
+export function renderStallMessageTsp(
+  jobs: StallDetails[],
+  runningPids?: readonly number[],
+): TspNode {
+  const children: TspNode[] = [
+    {
+      id: "badge",
+      k: "badge",
+      p: { text: jobs.length === 1 ? "stalled" : `${jobs.length} stalled`, tone: "warning" },
+    },
+  ];
+
+  for (const [index, job] of jobs.entries()) {
+    const command = job.command.replace(/\s+/g, " ").trim();
+    const lines = job.tail.split(/\r?\n/).filter((line) => line.trim() !== "");
+    const shown = lines.slice(-STALL_TAIL_LINES);
+    const jobChildren: TspNode[] = [
+      {
+        id: `job.${index}.head`,
+        k: "row",
+        p: { gap: "sm", align: "center" },
+        c: [
+          {
+            id: `job.${index}.silent`,
+            k: "badge",
+            p: { text: `silent ${formatElapsed(job.silenceMs)}`, tone: "warning" },
+          },
+          {
+            id: `job.${index}.elapsed`,
+            k: "badge",
+            p: { text: formatElapsed(job.elapsedMs), tone: "neutral" },
+          },
+          ...(jobs.length > 1
+            ? [
+                {
+                  id: `job.${index}.pid`,
+                  k: "text",
+                  p: { spans: [{ t: `PID ${job.id}`, s: "muted" }], wrap: "none" },
+                } satisfies TspNode,
+              ]
+            : []),
+          {
+            id: `job.${index}.cmd`,
+            k: "text",
+            p: { spans: [{ t: command, s: "code" }], wrap: "word", grow: 1, min: { w: "0ch" } },
+          },
+        ],
+      },
+      shown.length > 0
+        ? {
+            id: `job.${index}.tail`,
+            k: "code",
+            p: { text: shown.join("\n"), numbers: false, wrap: true },
+          }
+        : {
+            id: `job.${index}.empty`,
+            k: "text",
+            p: { spans: [{ t: "no output yet", s: "muted" }] },
+          },
+    ];
+    children.push({
+      id: `job.${index}`,
+      k: "col",
+      p: { gap: "xs" },
+      c: jobChildren,
+    });
+  }
+
+  if (runningPids !== undefined) {
+    children.push({
+      id: "running",
+      k: "text",
+      p: { spans: [{ t: formatRunningJobs(runningPids), s: "muted" }], wrap: "word" },
+    });
+  }
+
+  return {
+    id: "card",
+    k: "card",
+    p: {
+      icon: "warn",
+      tone: "warning",
+      head:
+        jobs.length === 1
+          ? `Background job stalled · PID ${jobs[0]!.id}`
+          : `${jobs.length} background jobs stalled`,
+      end: "badge",
+    },
+    c: children,
+  };
+}
+
 /** A detached run that has ended; kept so `/bash-jobs` can still reach its log. */
 export interface FinishedRun extends DetachedStart {
   exitCode: number | null;
@@ -397,6 +600,64 @@ class BackgroundWidgetComponent implements Component {
   }
 
   invalidate(): void {}
+
+  renderTsp(): TspNode | null {
+    const sorted = this.getRuns();
+    if (sorted.length === 0) return null;
+    const now = Date.now();
+    const count = sorted.length === 1 ? "1 running" : `${sorted.length} running`;
+    return {
+      id: "root",
+      k: "section",
+      p: {
+        head: "Jobs",
+        meta: `${count} · click or /bash-jobs`,
+        mark: "live",
+      },
+      c: [
+        {
+          id: "jobs",
+          k: "table",
+          p: {
+            selectable: true,
+            cols: [
+              { id: "pid", head: "Job", mono: true, priority: 3 },
+              { id: "elapsed", head: "Elapsed", align: "end", mono: true, priority: 4 },
+              { id: "command", head: "Command", grow: 1, truncate: "end", priority: 5 },
+              { id: "inspect", align: "end", priority: 1 },
+            ],
+            rows: sorted.map((run) => ({
+              id: String(run.id),
+              cells: {
+                pid: { text: `#${run.id}`, dot: "accent" },
+                elapsed: formatElapsed(now - run.startedAt),
+                command: run.command.replace(/\s+/g, " ").trim(),
+                inspect: {
+                  button: { text: "Logs", act: "inspect", icon: "terminal", variant: "quiet" },
+                },
+              },
+            })),
+          },
+        },
+      ],
+    };
+  }
+
+  handleTspEvent(event: TspEvent): boolean {
+    if (
+      event.id === "jobs" &&
+      typeof event.item === "string" &&
+      (event.ev === "select" ||
+        event.ev === "activate" ||
+        (event.ev === "action" && event.act === "inspect"))
+    ) {
+      const runId = Number.parseInt(event.item, 10);
+      if (!Number.isInteger(runId)) return false;
+      this.onSelect(runId);
+      return true;
+    }
+    return false;
+  }
 
   dispose(): void {
     this.hoveredRunId = undefined;

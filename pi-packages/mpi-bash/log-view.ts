@@ -179,6 +179,54 @@ export class LogView implements Component {
     return this.confirmingKill;
   }
 
+  /** Raw log text and viewer state for native TSP projection. */
+  getTspSnapshot(): {
+    readonly text: string;
+    readonly lineCount: number;
+    readonly following: boolean;
+    readonly confirmingKill: boolean;
+    readonly killable: boolean;
+  } {
+    const text = this.lines.join("\n");
+    return {
+      text,
+      lineCount: text.length === 0 ? 0 : this.lines.length,
+      following: this.following,
+      confirmingKill: this.confirmingKill,
+      killable: this.kill !== undefined,
+    };
+  }
+
+  setFollowing(next: boolean): void {
+    this.following = next;
+    if (next) this.scrollTo(Number.MAX_SAFE_INTEGER);
+    this.requestRender();
+  }
+
+  armKill(): void {
+    if (!this.kill) return;
+    this.confirmingKill = true;
+    this.requestRender();
+  }
+
+  confirmKill(): void {
+    if (!this.confirmingKill) return;
+    this.confirmingKill = false;
+    this.kill?.run();
+    this.kill = undefined;
+    this.requestRender();
+  }
+
+  cancelKill(): void {
+    if (!this.confirmingKill) return;
+    this.confirmingKill = false;
+    this.requestRender();
+  }
+
+  triggerOpenExternal(): void {
+    this.openExternal();
+  }
+
   /** Scroll the log pane; `keepFollowing` is for down/page, not up. */
   scrollBy(delta: number, keepFollowing = true): void {
     if (!keepFollowing) this.following = false;

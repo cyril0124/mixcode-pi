@@ -40,7 +40,7 @@ import {
   parseMaxRuns,
   validateRunLimit,
 } from "./loop-helpers.js";
-import { LoopManagementView } from "./loop-management-view.js";
+import { LoopManagementView, type TspEvent, type TspNode } from "./loop-management-view.js";
 
 const USAGE_MESSAGE = `Usage: /loop [interval] [--max-runs N] [--] <prompt>
 
@@ -267,6 +267,62 @@ class LoopWidgetComponent implements Component {
   }
 
   invalidate(): void {}
+
+  renderTsp(): TspNode | null {
+    const loops = this.listLoops();
+    if (loops.length === 0) return null;
+    const anyPending = loops.some((loop) => loop.pending);
+    return {
+      id: "root",
+      k: "section",
+      p: {
+        head: "Active Loops",
+        meta: `${loops.length} active · click or /loop`,
+        mark: anyPending ? "warning" : "live",
+      },
+      c: [
+        {
+          id: "loops",
+          k: "table",
+          p: {
+            selectable: true,
+            cols: [
+              { id: "id", head: "ID", mono: true, priority: 3 },
+              { id: "prompt", head: "Prompt", grow: 1, truncate: "end", priority: 5 },
+              { id: "interval", head: "Interval", mono: true, priority: 2 },
+              { id: "next", head: "Next", align: "end", mono: true, priority: 4 },
+              { id: "runs", head: "Runs", align: "end", mono: true, priority: 1 },
+            ],
+            rows: loops.map((loop) => ({
+              id: loop.id,
+              cells: {
+                id: { text: `#${loop.id}`, dot: loop.pending ? "warning" : "accent" },
+                prompt: loop.prompt.replace(/[\r\n]+/g, " "),
+                interval: loop.intervalLabel,
+                next: loop.pending ? "waiting" : formatRelativeTime(loop.nextRunAt),
+                runs:
+                  loop.maxFireCount === null
+                    ? String(loop.fireCount)
+                    : `${loop.fireCount}/${loop.maxFireCount}`,
+              },
+            })),
+          },
+        },
+      ],
+    };
+  }
+
+  handleTspEvent(event: TspEvent): boolean {
+    if (
+      event.id === "loops" &&
+      typeof event.item === "string" &&
+      (event.ev === "select" || event.ev === "activate")
+    ) {
+      this.onSelect(event.item);
+      return true;
+    }
+    return false;
+  }
 
   dispose(): void {
     this.hoveredId = undefined;

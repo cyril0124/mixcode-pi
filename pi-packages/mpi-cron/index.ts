@@ -20,7 +20,12 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { Container, Text, type TUI } from "@earendil-works/pi-tui";
 import { CronManagementView } from "./cron-management-view.js";
-import { CRON_WIDGET_ID, CronWidgetComponent, WIDGET_REFRESH_MS } from "./cron-widget.js";
+import {
+  CRON_WIDGET_ID,
+  CronWidgetComponent,
+  type TspNode,
+  WIDGET_REFRESH_MS,
+} from "./cron-widget.js";
 import { type CronHub, getCronHub, isJobVisibleToSession } from "./hub.js";
 import { CronStore } from "./storage.js";
 import { createCronTool, findJob, SCHEDULED_PROMPT_TYPE } from "./tool.js";
@@ -64,11 +69,51 @@ const scheduledPromptRenderer: EntryRenderer<ScheduledPromptData> = (entry, _opt
     ),
   );
   const body = data.text ?? data.prompt;
-  if (body) {
-    const text = body.replace(/[\r\n]+/g, " ").trim();
-    if (text) container.addChild(new Text(theme.fg("dim", text), 2, 0));
+  const bodyOneLine = body ? body.replace(/[\r\n]+/g, " ").trim() : "";
+  if (bodyOneLine) {
+    container.addChild(new Text(theme.fg("dim", bodyOneLine), 2, 0));
   }
-  return container;
+  return {
+    render: (width: number) => container.render(width),
+    invalidate: () => container.invalidate(),
+    renderTsp: (): TspNode => {
+      const badgeTone =
+        data.state === "error" ? "error" : data.state === "ok" ? "success" : "accent";
+      return {
+        id: "entry",
+        k: "col",
+        p: { gap: "xs" },
+        c: [
+          {
+            id: "head",
+            k: "row",
+            p: { gap: "sm", align: "center" },
+            c: [
+              { id: "ic", k: "icon", p: { name: "clock", tone: badgeTone } },
+              {
+                id: "name",
+                k: "text",
+                p: {
+                  spans: [{ t: data.name ?? data.job ?? "scheduled job", s: "strong" }],
+                  truncate: "end",
+                },
+              },
+              { id: "state", k: "badge", p: { text: state, tone: badgeTone } },
+            ],
+          },
+          ...(bodyOneLine
+            ? [
+                {
+                  id: "body",
+                  k: "text",
+                  p: { spans: [{ t: bodyOneLine, s: "muted" }], wrap: "word" },
+                } satisfies TspNode,
+              ]
+            : []),
+        ],
+      };
+    },
+  };
 };
 
 /** One tab's owned state. Per-tab, because this module instance is shared. */
@@ -256,9 +301,7 @@ export default function mpiCron(pi: ExtensionAPI) {
           ctx.ui.notify("Error: Usage: /cron stop <id|name>", "warning");
           return;
         }
-        const jobs = (await cronHub.refresh()).filter((job) =>
-          isJobVisibleToSession(job, ownerId),
-        );
+        const jobs = (await cronHub.refresh()).filter((job) => isJobVisibleToSession(job, ownerId));
         const job = findJob(jobs, idOrName);
         if (!job) {
           ctx.ui.notify(

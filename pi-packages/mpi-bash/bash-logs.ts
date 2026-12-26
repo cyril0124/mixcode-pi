@@ -3,7 +3,19 @@ import type { Component, TuiMouseEvent, TuiMouseEventResult } from "@earendil-wo
 import { matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { type DetachedStart, formatElapsed } from "./exec.js";
 import { LogView, type LogViewTheme, padToWidth } from "./log-view.js";
-import { type FinishedRun, hasEnded, readLogForView, reloadLogIfChanged } from "./widget.js";
+import {
+  type FinishedRun,
+  hasEnded,
+  readLogForView,
+  reloadLogIfChanged,
+  type TspEvent,
+  type TspNode,
+} from "./widget.js";
+
+const TSP_OV_ID = "mpi.bash.ov";
+const TSP_CLOSE_ID = `${TSP_OV_ID}.close`;
+const TSP_JOBS_ID = `${TSP_OV_ID}.jobs`;
+const TSP_FOOT_ID = `${TSP_OV_ID}.foot`;
 
 /** Visible job rows; extra jobs scroll with j/k. */
 const LIST_MAX = 6;
@@ -232,6 +244,306 @@ export class BashLogs implements Component {
       row(footer),
       `${border("╰")}${border("─".repeat(inner))}${border("╯")}`,
     ];
+  }
+
+  renderTsp(context: { readonly cols: number; readonly rows: number }): TspNode {
+    const runs = this.opts.list();
+    this.syncSelection(runs);
+    const isNarrow = context.cols < 84;
+    const running = runs.filter((run) => !hasEnded(run)).length;
+    const selected = runs.find((run) => run.id === this.selectedId);
+    const snapshot = this.log?.getTspSnapshot();
+    const confirmingKill = snapshot?.confirmingKill === true;
+    const following = snapshot?.following === true;
+    const lineCount = snapshot?.lineCount ?? 0;
+
+    const bodyNodes: TspNode[] = [];
+    if (runs.length === 0) {
+      bodyNodes.push({
+        id: `${TSP_OV_ID}.empty`,
+        k: "empty",
+        p: {
+          icon: "terminal",
+          title: "No background jobs",
+          text: "Commands detached to the background in this session will appear here.",
+        },
+      });
+    } else {
+      bodyNodes.push({
+        id: TSP_JOBS_ID,
+        k: "table",
+        p: {
+          selectable: true,
+          ...(selected ? { selected: String(selected.id) } : {}),
+          cols: [
+            { id: "state", head: "State", priority: 4 },
+            { id: "pid", head: "PID", mono: true, priority: 2 },
+            { id: "elapsed", head: "Elapsed", align: "end", mono: true, priority: 3 },
+            { id: "command", head: "Command", grow: 1, truncate: "end", priority: 5 },
+          ],
+          rows: runs.map((run) => {
+            const ended = hasEnded(run);
+            const stateLabel = ended
+              ? run.timedOut
+                ? "timeout"
+                : `exit ${run.exitCode ?? "?"}`
+              : "running";
+            const elapsed = ended
+              ? formatElapsed(run.endedAt - run.startedAt)
+              : formatElapsed(Date.now() - run.startedAt);
+            return {
+              id: String(run.id),
+              cells: {
+                state: { badge: { text: stateLabel, tone: statusTone(run) } },
+                pid: `#${run.id}`,
+                elapsed,
+                command: run.command.replace(/\s+/g, " ").trim(),
+              },
+            };
+          }),
+        },
+      });
+
+      if (selected) {
+        bodyNodes.push({
+          id: `${TSP_OV_ID}.log-bar`,
+          k: "row",
+          p: { gap: "sm", align: "center" },
+          c: [
+            {
+              id: `${TSP_OV_ID}.log-path`,
+              k: "text",
+              p: {
+                spans: [{ t: selected.logPath, s: "path" }],
+                truncate: "middle",
+                grow: 1,
+                min: { w: "0ch" },
+              },
+            },
+            {
+              id: `${TSP_OV_ID}.log-lines`,
+              k: "badge",
+              p: {
+                text: `${lineCount} ${lineCount === 1 ? "line" : "lines"}`,
+                tone: "neutral",
+              },
+            },
+            {
+              id: `${TSP_OV_ID}.follow`,
+              k: "button",
+              p: {
+                text: following ? "Following" : "Follow",
+                size: "sm",
+                variant: "quiet",
+                on: following,
+                actions: { click: "toggle-follow" },
+              },
+            },
+          ],
+        });
+
+        if (confirmingKill) {
+          bodyNodes.push({
+            id: `${TSP_OV_ID}.confirm`,
+            k: "card",
+            p: {
+              tone: "error",
+              icon: "warn",
+              head: `Stop job #${selected.id} and its children?`,
+              end: `${TSP_OV_ID}.confirm.btns`,
+            },
+            c: [
+              {
+                id: `${TSP_OV_ID}.confirm.btns`,
+                k: "row",
+                p: { gap: "xs", align: "center" },
+                c: [
+                  {
+                    id: `${TSP_OV_ID}.confirm.no`,
+                    k: "button",
+                    p: {
+                      text: "Cancel",
+                      size: "sm",
+                      variant: "quiet",
+                      actions: { click: "kill-cancel" },
+                    },
+                  },
+                  {
+                    id: `${TSP_OV_ID}.confirm.yes`,
+                    k: "button",
+                    p: {
+                      text: "Stop Job",
+                      size: "sm",
+                      variant: "danger",
+                      keys: ["y"],
+                      actions: { click: "kill-confirm" },
+                    },
+                  },
+                ],
+              },
+            ],
+          });
+        }
+
+        bodyNodes.push({
+          id: `${TSP_OV_ID}.log`,
+          k: "ansi",
+          p: {
+            text: snapshot?.text || "(no output yet)",
+            follow: following,
+            max: { h: isNarrow ? "11lines" : "16lines" },
+          },
+        });
+      }
+    }
+
+    const footChildren: TspNode[] = [
+      ...(!isNarrow
+        ? [
+            {
+              id: `${TSP_OV_ID}.hint`,
+              k: "text",
+              p: {
+                role: "mpi.dlg.sub",
+                text: snapshot?.killable
+                  ? "j/k jobs · J/K scroll · x stop · ^e editor · q close"
+                  : "j/k jobs · J/K scroll · ^e editor · q close",
+                truncate: "end",
+                grow: 1,
+                min: { w: "0ch" },
+              },
+            } satisfies TspNode,
+          ]
+        : [{ id: `${TSP_OV_ID}.foot-sp`, k: "spacer", p: { size: "xs", grow: 1 } }]),
+      ...(snapshot?.killable && !confirmingKill
+        ? [
+            {
+              id: `${TSP_OV_ID}.kill`,
+              k: "button",
+              p: {
+                text: "Stop Job",
+                icon: "stop",
+                variant: "danger",
+                keys: ["x"],
+                actions: { click: "kill-arm" },
+              },
+            } satisfies TspNode,
+          ]
+        : []),
+      ...(selected
+        ? [
+            {
+              id: `${TSP_OV_ID}.editor`,
+              k: "button",
+              p: {
+                text: "Open in Editor",
+                icon: "pen",
+                variant: "quiet",
+                keys: ["ctrl", "e"],
+                actions: { click: "open-editor" },
+              },
+            } satisfies TspNode,
+          ]
+        : []),
+      {
+        id: `${TSP_OV_ID}.done`,
+        k: "button",
+        p: {
+          text: "Close",
+          variant: "quiet",
+          keys: ["esc"],
+          actions: { click: "close" },
+        },
+      },
+    ];
+
+    return {
+      id: TSP_OV_ID,
+      k: "overlay",
+      p: {
+        anchor: "center",
+        size: isNarrow ? "full" : "lg",
+        modal: true,
+        role: "mpi.dlg.sheet",
+        ...(isNarrow ? { mark: "narrow" } : {}),
+        icon: "terminal",
+        head: "Background Bash Jobs",
+        meta: `${running}/${runs.length} running`,
+        end: TSP_CLOSE_ID,
+        foot: TSP_FOOT_ID,
+        actions: { outside: "close" },
+      },
+      c: [
+        {
+          id: TSP_CLOSE_ID,
+          k: "button",
+          p: {
+            icon: "x",
+            variant: "quiet",
+            size: "sm",
+            aria: "Close bash jobs",
+            title: "Close (Esc)",
+            actions: { click: "close" },
+          },
+        },
+        ...bodyNodes,
+        {
+          id: TSP_FOOT_ID,
+          k: "row",
+          p: { role: "mpi.dlg.foot", gap: "sm", align: "center" },
+          c: footChildren,
+        },
+      ],
+    };
+  }
+
+  handleTspEvent(event: TspEvent): boolean {
+    if (
+      event.id === TSP_JOBS_ID &&
+      (event.ev === "select" || event.ev === "activate") &&
+      typeof event.item === "string"
+    ) {
+      const targetId = Number.parseInt(event.item, 10);
+      if (!Number.isInteger(targetId)) return false;
+      const runs = this.opts.list();
+      const target = runs.find((run) => run.id === targetId);
+      if (!target) return false;
+      this.selectRun(target, runs.length);
+      return true;
+    }
+
+    if (event.ev === "action" && typeof event.act === "string") {
+      switch (event.act) {
+        case "toggle-follow": {
+          if (this.log) {
+            this.log.setFollowing(!this.log.getTspSnapshot().following);
+          }
+          return true;
+        }
+        case "kill-arm": {
+          this.log?.armKill();
+          return true;
+        }
+        case "kill-confirm": {
+          this.log?.confirmKill();
+          return true;
+        }
+        case "kill-cancel": {
+          this.log?.cancelKill();
+          return true;
+        }
+        case "open-editor": {
+          this.log?.triggerOpenExternal();
+          return true;
+        }
+        case "close": {
+          this.close();
+          return true;
+        }
+      }
+    }
+
+    return false;
   }
 
   private syncSelection(runs: Array<DetachedStart | FinishedRun>): void {

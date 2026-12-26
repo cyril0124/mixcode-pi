@@ -8,13 +8,43 @@
 // +---------------------------------------------------------------------------+
 import { Key, matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import {
-  cycleRuleAction,
-  removeRule,
   addRule,
+  cycleRuleAction,
   type PermissionAction,
   type PermissionConfig,
   type PermissionLayer,
+  removeRule,
 } from "./permission-core.js";
+
+/** Minimal structural TSP types so pure Pi stays free of host-only imports. */
+export interface TspNode {
+  readonly id: string;
+  readonly k: string;
+  readonly p?: Record<string, unknown>;
+  readonly c?: readonly TspNode[];
+}
+
+export interface TspEvent {
+  readonly ev: string;
+  readonly id?: string;
+  readonly act?: string;
+  readonly item?: string;
+  readonly text?: string;
+  readonly from?: number;
+  readonly to?: number;
+  readonly cursor?: number;
+}
+
+const TSP_OV_ID = "mpi.perm.ov";
+const TSP_HEAD_END_ID = `${TSP_OV_ID}.head-end`;
+const TSP_CLOSE_ID = `${TSP_OV_ID}.close`;
+const TSP_LAYERS_ID = `${TSP_OV_ID}.layers`;
+const TSP_TABLE_ID = `${TSP_OV_ID}.table`;
+const TSP_WIZ_INPUT_ID = `${TSP_OV_ID}.wiz-input`;
+const TSP_WIZ_KEYS_ID = `${TSP_OV_ID}.wiz-keys`;
+const TSP_WIZ_KEY_PREFIX = `${TSP_OV_ID}.wiz-key.`;
+const TSP_WIZ_ACT_PREFIX = `${TSP_OV_ID}.wiz-act.`;
+const TSP_FOOT_ID = `${TSP_OV_ID}.foot`;
 
 export type ThemeLike = {
   fg(color: string, text: string): string;
@@ -94,6 +124,9 @@ export function createPermissionOverlay(options: PermissionOverlayOptions): {
   render(width: number): string[];
   invalidate(): void;
   handleInput(data: string): void;
+  renderTsp(context: { readonly cols: number; readonly rows: number }): TspNode;
+  handleTspEvent(event: TspEvent): boolean;
+  getTspFocusId(): string | null;
 } {
   const { theme, requestRender, done } = options;
   let layer: PermissionLayer = "global";
@@ -104,6 +137,7 @@ export function createPermissionOverlay(options: PermissionOverlayOptions): {
   };
   let selected = 0;
   let input: NewRuleInput | null = null;
+  let wizardCursor = 0;
 
   function rows(): PermissionRow[] {
     return buildPermissionRows(drafts[layer]);
@@ -171,8 +205,726 @@ export function createPermissionOverlay(options: PermissionOverlayOptions): {
 
   function setBuffer(next: string): void {
     if (!input) return;
+    wizardCursor = next.length;
     if (input.step === "key") input = { step: "key", buffer: next, picked: 0 };
     else if (input.step === "pattern") input = { step: "pattern", key: input.key, buffer: next };
+  }
+
+  function advanceWizard(): void {
+    if (!input) return;
+    const wizard = input;
+    if (wizard.step === "key") {
+      const picks = keyCandidates(wizard.buffer);
+      const chosen = (
+        picks.length > 0 ? (picks[wizard.picked] ?? picks[0]!) : wizard.buffer
+      ).trim();
+      if (!chosen) return;
+      if (RESERVED_RULE_KEYS.has(chosen)) {
+        options.onError?.(`${chosen} is a reserved key, not a rule target`);
+        return;
+      }
+      input = { step: "pattern", key: chosen, buffer: "*" };
+      wizardCursor = 1;
+      requestRender();
+      return;
+    }
+    if (wizard.step === "pattern") {
+      const pattern = wizard.buffer.trim();
+      if (!pattern) return;
+      input = { step: "action", key: wizard.key, pattern, action: "ask" };
+      requestRender();
+      return;
+    }
+    input = null;
+    commitNewRule(wizard.key, wizard.pattern, wizard.action);
+    requestRender();
+  }
+
+  function stepWizardBack(): void {
+    if (!input) return;
+    const wizard = input;
+    input =
+      wizard.step === "key"
+        ? null
+        : wizard.step === "pattern"
+          ? { step: "key", buffer: wizard.key, picked: 0 }
+          : { step: "pattern", key: wizard.key, buffer: wizard.pattern };
+    wizardCursor = input ? input.buffer.length : 0;
+    requestRender();
+  }
+
+  function countRules(config: PermissionConfig): number {
+    let total = 0;
+    for (const entry of config.entries) total += entry.rules.length;
+    return total;
+  }
+
+  function ruleRowId(tool: string, index: number): string {
+    return `${tool}\u0000${index}`;
+  }
+
+  function parseRuleRowId(rowId: string): { tool: string; index: number } | undefined {
+    const sep = rowId.lastIndexOf("\u0000");
+    if (sep < 0) return undefined;
+    const tool = rowId.slice(0, sep);
+    const index = Number.parseInt(rowId.slice(sep + 1), 10);
+    if (!Number.isInteger(index) || index < 0) return undefined;
+    return { tool, index };
+  }
+
+  function actionBadgeTone(action: PermissionAction): "success" | "warning" | "error" {
+    return action === "allow" ? "success" : action === "ask" ? "warning" : "error";
+  }
+
+  function renderTsp(context: { readonly cols: number; readonly rows: number }): TspNode {
+    clampSelected();
+    const isNarrow = context.cols < 84;
+    const layerLabel = layer === "global" ? "Global" : layer === "project" ? "Project" : "Session";
+    const totalRules = countRules(drafts[layer]);
+
+    if (input) {
+      const wizard = input;
+      const stepNum = wizard.step === "key" ? 1 : wizard.step === "pattern" ? 2 : 3;
+      const bodyNodes: TspNode[] = [];
+      if (wizard.step === "pattern" || wizard.step === "action") {
+        bodyNodes.push({
+          id: `${TSP_OV_ID}.wiz.kv`,
+          k: "kv",
+          p: {
+            role: "mpi.dlg.kv",
+            items: [
+              { k: "Layer", v: layerLabel },
+              { k: "Tool / Key", v: [{ t: wizard.key, s: "code" }] },
+              ...(wizard.step === "action"
+                ? [{ k: "Pattern", v: [{ t: wizard.pattern, s: "code" }] }]
+                : []),
+            ],
+          },
+        });
+      }
+
+      if (wizard.step === "key") {
+        const picks = keyCandidates(wizard.buffer);
+        const pickedIdx =
+          picks.length > 0 ? Math.max(0, Math.min(wizard.picked, picks.length - 1)) : 0;
+        bodyNodes.push({
+          id: `${TSP_OV_ID}.wiz.label`,
+          k: "text",
+          p: { role: "mpi.dlg.prompt", text: "Choose a tool or guard key" },
+        });
+        bodyNodes.push({
+          id: TSP_WIZ_INPUT_ID,
+          k: "input",
+          p: {
+            variant: "field",
+            icon: "search",
+            clear: true,
+            mono: true,
+            text: wizard.buffer,
+            cursor: Math.max(0, Math.min(wizardCursor, wizard.buffer.length)),
+            placeholder: "Type or pick a tool name (e.g. bash, edit, external_directory, *)",
+            aria: "Rule tool or key",
+          },
+        });
+        if (picks.length > 0) {
+          bodyNodes.push({
+            id: TSP_WIZ_KEYS_ID,
+            k: "list",
+            p: {
+              selected: `${TSP_WIZ_KEY_PREFIX}${pickedIdx}`,
+              ...(wizard.buffer.trim() ? { filter: wizard.buffer.trim() } : {}),
+              max: { lines: 6 },
+            },
+            c: picks.map((keyName, idx) => ({
+              id: `${TSP_WIZ_KEY_PREFIX}${idx}`,
+              k: "item",
+              p: {
+                icon: keyName === "*" ? "sliders" : "shield",
+                label: keyName,
+              },
+            })),
+          });
+        } else {
+          bodyNodes.push({
+            id: `${TSP_OV_ID}.wiz.custom-key`,
+            k: "text",
+            p: {
+              role: "mpi.dlg.sub",
+              text: `No known key matches — Next uses "${wizard.buffer.trim()}" as typed.`,
+            },
+          });
+        }
+      } else if (wizard.step === "pattern") {
+        bodyNodes.push({
+          id: `${TSP_OV_ID}.wiz.label`,
+          k: "text",
+          p: { role: "mpi.dlg.prompt", text: `Pattern for ${wizard.key}` },
+        });
+        bodyNodes.push({
+          id: TSP_WIZ_INPUT_ID,
+          k: "input",
+          p: {
+            variant: "field",
+            clear: true,
+            mono: true,
+            text: wizard.buffer,
+            cursor: Math.max(0, Math.min(wizardCursor, wizard.buffer.length)),
+            placeholder: "*",
+            aria: `Pattern for ${wizard.key}`,
+          },
+        });
+        bodyNodes.push({
+          id: `${TSP_OV_ID}.wiz.ex`,
+          k: "text",
+          p: { role: "mpi.dlg.sub", text: patternExample(wizard.key) },
+        });
+      } else {
+        const descriptions: Record<PermissionAction, string> = {
+          allow: "Allow matching tool calls automatically without prompting.",
+          ask: "Pause and ask for interactive confirmation before executing.",
+          deny: "Block matching tool calls unconditionally.",
+        };
+        bodyNodes.push({
+          id: `${TSP_OV_ID}.wiz.label`,
+          k: "text",
+          p: {
+            role: "mpi.dlg.prompt",
+            text: `Action for ${wizard.key}[${wizard.pattern}]`,
+          },
+        });
+        bodyNodes.push({
+          id: `${TSP_OV_ID}.wiz.actions`,
+          k: "col",
+          p: { role: "mpi.dlg.options", gap: "xs" },
+          c: ACTION_ORDER.map((action) => ({
+            id: `${TSP_WIZ_ACT_PREFIX}${action}`,
+            k: "col",
+            p: {
+              role: "mpi.dlg.option",
+              ...(action === wizard.action ? { mark: "selected" } : {}),
+              gap: "xs",
+              actions: { click: `wiz-action:${action}` },
+            },
+            c: [
+              {
+                id: `${TSP_WIZ_ACT_PREFIX}${action}.head`,
+                k: "row",
+                p: { gap: "sm", align: "center" },
+                c: [
+                  {
+                    id: `${TSP_WIZ_ACT_PREFIX}${action}.badge`,
+                    k: "badge",
+                    p: { text: action, tone: actionBadgeTone(action) },
+                  },
+                  {
+                    id: `${TSP_WIZ_ACT_PREFIX}${action}.label`,
+                    k: "text",
+                    p: {
+                      role: "mpi.dlg.option.label",
+                      text:
+                        action === "allow"
+                          ? "Allow"
+                          : action === "ask"
+                            ? "Ask for approval"
+                            : "Deny",
+                    },
+                  },
+                ],
+              },
+              {
+                id: `${TSP_WIZ_ACT_PREFIX}${action}.desc`,
+                k: "text",
+                p: { role: "mpi.dlg.option.desc", text: descriptions[action] },
+              },
+            ],
+          })),
+        });
+      }
+
+      return {
+        id: TSP_OV_ID,
+        k: "overlay",
+        p: {
+          anchor: "center",
+          size: isNarrow ? "full" : "md",
+          modal: true,
+          role: "mpi.dlg.sheet",
+          ...(isNarrow ? { mark: "narrow" } : {}),
+          icon: "plus",
+          head: "New Permission Rule",
+          meta: `${layerLabel} · Step ${stepNum} of 3`,
+          end: TSP_CLOSE_ID,
+          foot: TSP_FOOT_ID,
+          actions: { outside: "wiz-cancel" },
+        },
+        c: [
+          {
+            id: TSP_CLOSE_ID,
+            k: "button",
+            p: {
+              icon: "x",
+              variant: "quiet",
+              size: "sm",
+              aria: "Cancel new rule",
+              actions: { click: "wiz-cancel" },
+            },
+          },
+          ...bodyNodes,
+          {
+            id: TSP_FOOT_ID,
+            k: "row",
+            p: { role: "mpi.dlg.foot", gap: "sm", align: "center" },
+            c: [
+              {
+                id: `${TSP_OV_ID}.wiz.back`,
+                k: "button",
+                p: {
+                  text: stepNum > 1 ? "Back" : "Cancel",
+                  variant: "quiet",
+                  keys: ["esc"],
+                  actions: { click: "wiz-back" },
+                },
+              },
+              { id: `${TSP_OV_ID}.wiz-sp`, k: "spacer", p: { size: "xs", grow: 1 } },
+              {
+                id: `${TSP_OV_ID}.wiz.next`,
+                k: "button",
+                p: {
+                  text: wizard.step === "action" ? "Add Rule" : "Next",
+                  icon: wizard.step === "action" ? "check" : undefined,
+                  variant: "primary",
+                  keys: ["enter"],
+                  actions: { click: "wiz-next" },
+                },
+              },
+            ],
+          },
+        ],
+      };
+    }
+
+    const list = rows();
+    const picks = selectable(list);
+    if (picks[selected]?.kind !== "rule" && picks.length > 1) {
+      selected = 1;
+    }
+    const currentPick = picks[selected];
+    const selectedRuleId =
+      currentPick?.kind === "rule" ? ruleRowId(currentPick.tool, currentPick.index) : undefined;
+    const ruleRows = list.filter((row): row is Extract<PermissionRow, { kind: "rule" }> => {
+      return row.kind === "rule";
+    });
+
+    const bodyNodes: TspNode[] = [
+      {
+        id: TSP_LAYERS_ID,
+        k: "tabs",
+        p: {
+          variant: "segmented",
+          active: layer,
+          items: [
+            {
+              id: "global",
+              label: "Global",
+              badge: String(countRules(drafts.global)),
+            },
+            {
+              id: "project",
+              label: "Project",
+              badge: String(countRules(drafts.project)),
+              ...(!options.trusted ? { tone: "warning" } : {}),
+            },
+            {
+              id: "session",
+              label: "Session",
+              badge: String(countRules(drafts.session)),
+            },
+          ],
+        },
+      },
+    ];
+
+    if (layer === "project" && !options.trusted) {
+      bodyNodes.push({
+        id: `${TSP_OV_ID}.untrusted`,
+        k: "card",
+        p: {
+          tone: "warning",
+          icon: "shield-alert",
+          head: "Project is not trusted — project rules are ignored",
+        },
+        c: [
+          {
+            id: `${TSP_OV_ID}.untrusted.path`,
+            k: "text",
+            p: { spans: [{ t: options.paths.project, s: "path" }], truncate: "middle" },
+          },
+        ],
+      });
+    } else {
+      const location =
+        layer === "global"
+          ? options.paths.global
+          : layer === "project"
+            ? options.paths.project
+            : "Session rules (in-memory only — cleared on restart)";
+      bodyNodes.push({
+        id: `${TSP_OV_ID}.loc`,
+        k: "row",
+        p: { gap: "xs", align: "center" },
+        c: [
+          {
+            id: `${TSP_OV_ID}.loc.ic`,
+            k: "icon",
+            p: { name: layer === "session" ? "lock" : "folder", tone: "muted" },
+          },
+          {
+            id: `${TSP_OV_ID}.loc.t`,
+            k: "text",
+            p: {
+              spans: [{ t: location, s: layer === "session" ? "muted" : "path" }],
+              truncate: "middle",
+              grow: 1,
+              min: { w: "0ch" },
+            },
+          },
+        ],
+      });
+    }
+
+    if (ruleRows.length === 0) {
+      bodyNodes.push({
+        id: `${TSP_OV_ID}.empty`,
+        k: "empty",
+        p: {
+          icon: "shield",
+          title: `No rules in ${layerLabel} layer`,
+          text: "Add rules to automatically allow, ask before running, or deny matching tool calls.",
+        },
+        c: [
+          {
+            id: `${TSP_OV_ID}.empty.add`,
+            k: "button",
+            p: {
+              text: "New Rule",
+              icon: "plus",
+              variant: "primary",
+              keys: ["n"],
+              disabled: layer === "project" && !options.trusted,
+              actions: { click: "new-rule" },
+            },
+          },
+        ],
+      });
+    } else {
+      bodyNodes.push({
+        id: TSP_TABLE_ID,
+        k: "table",
+        p: {
+          selectable: true,
+          ...(selectedRuleId ? { selected: selectedRuleId } : {}),
+          cols: [
+            { id: "tool", head: "Tool / Guard", mono: true, priority: 4 },
+            {
+              id: "pattern",
+              head: "Pattern",
+              grow: 1,
+              mono: true,
+              truncate: "middle",
+              priority: 5,
+            },
+            { id: "action", head: "Action", priority: 5 },
+            { id: "cycle", align: "end", priority: 2 },
+            { id: "del", align: "end", priority: 1 },
+          ],
+          rows: ruleRows.map((rule) => ({
+            id: ruleRowId(rule.tool, rule.index),
+            cells: {
+              tool: rule.tool,
+              pattern: rule.pattern,
+              action: { badge: { text: rule.action, tone: actionBadgeTone(rule.action) } },
+              cycle: {
+                button: {
+                  text: "Cycle",
+                  act: "row-cycle",
+                  variant: "quiet",
+                  disabled: layer === "project" && !options.trusted,
+                },
+              },
+              del: {
+                button: {
+                  icon: "trash",
+                  act: "row-delete",
+                  variant: "quiet",
+                  disabled: layer === "project" && !options.trusted,
+                },
+              },
+            },
+          })),
+        },
+      });
+    }
+
+    const canEditLayer = layer !== "project" || options.trusted;
+    const hasSelectedRule = currentPick?.kind === "rule";
+    return {
+      id: TSP_OV_ID,
+      k: "overlay",
+      p: {
+        anchor: "center",
+        size: isNarrow ? "full" : "lg",
+        modal: true,
+        role: "mpi.dlg.sheet",
+        ...(isNarrow ? { mark: "narrow" } : {}),
+        icon: "shield",
+        head: "Permissions",
+        meta: `${layerLabel} · ${totalRules} ${totalRules === 1 ? "rule" : "rules"}`,
+        end: TSP_HEAD_END_ID,
+        foot: TSP_FOOT_ID,
+        actions: { outside: "close" },
+      },
+      c: [
+        {
+          id: TSP_HEAD_END_ID,
+          k: "row",
+          p: { gap: "xs", align: "center" },
+          c: [
+            {
+              id: `${TSP_OV_ID}.head.new`,
+              k: "button",
+              p: {
+                text: "New Rule",
+                icon: "plus",
+                size: "sm",
+                variant: "primary",
+                keys: ["n"],
+                disabled: !canEditLayer,
+                actions: { click: "new-rule" },
+              },
+            },
+            {
+              id: TSP_CLOSE_ID,
+              k: "button",
+              p: {
+                icon: "x",
+                variant: "quiet",
+                size: "sm",
+                aria: "Close permissions",
+                title: "Close (Esc)",
+                actions: { click: "close" },
+              },
+            },
+          ],
+        },
+        ...bodyNodes,
+        {
+          id: TSP_FOOT_ID,
+          k: "row",
+          p: { role: "mpi.dlg.foot", gap: "sm", align: "center" },
+          c: [
+            ...(!isNarrow
+              ? [
+                  {
+                    id: `${TSP_OV_ID}.hint`,
+                    k: "text",
+                    p: {
+                      role: "mpi.dlg.sub",
+                      text: "↑↓ select · Enter cycle allow/ask/deny · n new · d delete · Esc close",
+                      truncate: "end",
+                      grow: 1,
+                      min: { w: "0ch" },
+                    },
+                  } satisfies TspNode,
+                ]
+              : [{ id: `${TSP_OV_ID}.foot-sp`, k: "spacer", p: { size: "xs", grow: 1 } }]),
+            ...(hasSelectedRule
+              ? [
+                  {
+                    id: `${TSP_OV_ID}.cycle`,
+                    k: "button",
+                    p: {
+                      text: "Cycle",
+                      variant: "default",
+                      keys: ["enter"],
+                      disabled: !canEditLayer,
+                      actions: { click: "cycle" },
+                    },
+                  } satisfies TspNode,
+                  {
+                    id: `${TSP_OV_ID}.del`,
+                    k: "button",
+                    p: {
+                      text: "Delete",
+                      icon: "trash",
+                      variant: "danger",
+                      keys: ["d"],
+                      disabled: !canEditLayer,
+                      actions: { click: "delete" },
+                    },
+                  } satisfies TspNode,
+                ]
+              : []),
+            {
+              id: `${TSP_OV_ID}.done`,
+              k: "button",
+              p: { text: "Close", variant: "quiet", keys: ["esc"], actions: { click: "close" } },
+            },
+          ],
+        },
+      ],
+    };
+  }
+
+  function handleTspEvent(event: TspEvent): boolean {
+    const id = typeof event.id === "string" ? event.id : "";
+    const canEditLayer = layer !== "project" || options.trusted;
+
+    if (id === TSP_LAYERS_ID && event.ev === "select" && typeof event.item === "string") {
+      if (event.item === "global" || event.item === "project" || event.item === "session") {
+        layer = event.item;
+        const nextPicks = selectable(rows());
+        selected = nextPicks.length > 1 ? 1 : 0;
+        clampSelected();
+        requestRender();
+        return true;
+      }
+      return false;
+    }
+
+    if (id === TSP_WIZ_INPUT_ID && input && input.step !== "action") {
+      if (event.ev === "edit") {
+        const cur = input.buffer;
+        const from = Math.max(0, Math.min(cur.length, event.from ?? 0));
+        const to = Math.max(from, Math.min(cur.length, event.to ?? from));
+        const inserted = typeof event.text === "string" ? event.text : "";
+        const next = cur.slice(0, from) + inserted + cur.slice(to);
+        setBuffer(next);
+        wizardCursor =
+          typeof event.cursor === "number"
+            ? Math.max(0, Math.min(next.length, event.cursor))
+            : from + inserted.length;
+        requestRender();
+        return true;
+      }
+      if (event.ev === "action" && event.act === "clear") {
+        setBuffer("");
+        wizardCursor = 0;
+        requestRender();
+        return true;
+      }
+      if (event.ev === "submit") {
+        advanceWizard();
+        return true;
+      }
+      return false;
+    }
+
+    if (
+      id === TSP_WIZ_KEYS_ID &&
+      input?.step === "key" &&
+      (event.ev === "select" || event.ev === "activate") &&
+      typeof event.item === "string" &&
+      event.item.startsWith(TSP_WIZ_KEY_PREFIX)
+    ) {
+      const idx = Number.parseInt(event.item.slice(TSP_WIZ_KEY_PREFIX.length), 10);
+      const picks = keyCandidates(input.buffer);
+      if (!Number.isInteger(idx) || idx < 0 || idx >= picks.length) return false;
+      input = { ...input, picked: idx };
+      if (event.ev === "activate") {
+        advanceWizard();
+      } else {
+        requestRender();
+      }
+      return true;
+    }
+
+    if (id === TSP_TABLE_ID && typeof event.item === "string") {
+      const parsed = parseRuleRowId(event.item);
+      if (!parsed) return false;
+      const picks = selectable(rows());
+      const pickIndex = picks.findIndex(
+        (row) => row.kind === "rule" && row.tool === parsed.tool && row.index === parsed.index,
+      );
+      if (pickIndex < 0) return false;
+
+      if (event.ev === "select") {
+        selected = pickIndex;
+        requestRender();
+        return true;
+      }
+      if (event.ev === "activate" || (event.ev === "action" && event.act === "row-cycle")) {
+        selected = pickIndex;
+        if (canEditLayer) {
+          apply(cycleRuleAction(drafts[layer], parsed.tool, parsed.index));
+        }
+        requestRender();
+        return true;
+      }
+      if (event.ev === "action" && event.act === "row-delete") {
+        selected = pickIndex;
+        if (canEditLayer) {
+          apply(removeRule(drafts[layer], parsed.tool, parsed.index));
+          clampSelected();
+        }
+        requestRender();
+        return true;
+      }
+      return false;
+    }
+
+    if (event.ev === "action" && typeof event.act === "string") {
+      if (event.act.startsWith("wiz-action:") && input?.step === "action") {
+        const chosen = event.act.slice("wiz-action:".length) as PermissionAction;
+        if (ACTION_ORDER.includes(chosen)) {
+          input = { ...input, action: chosen };
+          requestRender();
+          return true;
+        }
+      }
+      switch (event.act) {
+        case "new-rule": {
+          if (!canEditLayer) return true;
+          input = { step: "key", buffer: "", picked: 0 };
+          wizardCursor = 0;
+          requestRender();
+          return true;
+        }
+        case "wiz-back": {
+          stepWizardBack();
+          return true;
+        }
+        case "wiz-cancel": {
+          input = null;
+          requestRender();
+          return true;
+        }
+        case "wiz-next": {
+          advanceWizard();
+          return true;
+        }
+        case "cycle": {
+          if (!canEditLayer) return true;
+          const current = selectable(rows())[selected];
+          if (current?.kind === "rule") {
+            apply(cycleRuleAction(drafts[layer], current.tool, current.index));
+            requestRender();
+          }
+          return true;
+        }
+        case "delete": {
+          if (!canEditLayer) return true;
+          handleDelete();
+          requestRender();
+          return true;
+        }
+        case "close": {
+          done();
+          return true;
+        }
+      }
+    }
+
+    return false;
   }
 
   function handleWizardInput(data: string): void {
@@ -344,6 +1096,12 @@ export function createPermissionOverlay(options: PermissionOverlayOptions): {
   return {
     invalidate() {},
     handleInput,
+    renderTsp,
+    handleTspEvent,
+    getTspFocusId(): string | null {
+      if (input && input.step !== "action") return TSP_WIZ_INPUT_ID;
+      return null;
+    },
     render(width: number) {
       clampSelected();
       const list = rows();

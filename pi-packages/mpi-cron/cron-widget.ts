@@ -20,6 +20,25 @@ import {
 import { describeSchedule, formatRunCount, formatUntil } from "./cron-engine.js";
 import type { CronJob } from "./types.js";
 
+/** Minimal structural TSP types so pure Pi stays free of host-only imports. */
+export interface TspNode {
+  readonly id: string;
+  readonly k: string;
+  readonly p?: Record<string, unknown>;
+  readonly c?: readonly TspNode[];
+}
+
+export interface TspEvent {
+  readonly ev: string;
+  readonly id?: string;
+  readonly act?: string;
+  readonly item?: string;
+  readonly text?: string;
+  readonly from?: number;
+  readonly to?: number;
+  readonly cursor?: number;
+}
+
 export const CRON_WIDGET_ID = "mpi-cron-widget";
 
 /** Rows shown at once; the widget stays compact even with many jobs. */
@@ -228,6 +247,104 @@ export class CronWidgetComponent implements Component {
   }
 
   invalidate(): void {}
+
+  renderTsp(): TspNode | null {
+    const jobs = this.getJobs();
+    if (jobs.length === 0) return null;
+    const now = Date.now();
+    const sorted = sortJobs(jobs);
+    const shown = sorted.slice(0, MAX_ROWS);
+    const hidden = sorted.length - shown.length;
+    const activeCount = sorted.filter((job) => job.enabled).length;
+    const hasRunning = sorted.some((job) => job.claim !== undefined);
+    const hasError = sorted.some((job) => job.enabled && job.lastStatus === "error");
+    const mark = hasError ? "error" : hasRunning ? "warning" : activeCount > 0 ? "live" : "idle";
+
+    const rows = shown.map((job) => {
+      const stateDot =
+        job.claim !== undefined
+          ? "warning"
+          : !job.enabled
+            ? "muted"
+            : job.lastStatus === "error"
+              ? "error"
+              : "success";
+      const next =
+        job.claim !== undefined
+          ? "running"
+          : !job.enabled
+            ? "paused"
+            : job.nextRun !== undefined
+              ? formatUntil(job.nextRun, now)
+              : "—";
+      return {
+        id: job.id,
+        cells: {
+          name: { text: job.name, dot: stateDot },
+          schedule: describeSchedule(job.schedule),
+          next,
+          runs: formatRunCount(job.runCount),
+        },
+      };
+    });
+
+    const children: TspNode[] = [
+      {
+        id: "jobs",
+        k: "table",
+        p: {
+          selectable: true,
+          cols: [
+            { id: "name", head: "Job", grow: 1, truncate: "end", priority: 5 },
+            { id: "schedule", head: "Schedule", mono: true, priority: 2 },
+            { id: "next", head: "Next", align: "end", mono: true, priority: 4 },
+            { id: "runs", head: "Runs", align: "end", mono: true, priority: 1 },
+          ],
+          rows,
+        },
+      },
+    ];
+
+    if (hidden > 0) {
+      children.push({
+        id: "more",
+        k: "button",
+        p: {
+          text: `View ${hidden} more…`,
+          variant: "quiet",
+          size: "sm",
+          actions: { click: "open-list" },
+        },
+      });
+    }
+
+    return {
+      id: "root",
+      k: "section",
+      p: {
+        head: "Cron",
+        meta: `${activeCount}/${jobs.length} active · click or /cron`,
+        mark,
+      },
+      c: children,
+    };
+  }
+
+  handleTspEvent(event: TspEvent): boolean {
+    if (
+      event.id === "jobs" &&
+      typeof event.item === "string" &&
+      (event.ev === "select" || event.ev === "activate")
+    ) {
+      this.onSelect(event.item);
+      return true;
+    }
+    if (event.ev === "action" && event.act === "open-list") {
+      this.onSelect(undefined);
+      return true;
+    }
+    return false;
+  }
 
   dispose(): void {
     this.hoveredKey = undefined;

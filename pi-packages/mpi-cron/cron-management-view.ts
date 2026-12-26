@@ -25,8 +25,16 @@ import {
   formatUntil,
   parseSchedule,
 } from "./cron-engine.js";
-import { sortJobs, statusGlyph } from "./cron-widget.js";
+import { sortJobs, statusGlyph, type TspEvent, type TspNode } from "./cron-widget.js";
 import type { CronJob, CronJobInput } from "./types.js";
+
+const TSP_OV_ID = "mpi.cron.ov";
+const TSP_HEAD_END_ID = `${TSP_OV_ID}.head-end`;
+const TSP_CLOSE_ID = `${TSP_OV_ID}.close`;
+const TSP_SEARCH_ID = `${TSP_OV_ID}.search`;
+const TSP_TABLE_ID = `${TSP_OV_ID}.table`;
+const TSP_ADD_INPUT_ID = `${TSP_OV_ID}.add-input`;
+const TSP_FOOT_ID = `${TSP_OV_ID}.foot`;
 
 type CronTheme = Pick<Theme, "fg" | "bg">;
 
@@ -75,6 +83,9 @@ export class CronManagementView implements Component {
   private adding: AddState | null = null;
   private status: string | null = null;
   private busy = false;
+  private searchFocused = false;
+  private queryCursor = 0;
+  private addCursor = 0;
   private renderedRowJobIndex: Array<number | undefined> = [];
   private pressedListIndex: number | undefined;
 
@@ -233,7 +244,42 @@ export class CronManagementView implements Component {
       this.requestRender();
     };
     input.onSubmit = (value) => this.advanceAdd(value.trim());
+    this.searchFocused = false;
+    this.addCursor = 0;
     this.adding = { step: "schedule", input, error: null };
+    this.requestRender();
+  }
+
+  private stepAddBack(): void {
+    const state = this.adding;
+    if (!state) return;
+    if (state.step === "schedule") {
+      this.adding = null;
+      this.requestRender();
+      return;
+    }
+    if (state.step === "prompt") {
+      const prev = state.schedule ?? "";
+      this.beginAdd();
+      if (this.adding && prev) {
+        this.adding.input.setValue(prev);
+        this.addCursor = prev.length;
+        this.requestRender();
+      }
+      return;
+    }
+    const prevPrompt = state.prompt ?? "";
+    state.step = "prompt";
+    state.error = null;
+    state.input = new Input({
+      prompt: "›  ",
+      placeholder: "Text sent as a user message when the job fires.",
+    });
+    state.input.focused = true;
+    if (prevPrompt) state.input.setValue(prevPrompt);
+    this.addCursor = prevPrompt.length;
+    state.input.onEscape = () => this.beginAdd();
+    state.input.onSubmit = (v) => this.advanceAdd(v.trim());
     this.requestRender();
   }
 
@@ -253,6 +299,7 @@ export class CronManagementView implements Component {
       state.schedule = value;
       state.error = null;
       state.step = "prompt";
+      this.addCursor = 0;
       state.input = new Input({
         prompt: "›  ",
         placeholder: "Text sent as a user message when the job fires.",
@@ -272,6 +319,7 @@ export class CronManagementView implements Component {
       state.prompt = value;
       state.error = null;
       state.step = "name";
+      this.addCursor = 0;
       state.input = new Input({
         prompt: "›  ",
         placeholder: "optional, blank uses the first words of the prompt",
@@ -759,6 +807,845 @@ export class CronManagementView implements Component {
     const clipped =
       visibleWidth(singleLine) <= width ? singleLine : truncateToWidth(singleLine, width, "…");
     return clipped + " ".repeat(Math.max(0, width - visibleWidth(clipped)));
+  }
+
+  getTspFocusId(): string | null {
+    if (this.adding) return TSP_ADD_INPUT_ID;
+    if (this.mode === "list" && this.searchFocused) return TSP_SEARCH_ID;
+    return null;
+  }
+
+  renderTsp(context: { readonly cols: number; readonly rows: number }): TspNode {
+    const isNarrow = context.cols < 84;
+    if (this.adding) return this.renderAddTsp(isNarrow);
+    if (this.mode === "detail") return this.renderDetailTsp(isNarrow);
+    return this.renderListTsp(isNarrow);
+  }
+
+  private renderListTsp(isNarrow: boolean): TspNode {
+    const now = Date.now();
+    const filtered = this.filteredJobs();
+    const selected = filtered[this.selectedIndex];
+    const hasPaused = this.jobs.some((job) => !job.enabled);
+    const activeCount = this.jobs.filter((job) => job.enabled).length;
+
+    const bodyNodes: TspNode[] = [];
+
+    if (this.jobs.length > 0) {
+      bodyNodes.push({
+        id: TSP_SEARCH_ID,
+        k: "input",
+        p: {
+          variant: "field",
+          icon: "search",
+          clear: true,
+          text: this.query,
+          cursor: Math.max(0, Math.min(this.queryCursor, this.query.length)),
+          placeholder: "Filter cron jobs by name, schedule, or prompt…",
+          aria: "Filter cron jobs",
+        },
+      });
+    }
+
+    if (this.confirm) {
+      const question =
+        this.confirm.kind === "remove"
+          ? `Remove cron job "${this.confirm.name}"?`
+          : "Remove all paused/finished jobs?";
+      bodyNodes.push(this.renderConfirmCardTsp(question));
+    } else if (this.status) {
+      bodyNodes.push({
+        id: `${TSP_OV_ID}.status`,
+        k: "card",
+        p: { tone: "info", icon: "info", head: this.status },
+      });
+    }
+
+    if (this.jobs.length === 0) {
+      bodyNodes.push({
+        id: `${TSP_OV_ID}.empty`,
+        k: "empty",
+        p: {
+          icon: "clock",
+          title: "No cron jobs yet",
+          text: "Schedule recurring or delayed prompts for this session.",
+        },
+        c: [
+          {
+            id: `${TSP_OV_ID}.empty.add`,
+            k: "button",
+            p: {
+              text: "New Job",
+              icon: "plus",
+              variant: "primary",
+              keys: ["n"],
+              actions: { click: "add" },
+            },
+          },
+        ],
+      });
+    } else if (filtered.length === 0) {
+      bodyNodes.push({
+        id: `${TSP_OV_ID}.nomatch`,
+        k: "empty",
+        p: {
+          variant: "inline",
+          frame: true,
+          icon: "search",
+          title: "No matching jobs",
+          text: `No cron jobs match "${this.query}".`,
+        },
+        c: [
+          {
+            id: `${TSP_OV_ID}.nomatch.clear`,
+            k: "button",
+            p: {
+              text: "Clear filter",
+              size: "sm",
+              variant: "quiet",
+              actions: { click: "clear-filter" },
+            },
+          },
+        ],
+      });
+    } else {
+      bodyNodes.push({
+        id: TSP_TABLE_ID,
+        k: "table",
+        p: {
+          selectable: true,
+          ...(selected ? { selected: selected.id } : {}),
+          cols: [
+            { id: "state", head: "State", priority: 4 },
+            { id: "name", head: "Job", grow: 1, truncate: "end", priority: 5 },
+            { id: "schedule", head: "Schedule", mono: true, priority: 3 },
+            { id: "next", head: "Next", align: "end", mono: true, priority: 4 },
+            { id: "runs", head: "Runs", align: "end", mono: true, priority: 2 },
+          ],
+          rows: filtered.map((job) => {
+            const stateBadge =
+              job.claim !== undefined
+                ? { text: "running", tone: "warning" }
+                : !job.enabled
+                  ? { text: "paused", tone: "neutral" }
+                  : job.lastStatus === "error"
+                    ? { text: "error", tone: "error" }
+                    : { text: "active", tone: "success" };
+            const next =
+              job.claim !== undefined
+                ? "running"
+                : !job.enabled
+                  ? "paused"
+                  : job.nextRun !== undefined
+                    ? formatUntil(job.nextRun, now)
+                    : "—";
+            return {
+              id: job.id,
+              cells: {
+                state: { badge: stateBadge },
+                name: job.name,
+                schedule: describeSchedule(job.schedule),
+                next,
+                runs: formatRunCount(job.runCount),
+              },
+            };
+          }),
+        },
+      });
+
+      if (selected) {
+        const last =
+          selected.lastRun !== undefined
+            ? `${selected.lastStatus ?? "ok"} · ${formatSince(selected.lastRun, now)}`
+            : "never";
+        const promptPreview = selected.prompt.replace(/\s+/g, " ").trim();
+        bodyNodes.push({
+          id: `${TSP_OV_ID}.preview`,
+          k: "col",
+          p: { role: "mpi.dlg.preview", gap: "xs" },
+          c: [
+            {
+              id: `${TSP_OV_ID}.preview.head`,
+              k: "row",
+              p: { role: "mpi.dlg.preview.head", gap: "sm", align: "center" },
+              c: [
+                {
+                  id: `${TSP_OV_ID}.preview.name`,
+                  k: "text",
+                  p: { spans: [{ t: selected.name, s: "strong" }], truncate: "end", grow: 1 },
+                },
+                {
+                  id: `${TSP_OV_ID}.preview.last`,
+                  k: "text",
+                  p: { spans: [{ t: `Last: ${last}`, s: "muted" }], wrap: "none" },
+                },
+              ],
+            },
+            {
+              id: `${TSP_OV_ID}.preview.prompt`,
+              k: "text",
+              p: {
+                text:
+                  promptPreview.length > 220 ? `${promptPreview.slice(0, 219)}…` : promptPreview,
+                wrap: "word",
+              },
+            },
+            {
+              id: `${TSP_OV_ID}.preview.acts`,
+              k: "row",
+              p: { gap: "xs", align: "center" },
+              c: [
+                {
+                  id: `${TSP_OV_ID}.act.inspect`,
+                  k: "button",
+                  p: {
+                    text: "Inspect",
+                    size: "sm",
+                    variant: "default",
+                    keys: ["enter"],
+                    actions: { click: "inspect" },
+                  },
+                },
+                {
+                  id: `${TSP_OV_ID}.act.toggle`,
+                  k: "button",
+                  p: {
+                    text: selected.enabled ? "Pause" : "Resume",
+                    icon: selected.enabled ? "pause" : "play",
+                    size: "sm",
+                    variant: "quiet",
+                    keys: ["space"],
+                    disabled: this.busy,
+                    actions: { click: "toggle-enabled" },
+                  },
+                },
+                {
+                  id: `${TSP_OV_ID}.act.fire`,
+                  k: "button",
+                  p: {
+                    text: "Fire Now",
+                    icon: "play",
+                    size: "sm",
+                    variant: "quiet",
+                    keys: ["f"],
+                    disabled: this.busy,
+                    actions: { click: "fire" },
+                  },
+                },
+                {
+                  id: `${TSP_OV_ID}.act.remove`,
+                  k: "button",
+                  p: {
+                    text: "Remove",
+                    icon: "trash",
+                    size: "sm",
+                    variant: "danger",
+                    keys: ["d"],
+                    disabled: this.busy,
+                    actions: { click: "remove-arm" },
+                  },
+                },
+              ],
+            },
+          ],
+        });
+      }
+    }
+
+    return {
+      id: TSP_OV_ID,
+      k: "overlay",
+      p: {
+        anchor: "center",
+        size: isNarrow ? "full" : "lg",
+        modal: true,
+        role: "mpi.dlg.sheet",
+        ...(isNarrow ? { mark: "narrow" } : {}),
+        icon: "clock",
+        head: "Cron Jobs",
+        meta: `${activeCount}/${this.jobs.length} active`,
+        end: TSP_HEAD_END_ID,
+        foot: TSP_FOOT_ID,
+        actions: { outside: "close" },
+      },
+      c: [
+        {
+          id: TSP_HEAD_END_ID,
+          k: "row",
+          p: { gap: "xs", align: "center" },
+          c: [
+            {
+              id: `${TSP_OV_ID}.head.add`,
+              k: "button",
+              p: {
+                text: "New Job",
+                icon: "plus",
+                size: "sm",
+                variant: "primary",
+                keys: ["n"],
+                actions: { click: "add" },
+              },
+            },
+            {
+              id: TSP_CLOSE_ID,
+              k: "button",
+              p: {
+                icon: "x",
+                variant: "quiet",
+                size: "sm",
+                aria: "Close cron manager",
+                title: "Close (Esc)",
+                actions: { click: "close" },
+              },
+            },
+          ],
+        },
+        ...bodyNodes,
+        {
+          id: TSP_FOOT_ID,
+          k: "row",
+          p: { role: "mpi.dlg.foot", gap: "sm", align: "center" },
+          c: [
+            ...(!isNarrow
+              ? [
+                  {
+                    id: `${TSP_OV_ID}.hint`,
+                    k: "text",
+                    p: {
+                      role: "mpi.dlg.sub",
+                      text: "↑↓/jk select · Enter inspect · Space pause · f fire · n add · q close",
+                      truncate: "end",
+                      grow: 1,
+                      min: { w: "0ch" },
+                    },
+                  } satisfies TspNode,
+                ]
+              : [{ id: `${TSP_OV_ID}.foot-sp`, k: "spacer", p: { size: "xs", grow: 1 } }]),
+            ...(hasPaused
+              ? [
+                  {
+                    id: `${TSP_OV_ID}.cleanup`,
+                    k: "button",
+                    p: {
+                      text: "Cleanup Paused",
+                      icon: "trash",
+                      variant: "quiet",
+                      keys: ["c"],
+                      disabled: this.busy,
+                      actions: { click: "cleanup-arm" },
+                    },
+                  } satisfies TspNode,
+                ]
+              : []),
+            {
+              id: `${TSP_OV_ID}.done`,
+              k: "button",
+              p: { text: "Close", variant: "quiet", keys: ["esc"], actions: { click: "close" } },
+            },
+          ],
+        },
+      ],
+    };
+  }
+
+  private renderDetailTsp(isNarrow: boolean): TspNode {
+    const job = this.detailJob();
+    if (!job) {
+      this.mode = "list";
+      return this.renderListTsp(isNarrow);
+    }
+    const now = Date.now();
+    const next =
+      job.claim !== undefined
+        ? "running now"
+        : !job.enabled
+          ? "paused"
+          : job.nextRun !== undefined
+            ? `${formatUntil(job.nextRun, now)} (${new Date(job.nextRun).toLocaleString()})`
+            : "finished";
+
+    const bodyNodes: TspNode[] = [];
+    if (this.confirm) {
+      bodyNodes.push(this.renderConfirmCardTsp(`Remove cron job "${job.name}"?`));
+    } else if (this.status) {
+      bodyNodes.push({
+        id: `${TSP_OV_ID}.status`,
+        k: "card",
+        p: { tone: "info", icon: "info", head: this.status },
+      });
+    }
+
+    bodyNodes.push({
+      id: `${TSP_OV_ID}.detail.kv`,
+      k: "kv",
+      p: {
+        role: "mpi.dlg.kv",
+        items: [
+          {
+            k: "State",
+            v:
+              job.claim !== undefined
+                ? [{ t: "running", s: "warning strong" }]
+                : job.enabled
+                  ? [{ t: "enabled", s: "success strong" }]
+                  : [{ t: "paused", s: "muted" }],
+          },
+          { k: "Schedule", v: [{ t: describeSchedule(job.schedule), s: "code" }] },
+          { k: "Next run", v: next },
+          { k: "Runs", v: `${job.runCount} · Last: ${lastRunLabel(job, now)}` },
+          ...(job.description ? [{ k: "Notes", v: job.description }] : []),
+        ],
+      },
+    });
+
+    bodyNodes.push({
+      id: `${TSP_OV_ID}.detail.prompt`,
+      k: "col",
+      p: { role: "mpi.dlg.preview", gap: "xs" },
+      c: [
+        {
+          id: `${TSP_OV_ID}.detail.prompt.head`,
+          k: "text",
+          p: { role: "mpi.dlg.preview.head", text: "Prompt" },
+        },
+        {
+          id: `${TSP_OV_ID}.detail.prompt.text`,
+          k: "text",
+          p: { text: job.prompt, wrap: "word", selectable: true },
+        },
+      ],
+    });
+
+    return {
+      id: TSP_OV_ID,
+      k: "overlay",
+      p: {
+        anchor: "center",
+        size: isNarrow ? "full" : "lg",
+        modal: true,
+        role: "mpi.dlg.sheet",
+        ...(isNarrow ? { mark: "narrow" } : {}),
+        icon: "clock",
+        head: job.name,
+        meta: job.id,
+        end: TSP_CLOSE_ID,
+        foot: TSP_FOOT_ID,
+        actions: { outside: "close" },
+      },
+      c: [
+        {
+          id: TSP_CLOSE_ID,
+          k: "button",
+          p: {
+            icon: "x",
+            variant: "quiet",
+            size: "sm",
+            aria: "Close cron manager",
+            actions: { click: "close" },
+          },
+        },
+        ...bodyNodes,
+        {
+          id: TSP_FOOT_ID,
+          k: "row",
+          p: { role: "mpi.dlg.foot", gap: "sm", align: "center" },
+          c: [
+            {
+              id: `${TSP_OV_ID}.back`,
+              k: "button",
+              p: { text: "Back", variant: "quiet", keys: ["esc"], actions: { click: "back" } },
+            },
+            { id: `${TSP_OV_ID}.detail-sp`, k: "spacer", p: { size: "xs", grow: 1 } },
+            {
+              id: `${TSP_OV_ID}.detail.toggle`,
+              k: "button",
+              p: {
+                text: job.enabled ? "Pause" : "Resume",
+                icon: job.enabled ? "pause" : "play",
+                variant: "default",
+                keys: ["space"],
+                disabled: this.busy,
+                actions: { click: "toggle-enabled" },
+              },
+            },
+            {
+              id: `${TSP_OV_ID}.detail.fire`,
+              k: "button",
+              p: {
+                text: "Fire Now",
+                icon: "play",
+                variant: "primary",
+                keys: ["f"],
+                disabled: this.busy,
+                actions: { click: "fire" },
+              },
+            },
+            {
+              id: `${TSP_OV_ID}.detail.remove`,
+              k: "button",
+              p: {
+                text: "Remove",
+                icon: "trash",
+                variant: "danger",
+                keys: ["d"],
+                disabled: this.busy,
+                actions: { click: "remove-arm" },
+              },
+            },
+          ],
+        },
+      ],
+    };
+  }
+
+  private renderAddTsp(isNarrow: boolean): TspNode {
+    const state = this.adding!;
+    const steps: AddStep[] = ["schedule", "prompt", "name"];
+    const stepIndex = steps.indexOf(state.step);
+    const stepTitles: Record<AddStep, string> = {
+      schedule: "Schedule expression",
+      prompt: "Prompt to execute",
+      name: "Job name (optional)",
+    };
+    const placeholders: Record<AddStep, string> = {
+      schedule: "e.g. 0 9 * * *, every 5m, +30s, 2026-10-01T09:00",
+      prompt: "Text sent as a user message when the job fires",
+      name: "Leave blank to auto-derive from the prompt",
+    };
+
+    const donePairs: Array<{ k: string; v: string }> = [];
+    if (state.step !== "schedule" && state.schedule) {
+      donePairs.push({ k: "Schedule", v: state.schedule });
+    }
+    if (state.step === "name" && state.prompt) {
+      donePairs.push({ k: "Prompt", v: state.prompt });
+    }
+
+    const currentValue = state.input.getValue();
+    const bodyNodes: TspNode[] = [];
+    if (donePairs.length > 0) {
+      bodyNodes.push({
+        id: `${TSP_OV_ID}.add.done`,
+        k: "kv",
+        p: { role: "mpi.dlg.kv", items: donePairs },
+      });
+    }
+    bodyNodes.push({
+      id: `${TSP_OV_ID}.add.label`,
+      k: "text",
+      p: { role: "mpi.dlg.prompt", text: stepTitles[state.step] },
+    });
+    bodyNodes.push({
+      id: TSP_ADD_INPUT_ID,
+      k: "input",
+      p: {
+        variant: "field",
+        clear: true,
+        mono: state.step === "schedule",
+        text: currentValue,
+        cursor: Math.max(0, Math.min(this.addCursor, currentValue.length)),
+        placeholder: placeholders[state.step],
+        aria: stepTitles[state.step],
+      },
+    });
+    if (state.error) {
+      bodyNodes.push({
+        id: `${TSP_OV_ID}.add.err`,
+        k: "card",
+        p: { tone: "warning", icon: "warn", head: state.error },
+      });
+    }
+
+    return {
+      id: TSP_OV_ID,
+      k: "overlay",
+      p: {
+        anchor: "center",
+        size: isNarrow ? "full" : "md",
+        modal: true,
+        role: "mpi.dlg.sheet",
+        ...(isNarrow ? { mark: "narrow" } : {}),
+        icon: "plus",
+        head: "New Cron Job",
+        meta: `Step ${stepIndex + 1} of 3`,
+        end: TSP_CLOSE_ID,
+        foot: TSP_FOOT_ID,
+        actions: { outside: "add-cancel" },
+      },
+      c: [
+        {
+          id: TSP_CLOSE_ID,
+          k: "button",
+          p: {
+            icon: "x",
+            variant: "quiet",
+            size: "sm",
+            aria: "Cancel new cron job",
+            actions: { click: "add-cancel" },
+          },
+        },
+        ...bodyNodes,
+        {
+          id: TSP_FOOT_ID,
+          k: "row",
+          p: { role: "mpi.dlg.foot", gap: "sm", align: "center" },
+          c: [
+            {
+              id: `${TSP_OV_ID}.add.back`,
+              k: "button",
+              p: {
+                text: stepIndex > 0 ? "Back" : "Cancel",
+                variant: "quiet",
+                keys: ["esc"],
+                actions: { click: "add-back" },
+              },
+            },
+            { id: `${TSP_OV_ID}.add-sp`, k: "spacer", p: { size: "xs", grow: 1 } },
+            {
+              id: `${TSP_OV_ID}.add.next`,
+              k: "button",
+              p: {
+                text: state.step === "name" ? "Create Job" : "Next",
+                icon: state.step === "name" ? "check" : undefined,
+                variant: "primary",
+                keys: ["enter"],
+                actions: { click: "add-submit" },
+              },
+            },
+          ],
+        },
+      ],
+    };
+  }
+
+  private renderConfirmCardTsp(question: string): TspNode {
+    return {
+      id: `${TSP_OV_ID}.confirm`,
+      k: "card",
+      p: {
+        tone: "warning",
+        icon: "warn",
+        head: question,
+        end: `${TSP_OV_ID}.confirm.btns`,
+      },
+      c: [
+        {
+          id: `${TSP_OV_ID}.confirm.btns`,
+          k: "row",
+          p: { gap: "xs", align: "center" },
+          c: [
+            {
+              id: `${TSP_OV_ID}.confirm.no`,
+              k: "button",
+              p: {
+                text: "Cancel",
+                size: "sm",
+                variant: "quiet",
+                actions: { click: "confirm-cancel" },
+              },
+            },
+            {
+              id: `${TSP_OV_ID}.confirm.yes`,
+              k: "button",
+              p: {
+                text: "Confirm",
+                size: "sm",
+                variant: "danger",
+                keys: ["y"],
+                actions: { click: "confirm-yes" },
+              },
+            },
+          ],
+        },
+      ],
+    };
+  }
+
+  handleTspEvent(event: TspEvent): boolean {
+    const id = typeof event.id === "string" ? event.id : "";
+
+    if (id === TSP_SEARCH_ID) {
+      if (event.ev === "focus") {
+        this.searchFocused = true;
+        this.queryCursor = this.query.length;
+        this.requestRender();
+        return true;
+      }
+      if (event.ev === "blur") {
+        this.searchFocused = false;
+        this.requestRender();
+        return true;
+      }
+      if (event.ev === "edit") {
+        const from = Math.max(0, Math.min(this.query.length, event.from ?? 0));
+        const to = Math.max(from, Math.min(this.query.length, event.to ?? from));
+        const inserted = typeof event.text === "string" ? event.text : "";
+        this.query = this.query.slice(0, from) + inserted + this.query.slice(to);
+        this.queryCursor =
+          typeof event.cursor === "number"
+            ? Math.max(0, Math.min(this.query.length, event.cursor))
+            : from + inserted.length;
+        this.searchFocused = true;
+        this.selectedIndex = 0;
+        this.requestRender();
+        return true;
+      }
+      if (event.ev === "action" && event.act === "clear") {
+        this.query = "";
+        this.queryCursor = 0;
+        this.selectedIndex = 0;
+        this.requestRender();
+        return true;
+      }
+      if (event.ev === "submit") {
+        const job = this.selectedJob();
+        if (job) this.openDetail(job.id);
+        return true;
+      }
+      return false;
+    }
+
+    if (id === TSP_ADD_INPUT_ID && this.adding) {
+      if (event.ev === "edit") {
+        const cur = this.adding.input.getValue();
+        const from = Math.max(0, Math.min(cur.length, event.from ?? 0));
+        const to = Math.max(from, Math.min(cur.length, event.to ?? from));
+        const inserted = typeof event.text === "string" ? event.text : "";
+        const next = cur.slice(0, from) + inserted + cur.slice(to);
+        this.adding.input.setValue(next);
+        this.addCursor =
+          typeof event.cursor === "number"
+            ? Math.max(0, Math.min(next.length, event.cursor))
+            : from + inserted.length;
+        this.adding.error = null;
+        this.requestRender();
+        return true;
+      }
+      if (event.ev === "action" && event.act === "clear") {
+        this.adding.input.setValue("");
+        this.addCursor = 0;
+        this.adding.error = null;
+        this.requestRender();
+        return true;
+      }
+      if (event.ev === "submit") {
+        this.advanceAdd(this.adding.input.getValue().trim());
+        return true;
+      }
+      return false;
+    }
+
+    if (
+      id === TSP_TABLE_ID &&
+      (event.ev === "select" || event.ev === "activate") &&
+      typeof event.item === "string"
+    ) {
+      const idx = this.filteredJobs().findIndex((job) => job.id === event.item);
+      if (idx < 0) return false;
+      this.selectedIndex = idx;
+      if (event.ev === "activate") {
+        this.openDetail(event.item);
+      } else {
+        this.requestRender();
+      }
+      return true;
+    }
+
+    if (event.ev === "action" && typeof event.act === "string") {
+      const activeJob = this.mode === "detail" ? this.detailJob() : this.selectedJob();
+      switch (event.act) {
+        case "clear-filter": {
+          this.query = "";
+          this.queryCursor = 0;
+          this.searchFocused = false;
+          this.selectedIndex = 0;
+          this.requestRender();
+          return true;
+        }
+        case "add": {
+          this.beginAdd();
+          return true;
+        }
+        case "add-back": {
+          this.stepAddBack();
+          return true;
+        }
+        case "add-cancel": {
+          this.adding = null;
+          this.requestRender();
+          return true;
+        }
+        case "add-submit": {
+          if (this.adding) this.advanceAdd(this.adding.input.getValue().trim());
+          return true;
+        }
+        case "inspect": {
+          if (activeJob) this.openDetail(activeJob.id);
+          return true;
+        }
+        case "back": {
+          this.mode = "list";
+          this.status = null;
+          this.confirm = null;
+          this.requestRender();
+          return true;
+        }
+        case "toggle-enabled": {
+          if (activeJob) {
+            void this.run(
+              () => this.actions.setEnabled(activeJob.id, !activeJob.enabled),
+              activeJob.enabled ? `Pausing ${activeJob.name}…` : `Resuming ${activeJob.name}…`,
+            );
+          }
+          return true;
+        }
+        case "fire": {
+          if (activeJob) {
+            void this.run(() => this.actions.fireNow(activeJob.id), `Firing ${activeJob.name}…`);
+          }
+          return true;
+        }
+        case "remove-arm": {
+          if (!this.busy && activeJob) {
+            this.confirm = { kind: "remove", id: activeJob.id, name: activeJob.name };
+            this.requestRender();
+          }
+          return true;
+        }
+        case "cleanup-arm": {
+          if (!this.busy && this.jobs.some((job) => !job.enabled)) {
+            this.confirm = { kind: "cleanup" };
+            this.requestRender();
+          }
+          return true;
+        }
+        case "confirm-cancel": {
+          this.confirm = null;
+          this.requestRender();
+          return true;
+        }
+        case "confirm-yes": {
+          if (this.busy) return true;
+          const confirm = this.confirm;
+          this.confirm = null;
+          if (confirm?.kind === "remove") {
+            void this.run(() => this.actions.remove(confirm.id), `Removing ${confirm.name}…`);
+          } else if (confirm?.kind === "cleanup") {
+            void this.run(async () => {
+              const removed = await this.actions.cleanup();
+              this.status = removed === 0 ? "Nothing to clean up." : `Removed ${removed} job(s).`;
+            }, "Cleaning up…");
+          }
+          return true;
+        }
+        case "close": {
+          this.done();
+          return true;
+        }
+      }
+    }
+
+    return false;
   }
 }
 

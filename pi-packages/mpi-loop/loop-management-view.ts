@@ -21,6 +21,32 @@ import {
 /** Theme surface used by the loop management overlay. */
 type LoopTheme = Pick<Theme, "fg" | "bg">;
 
+/** Minimal structural TSP types so pure Pi stays free of host-only imports. */
+export interface TspNode {
+  readonly id: string;
+  readonly k: string;
+  readonly p?: Record<string, unknown>;
+  readonly c?: readonly TspNode[];
+}
+
+export interface TspEvent {
+  readonly ev: string;
+  readonly id?: string;
+  readonly act?: string;
+  readonly item?: string;
+  readonly text?: string;
+  readonly from?: number;
+  readonly to?: number;
+  readonly cursor?: number;
+}
+
+const TSP_OV_ID = "mpi.loop.ov";
+const TSP_CLOSE_ID = `${TSP_OV_ID}.close`;
+const TSP_SEARCH_ID = `${TSP_OV_ID}.search`;
+const TSP_TABLE_ID = `${TSP_OV_ID}.table`;
+const TSP_EDIT_INPUT_ID = `${TSP_OV_ID}.edit-input`;
+const TSP_FOOT_ID = `${TSP_OV_ID}.foot`;
+
 /** Top frame border row above the list search header and rows. */
 const TOP_BORDER_ROWS = 1;
 
@@ -65,6 +91,9 @@ export class LoopManagementView implements Component {
   private detailPromptRows = 1;
   private detailEditor: DetailEditorState | null = null;
   private confirm: ConfirmState | null = null;
+  private searchFocused = false;
+  private queryCursor = 0;
+  private editCursor = 0;
   private renderedRowLoopIndex: Array<number | undefined> = [];
   private pressedListIndex: number | undefined;
 
@@ -371,6 +400,7 @@ export class LoopManagementView implements Component {
       this.detailEditor = null;
       this.refresh();
     };
+    this.editCursor = 0;
     this.detailEditor = { kind: "count", input, error: null };
     this.requestRender();
   }
@@ -401,6 +431,7 @@ export class LoopManagementView implements Component {
       this.detailEditor = null;
       this.refresh();
     };
+    this.editCursor = loop.intervalLabel.length;
     this.detailEditor = { kind: "interval", input, error: null };
     this.requestRender();
   }
@@ -408,7 +439,8 @@ export class LoopManagementView implements Component {
   private beginPromptEdit(loop: LoopViewEntry): void {
     const input = new Input();
     input.focused = true;
-    input.setValue(loop.prompt.replace(/[\r\n]+/g, " "));
+    const flatPrompt = loop.prompt.replace(/[\r\n]+/g, " ");
+    input.setValue(flatPrompt);
     input.onEscape = () => {
       this.detailEditor = null;
     };
@@ -425,6 +457,7 @@ export class LoopManagementView implements Component {
       this.promptScrollOffset = 0;
       this.refresh();
     };
+    this.editCursor = flatPrompt.length;
     this.detailEditor = { kind: "prompt", input, error: null };
     this.requestRender();
   }
@@ -728,5 +761,839 @@ export class LoopManagementView implements Component {
     const clipped =
       visibleWidth(singleLine) <= width ? singleLine : truncateToWidth(singleLine, width, "…");
     return clipped + " ".repeat(Math.max(0, width - visibleWidth(clipped)));
+  }
+
+  getTspFocusId(): string | null {
+    if (this.mode === "detail" && this.detailEditor) return TSP_EDIT_INPUT_ID;
+    if (this.mode === "list" && this.searchFocused) return TSP_SEARCH_ID;
+    return null;
+  }
+
+  renderTsp(context: { readonly cols: number; readonly rows: number }): TspNode {
+    const isNarrow = context.cols < 84;
+    if (this.mode === "detail") return this.renderDetailTsp(isNarrow);
+    return this.renderListTsp(isNarrow);
+  }
+
+  private renderListTsp(isNarrow: boolean): TspNode {
+    const filtered = this.filteredLoops();
+    const selected = filtered[this.selectedIndex];
+    const bodyNodes: TspNode[] = [];
+
+    if (this.loops.length > 0) {
+      bodyNodes.push({
+        id: TSP_SEARCH_ID,
+        k: "input",
+        p: {
+          variant: "field",
+          icon: "search",
+          clear: true,
+          text: this.query,
+          cursor: Math.max(0, Math.min(this.queryCursor, this.query.length)),
+          placeholder: "Filter active loops by id, interval, or prompt…",
+          aria: "Filter active loops",
+        },
+      });
+    }
+
+    if (this.confirm) {
+      const question =
+        this.confirm.kind === "remove"
+          ? `Remove loop "${this.confirm.name}"?`
+          : `Remove all ${this.loops.length} active loops?`;
+      bodyNodes.push(this.renderConfirmCardTsp(question));
+    }
+
+    if (this.loops.length === 0) {
+      bodyNodes.push({
+        id: `${TSP_OV_ID}.empty`,
+        k: "empty",
+        p: {
+          icon: "repeat",
+          title: "No active loops",
+          text: "Start one with /loop 5m <prompt> or /loop 30m --max-runs 3 <prompt>.",
+        },
+      });
+    } else if (filtered.length === 0) {
+      bodyNodes.push({
+        id: `${TSP_OV_ID}.nomatch`,
+        k: "empty",
+        p: {
+          variant: "inline",
+          frame: true,
+          icon: "search",
+          title: "No matching loops",
+          text: `No active loops match "${this.query}".`,
+        },
+        c: [
+          {
+            id: `${TSP_OV_ID}.nomatch.clear`,
+            k: "button",
+            p: {
+              text: "Clear filter",
+              size: "sm",
+              variant: "quiet",
+              actions: { click: "clear-filter" },
+            },
+          },
+        ],
+      });
+    } else {
+      bodyNodes.push({
+        id: TSP_TABLE_ID,
+        k: "table",
+        p: {
+          selectable: true,
+          ...(selected ? { selected: selected.id } : {}),
+          cols: [
+            { id: "id", head: "ID", mono: true, priority: 3 },
+            { id: "prompt", head: "Prompt", grow: 1, truncate: "end", priority: 5 },
+            { id: "interval", head: "Interval", mono: true, priority: 2 },
+            { id: "mode", head: "Busy", priority: 1 },
+            { id: "next", head: "Next", align: "end", priority: 4 },
+            { id: "runs", head: "Runs", align: "end", mono: true, priority: 3 },
+          ],
+          rows: filtered.map((loop) => ({
+            id: loop.id,
+            cells: {
+              id: `#${loop.id}`,
+              prompt: loop.prompt.replace(/\s+/g, " ").trim(),
+              interval: `Every ${loop.intervalLabel}`,
+              mode: {
+                badge: {
+                  text: loop.mode,
+                  tone: loop.mode === "defer" ? "accent" : "neutral",
+                },
+              },
+              next: {
+                badge: {
+                  text: this.nextLabel(loop),
+                  tone: loop.pending ? "warning" : "accent",
+                },
+              },
+              runs: this.runCount(loop),
+            },
+          })),
+        },
+      });
+
+      if (selected) {
+        const promptPreview = selected.prompt.replace(/\s+/g, " ").trim();
+        bodyNodes.push({
+          id: `${TSP_OV_ID}.preview`,
+          k: "col",
+          p: { role: "mpi.dlg.preview", gap: "xs" },
+          c: [
+            {
+              id: `${TSP_OV_ID}.preview.head`,
+              k: "row",
+              p: { role: "mpi.dlg.preview.head", gap: "sm", align: "center" },
+              c: [
+                {
+                  id: `${TSP_OV_ID}.preview.name`,
+                  k: "text",
+                  p: {
+                    spans: [{ t: `Loop #${selected.id} · ${selected.name}`, s: "strong" }],
+                    truncate: "end",
+                    grow: 1,
+                  },
+                },
+                {
+                  id: `${TSP_OV_ID}.preview.meta`,
+                  k: "text",
+                  p: {
+                    spans: [
+                      {
+                        t: `Every ${selected.intervalLabel} · Runs ${this.runCount(selected)}`,
+                        s: "muted",
+                      },
+                    ],
+                    wrap: "none",
+                  },
+                },
+              ],
+            },
+            {
+              id: `${TSP_OV_ID}.preview.prompt`,
+              k: "text",
+              p: {
+                text:
+                  promptPreview.length > 220 ? `${promptPreview.slice(0, 219)}…` : promptPreview,
+                wrap: "word",
+              },
+            },
+            {
+              id: `${TSP_OV_ID}.preview.acts`,
+              k: "row",
+              p: { gap: "xs", align: "center" },
+              c: [
+                {
+                  id: `${TSP_OV_ID}.act.inspect`,
+                  k: "button",
+                  p: {
+                    text: "Inspect",
+                    size: "sm",
+                    variant: "default",
+                    keys: ["enter"],
+                    actions: { click: "inspect" },
+                  },
+                },
+                {
+                  id: `${TSP_OV_ID}.act.fire`,
+                  k: "button",
+                  p: {
+                    text: "Fire Now",
+                    icon: "play",
+                    size: "sm",
+                    variant: "primary",
+                    keys: ["f"],
+                    actions: { click: "fire" },
+                  },
+                },
+                {
+                  id: `${TSP_OV_ID}.act.remove`,
+                  k: "button",
+                  p: {
+                    text: "Remove",
+                    icon: "trash",
+                    size: "sm",
+                    variant: "danger",
+                    keys: ["x"],
+                    actions: { click: "remove-arm" },
+                  },
+                },
+              ],
+            },
+          ],
+        });
+      }
+    }
+
+    return {
+      id: TSP_OV_ID,
+      k: "overlay",
+      p: {
+        anchor: "center",
+        size: isNarrow ? "full" : "lg",
+        modal: true,
+        role: "mpi.dlg.sheet",
+        ...(isNarrow ? { mark: "narrow" } : {}),
+        icon: "repeat",
+        head: "Loops",
+        meta: `${this.loops.length} active`,
+        end: TSP_CLOSE_ID,
+        foot: TSP_FOOT_ID,
+        actions: { outside: "close" },
+      },
+      c: [
+        {
+          id: TSP_CLOSE_ID,
+          k: "button",
+          p: {
+            icon: "x",
+            variant: "quiet",
+            size: "sm",
+            aria: "Close loops manager",
+            title: "Close (Esc)",
+            actions: { click: "close" },
+          },
+        },
+        ...bodyNodes,
+        {
+          id: TSP_FOOT_ID,
+          k: "row",
+          p: { role: "mpi.dlg.foot", gap: "sm", align: "center" },
+          c: [
+            ...(!isNarrow
+              ? [
+                  {
+                    id: `${TSP_OV_ID}.hint`,
+                    k: "text",
+                    p: {
+                      role: "mpi.dlg.sub",
+                      text:
+                        this.loops.length > 0
+                          ? "↑↓ select · Enter inspect · f fire · x remove · c clear · q close"
+                          : "Esc / q close",
+                      truncate: "end",
+                      grow: 1,
+                      min: { w: "0ch" },
+                    },
+                  } satisfies TspNode,
+                ]
+              : [{ id: `${TSP_OV_ID}.foot-sp`, k: "spacer", p: { size: "xs", grow: 1 } }]),
+            ...(this.loops.length > 0
+              ? [
+                  {
+                    id: `${TSP_OV_ID}.clear`,
+                    k: "button",
+                    p: {
+                      text: "Clear All",
+                      icon: "trash",
+                      variant: "quiet",
+                      keys: ["c"],
+                      actions: { click: "cleanup-arm" },
+                    },
+                  } satisfies TspNode,
+                ]
+              : []),
+            {
+              id: `${TSP_OV_ID}.done`,
+              k: "button",
+              p: { text: "Close", variant: "quiet", keys: ["esc"], actions: { click: "close" } },
+            },
+          ],
+        },
+      ],
+    };
+  }
+
+  private renderDetailTsp(isNarrow: boolean): TspNode {
+    const loop = this.loops.find((entry) => entry.id === this.detailLoopId);
+    if (!loop) {
+      this.mode = "list";
+      return this.renderListTsp(isNarrow);
+    }
+
+    if (this.detailEditor) {
+      const { kind, input, error } = this.detailEditor;
+      const value = input.getValue();
+      const titleSuffix = kind === "count" ? "Runs" : kind === "interval" ? "Interval" : "Prompt";
+      const label =
+        kind === "count"
+          ? "Total runs (blank = unlimited)"
+          : kind === "interval"
+            ? `New interval (min ${formatInterval(MIN_INTERVAL_MS)}, e.g. 30s, 5m, 2h)`
+            : loop.prompt.includes("\n")
+              ? "Edit prompt (multiline flattened; use /loop prompt for newlines)"
+              : "Edit prompt";
+      const contextPairs =
+        kind === "count"
+          ? [
+              { k: "Executed", v: String(loop.fireCount) },
+              {
+                k: "Current limit",
+                v: loop.maxFireCount === null ? "unlimited" : String(loop.maxFireCount),
+              },
+            ]
+          : kind === "interval"
+            ? [{ k: "Current interval", v: loop.intervalLabel }]
+            : [{ k: "Loop", v: `#${loop.id} · ${loop.name}` }];
+
+      return {
+        id: TSP_OV_ID,
+        k: "overlay",
+        p: {
+          anchor: "center",
+          size: isNarrow ? "full" : "md",
+          modal: true,
+          role: "mpi.dlg.sheet",
+          ...(isNarrow ? { mark: "narrow" } : {}),
+          icon: "pen",
+          head: `Loop #${loop.id} — ${titleSuffix}`,
+          meta: loop.name,
+          end: TSP_CLOSE_ID,
+          foot: TSP_FOOT_ID,
+          actions: { outside: "edit-cancel" },
+        },
+        c: [
+          {
+            id: TSP_CLOSE_ID,
+            k: "button",
+            p: {
+              icon: "x",
+              variant: "quiet",
+              size: "sm",
+              aria: "Cancel edit",
+              actions: { click: "edit-cancel" },
+            },
+          },
+          {
+            id: `${TSP_OV_ID}.edit.kv`,
+            k: "kv",
+            p: { role: "mpi.dlg.kv", items: contextPairs },
+          },
+          {
+            id: `${TSP_OV_ID}.edit.label`,
+            k: "text",
+            p: { role: "mpi.dlg.prompt", text: label },
+          },
+          {
+            id: TSP_EDIT_INPUT_ID,
+            k: "input",
+            p: {
+              variant: "field",
+              clear: true,
+              mono: kind !== "prompt",
+              text: value,
+              cursor: Math.max(0, Math.min(this.editCursor, value.length)),
+              placeholder:
+                kind === "count"
+                  ? "e.g. 5 or leave blank for unlimited"
+                  : kind === "interval"
+                    ? "e.g. 30s, 5m, 2h"
+                    : "Enter loop prompt…",
+              aria: label,
+            },
+          },
+          ...(error
+            ? [
+                {
+                  id: `${TSP_OV_ID}.edit.err`,
+                  k: "card",
+                  p: { tone: "error", icon: "warn", head: error },
+                } satisfies TspNode,
+              ]
+            : []),
+          {
+            id: TSP_FOOT_ID,
+            k: "row",
+            p: { role: "mpi.dlg.foot", gap: "sm", align: "center" },
+            c: [
+              {
+                id: `${TSP_OV_ID}.edit.cancel`,
+                k: "button",
+                p: {
+                  text: "Cancel",
+                  variant: "quiet",
+                  keys: ["esc"],
+                  actions: { click: "edit-cancel" },
+                },
+              },
+              { id: `${TSP_OV_ID}.edit-sp`, k: "spacer", p: { size: "xs", grow: 1 } },
+              {
+                id: `${TSP_OV_ID}.edit.save`,
+                k: "button",
+                p: {
+                  text: "Save",
+                  icon: "check",
+                  variant: "primary",
+                  keys: ["enter"],
+                  actions: { click: "edit-save" },
+                },
+              },
+            ],
+          },
+        ],
+      };
+    }
+
+    const bodyNodes: TspNode[] = [];
+    if (this.confirm) {
+      bodyNodes.push(this.renderConfirmCardTsp(`Remove loop "${loop.name}"?`));
+    }
+
+    bodyNodes.push({
+      id: `${TSP_OV_ID}.detail.kv`,
+      k: "kv",
+      p: {
+        role: "mpi.dlg.kv",
+        items: [
+          { k: "Loop", v: [{ t: `#${loop.id} · ${loop.name}`, s: "strong" }] },
+          {
+            k: "Next run",
+            v: [{ t: this.nextLabel(loop), s: loop.pending ? "warning strong" : "accent strong" }],
+          },
+          { k: "Interval", v: [{ t: `Every ${loop.intervalLabel}`, s: "code" }] },
+          { k: "Runs", v: this.runCount(loop) },
+          {
+            k: "When busy",
+            v: loop.mode === "defer" ? "defer (run once idle)" : "skip (wait next tick)",
+          },
+        ],
+      },
+    });
+
+    bodyNodes.push({
+      id: `${TSP_OV_ID}.detail.edits`,
+      k: "row",
+      p: { gap: "xs", align: "center" },
+      c: [
+        {
+          id: `${TSP_OV_ID}.btn.count`,
+          k: "button",
+          p: {
+            text: "Edit Runs",
+            size: "sm",
+            variant: "default",
+            keys: ["c"],
+            actions: { click: "edit-count" },
+          },
+        },
+        ...(this.actions.setInterval
+          ? [
+              {
+                id: `${TSP_OV_ID}.btn.interval`,
+                k: "button",
+                p: {
+                  text: "Edit Interval",
+                  size: "sm",
+                  variant: "default",
+                  keys: ["i"],
+                  actions: { click: "edit-interval" },
+                },
+              } satisfies TspNode,
+            ]
+          : []),
+        ...(this.actions.setPrompt
+          ? [
+              {
+                id: `${TSP_OV_ID}.btn.prompt`,
+                k: "button",
+                p: {
+                  text: "Edit Prompt",
+                  icon: "pen",
+                  size: "sm",
+                  variant: "default",
+                  keys: ["p"],
+                  actions: { click: "edit-prompt" },
+                },
+              } satisfies TspNode,
+            ]
+          : []),
+        {
+          id: `${TSP_OV_ID}.btn.mode`,
+          k: "button",
+          p: {
+            text: `Busy: ${loop.mode}`,
+            size: "sm",
+            variant: "quiet",
+            keys: ["m"],
+            actions: { click: "toggle-mode" },
+          },
+        },
+      ],
+    });
+
+    bodyNodes.push({
+      id: `${TSP_OV_ID}.detail.prompt`,
+      k: "col",
+      p: { role: "mpi.dlg.preview", gap: "xs" },
+      c: [
+        {
+          id: `${TSP_OV_ID}.detail.prompt.head`,
+          k: "text",
+          p: { role: "mpi.dlg.preview.head", text: "Prompt" },
+        },
+        {
+          id: `${TSP_OV_ID}.detail.prompt.text`,
+          k: "text",
+          p: { text: loop.prompt, wrap: "word", selectable: true },
+        },
+      ],
+    });
+
+    return {
+      id: TSP_OV_ID,
+      k: "overlay",
+      p: {
+        anchor: "center",
+        size: isNarrow ? "full" : "lg",
+        modal: true,
+        role: "mpi.dlg.sheet",
+        ...(isNarrow ? { mark: "narrow" } : {}),
+        icon: "repeat",
+        head: `Loop #${loop.id}`,
+        meta: loop.name,
+        end: TSP_CLOSE_ID,
+        foot: TSP_FOOT_ID,
+        actions: { outside: "close" },
+      },
+      c: [
+        {
+          id: TSP_CLOSE_ID,
+          k: "button",
+          p: {
+            icon: "x",
+            variant: "quiet",
+            size: "sm",
+            aria: "Close loops manager",
+            actions: { click: "close" },
+          },
+        },
+        ...bodyNodes,
+        {
+          id: TSP_FOOT_ID,
+          k: "row",
+          p: { role: "mpi.dlg.foot", gap: "sm", align: "center" },
+          c: [
+            {
+              id: `${TSP_OV_ID}.back`,
+              k: "button",
+              p: { text: "Back", variant: "quiet", keys: ["esc"], actions: { click: "back" } },
+            },
+            { id: `${TSP_OV_ID}.detail-sp`, k: "spacer", p: { size: "xs", grow: 1 } },
+            {
+              id: `${TSP_OV_ID}.detail.fire`,
+              k: "button",
+              p: {
+                text: "Fire Now",
+                icon: "play",
+                variant: "primary",
+                keys: ["f"],
+                actions: { click: "fire" },
+              },
+            },
+            {
+              id: `${TSP_OV_ID}.detail.remove`,
+              k: "button",
+              p: {
+                text: "Remove",
+                icon: "trash",
+                variant: "danger",
+                keys: ["x"],
+                actions: { click: "remove-arm" },
+              },
+            },
+          ],
+        },
+      ],
+    };
+  }
+
+  private renderConfirmCardTsp(question: string): TspNode {
+    return {
+      id: `${TSP_OV_ID}.confirm`,
+      k: "card",
+      p: {
+        tone: "warning",
+        icon: "warn",
+        head: question,
+        end: `${TSP_OV_ID}.confirm.btns`,
+      },
+      c: [
+        {
+          id: `${TSP_OV_ID}.confirm.btns`,
+          k: "row",
+          p: { gap: "xs", align: "center" },
+          c: [
+            {
+              id: `${TSP_OV_ID}.confirm.no`,
+              k: "button",
+              p: {
+                text: "Cancel",
+                size: "sm",
+                variant: "quiet",
+                actions: { click: "confirm-cancel" },
+              },
+            },
+            {
+              id: `${TSP_OV_ID}.confirm.yes`,
+              k: "button",
+              p: {
+                text: "Confirm",
+                size: "sm",
+                variant: "danger",
+                keys: ["y"],
+                actions: { click: "confirm-yes" },
+              },
+            },
+          ],
+        },
+      ],
+    };
+  }
+
+  handleTspEvent(event: TspEvent): boolean {
+    const id = typeof event.id === "string" ? event.id : "";
+
+    if (id === TSP_SEARCH_ID) {
+      if (event.ev === "focus") {
+        this.searchFocused = true;
+        this.queryCursor = this.query.length;
+        this.requestRender();
+        return true;
+      }
+      if (event.ev === "blur") {
+        this.searchFocused = false;
+        this.requestRender();
+        return true;
+      }
+      if (event.ev === "edit") {
+        const from = Math.max(0, Math.min(this.query.length, event.from ?? 0));
+        const to = Math.max(from, Math.min(this.query.length, event.to ?? from));
+        const inserted = typeof event.text === "string" ? event.text : "";
+        this.query = this.query.slice(0, from) + inserted + this.query.slice(to);
+        this.queryCursor =
+          typeof event.cursor === "number"
+            ? Math.max(0, Math.min(this.query.length, event.cursor))
+            : from + inserted.length;
+        this.searchFocused = true;
+        this.selectedIndex = 0;
+        this.requestRender();
+        return true;
+      }
+      if (event.ev === "action" && event.act === "clear") {
+        this.query = "";
+        this.queryCursor = 0;
+        this.selectedIndex = 0;
+        this.requestRender();
+        return true;
+      }
+      if (event.ev === "submit") {
+        const loop = this.selectedLoop();
+        if (loop) {
+          this.mode = "detail";
+          this.detailLoopId = loop.id;
+          this.promptScrollOffset = 0;
+          this.requestRender();
+        }
+        return true;
+      }
+      return false;
+    }
+
+    if (id === TSP_EDIT_INPUT_ID && this.detailEditor) {
+      if (event.ev === "edit") {
+        const cur = this.detailEditor.input.getValue();
+        const from = Math.max(0, Math.min(cur.length, event.from ?? 0));
+        const to = Math.max(from, Math.min(cur.length, event.to ?? from));
+        const inserted = typeof event.text === "string" ? event.text : "";
+        const next = cur.slice(0, from) + inserted + cur.slice(to);
+        this.detailEditor.input.setValue(next);
+        this.editCursor =
+          typeof event.cursor === "number"
+            ? Math.max(0, Math.min(next.length, event.cursor))
+            : from + inserted.length;
+        this.detailEditor.error = null;
+        this.requestRender();
+        return true;
+      }
+      if (event.ev === "action" && event.act === "clear") {
+        this.detailEditor.input.setValue("");
+        this.editCursor = 0;
+        this.detailEditor.error = null;
+        this.requestRender();
+        return true;
+      }
+      if (event.ev === "submit") {
+        this.detailEditor.input.onSubmit?.(this.detailEditor.input.getValue());
+        this.requestRender();
+        return true;
+      }
+      return false;
+    }
+
+    if (
+      id === TSP_TABLE_ID &&
+      (event.ev === "select" || event.ev === "activate") &&
+      typeof event.item === "string"
+    ) {
+      const idx = this.filteredLoops().findIndex((loop) => loop.id === event.item);
+      if (idx < 0) return false;
+      this.selectedIndex = idx;
+      if (event.ev === "activate") {
+        this.mode = "detail";
+        this.detailLoopId = event.item;
+        this.promptScrollOffset = 0;
+      }
+      this.requestRender();
+      return true;
+    }
+
+    if (event.ev === "action" && typeof event.act === "string") {
+      const activeLoop =
+        this.mode === "detail"
+          ? this.loops.find((entry) => entry.id === this.detailLoopId)
+          : this.selectedLoop();
+      switch (event.act) {
+        case "clear-filter": {
+          this.query = "";
+          this.queryCursor = 0;
+          this.searchFocused = false;
+          this.selectedIndex = 0;
+          this.requestRender();
+          return true;
+        }
+        case "inspect": {
+          if (activeLoop) {
+            this.mode = "detail";
+            this.detailLoopId = activeLoop.id;
+            this.promptScrollOffset = 0;
+            this.requestRender();
+          }
+          return true;
+        }
+        case "back": {
+          this.mode = "list";
+          this.detailEditor = null;
+          this.confirm = null;
+          this.requestRender();
+          return true;
+        }
+        case "fire": {
+          if (activeLoop) {
+            this.actions.fire(activeLoop.prompt);
+            this.done();
+          }
+          return true;
+        }
+        case "remove-arm": {
+          if (activeLoop) {
+            this.confirm = { kind: "remove", id: activeLoop.id, name: activeLoop.name };
+            this.requestRender();
+          }
+          return true;
+        }
+        case "cleanup-arm": {
+          if (this.loops.length > 0) {
+            this.confirm = { kind: "cleanup" };
+            this.requestRender();
+          }
+          return true;
+        }
+        case "confirm-cancel": {
+          this.confirm = null;
+          this.requestRender();
+          return true;
+        }
+        case "confirm-yes": {
+          const confirm = this.confirm;
+          this.confirm = null;
+          if (confirm?.kind === "remove") this.actions.remove(confirm.id);
+          else if (confirm?.kind === "cleanup") this.actions.clear();
+          this.refresh();
+          return true;
+        }
+        case "edit-count": {
+          if (activeLoop) this.beginCountEdit(activeLoop);
+          return true;
+        }
+        case "edit-interval": {
+          if (activeLoop && this.actions.setInterval) this.beginIntervalEdit(activeLoop);
+          return true;
+        }
+        case "edit-prompt": {
+          if (activeLoop && this.actions.setPrompt) this.beginPromptEdit(activeLoop);
+          return true;
+        }
+        case "edit-cancel": {
+          this.detailEditor = null;
+          this.requestRender();
+          return true;
+        }
+        case "edit-save": {
+          if (this.detailEditor) {
+            this.detailEditor.input.onSubmit?.(this.detailEditor.input.getValue());
+            this.requestRender();
+          }
+          return true;
+        }
+        case "toggle-mode": {
+          if (activeLoop) {
+            const nextMode = activeLoop.mode === "defer" ? "skip" : "defer";
+            this.actions.setMode(activeLoop.id, nextMode);
+            this.refresh();
+          }
+          return true;
+        }
+        case "close": {
+          this.done();
+          return true;
+        }
+      }
+    }
+
+    return false;
   }
 }
