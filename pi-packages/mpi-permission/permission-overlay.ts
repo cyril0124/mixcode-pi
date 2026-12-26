@@ -138,6 +138,7 @@ export function createPermissionOverlay(options: PermissionOverlayOptions): {
   let selected = 0;
   let input: NewRuleInput | null = null;
   let wizardCursor = 0;
+  let tspActive = false;
 
   function rows(): PermissionRow[] {
     return buildPermissionRows(drafts[layer]);
@@ -149,7 +150,19 @@ export function createPermissionOverlay(options: PermissionOverlayOptions): {
 
   function clampSelected(): void {
     const count = selectable(rows()).length;
-    selected = count === 0 ? 0 : Math.min(Math.max(0, selected), count - 1);
+    if (count === 0) {
+      selected = 0;
+      return;
+    }
+    const minIndex = tspActive && count > 1 ? 1 : 0;
+    selected = Math.min(Math.max(minIndex, selected), count - 1);
+  }
+
+  function switchLayer(delta: number): void {
+    layer =
+      LAYER_CYCLE[(LAYER_CYCLE.indexOf(layer) + delta + LAYER_CYCLE.length) % LAYER_CYCLE.length]!;
+    selected = tspActive && selectable(rows()).length > 1 ? 1 : 0;
+    clampSelected();
   }
 
   function keyCandidates(buffer: string): string[] {
@@ -186,6 +199,7 @@ export function createPermissionOverlay(options: PermissionOverlayOptions): {
     const current = selectable(rows())[selected];
     if (!current) return;
     if (current.kind === "layer") {
+      if (tspActive) return;
       layer = LAYER_CYCLE[(LAYER_CYCLE.indexOf(layer) + 1) % LAYER_CYCLE.length]!;
       clampSelected();
       return;
@@ -203,11 +217,14 @@ export function createPermissionOverlay(options: PermissionOverlayOptions): {
     }
   }
 
-  function setBuffer(next: string): void {
+  function setBuffer(next: string, nextCursor = next.length): void {
     if (!input) return;
-    wizardCursor = next.length;
-    if (input.step === "key") input = { step: "key", buffer: next, picked: 0 };
-    else if (input.step === "pattern") input = { step: "pattern", key: input.key, buffer: next };
+    wizardCursor = Math.max(0, Math.min(next.length, nextCursor));
+    if (input.step === "key") {
+      input = { step: "key", buffer: next, picked: next === input.buffer ? input.picked : 0 };
+    } else if (input.step === "pattern") {
+      input = { step: "pattern", key: input.key, buffer: next };
+    }
   }
 
   function advanceWizard(): void {
@@ -277,6 +294,7 @@ export function createPermissionOverlay(options: PermissionOverlayOptions): {
   }
 
   function renderTsp(context: { readonly cols: number; readonly rows: number }): TspNode {
+    tspActive = true;
     clampSelected();
     const isNarrow = context.cols < 84;
     const layerLabel = layer === "global" ? "Global" : layer === "project" ? "Project" : "Session";
@@ -729,7 +747,7 @@ export function createPermissionOverlay(options: PermissionOverlayOptions): {
                     k: "text",
                     p: {
                       role: "mpi.dlg.sub",
-                      text: "↑↓ select · Enter cycle allow/ask/deny · n new · d delete · Esc close",
+                      text: "↑↓ rules · ←→/Tab layer · Enter/Space cycle · n new · d delete · Esc close",
                       truncate: "end",
                       grow: 1,
                       min: { w: "0ch" },
@@ -798,11 +816,11 @@ export function createPermissionOverlay(options: PermissionOverlayOptions): {
         const to = Math.max(from, Math.min(cur.length, event.to ?? from));
         const inserted = typeof event.text === "string" ? event.text : "";
         const next = cur.slice(0, from) + inserted + cur.slice(to);
-        setBuffer(next);
-        wizardCursor =
+        const nextCursor =
           typeof event.cursor === "number"
             ? Math.max(0, Math.min(next.length, event.cursor))
             : from + inserted.length;
+        setBuffer(next, nextCursor);
         requestRender();
         return true;
       }
@@ -930,25 +948,17 @@ export function createPermissionOverlay(options: PermissionOverlayOptions): {
   function handleWizardInput(data: string): void {
     const wizard = input!;
     if (matchesKey(data, Key.escape) || matchesKey(data, Key.ctrl("c"))) {
-      // Step back one step; Esc on step 1 cancels the wizard.
-      input =
-        wizard.step === "key"
-          ? null
-          : wizard.step === "pattern"
-            ? { step: "key", buffer: wizard.key, picked: 0 }
-            : { step: "pattern", key: wizard.key, buffer: wizard.pattern };
-      requestRender();
+      stepWizardBack();
       return;
     }
     if (wizard.step === "action") {
       if (matchesKey(data, Key.enter)) {
-        input = null;
-        commitNewRule(wizard.key, wizard.pattern, wizard.action);
-        requestRender();
+        advanceWizard();
         return;
       }
       if (
         data === " " ||
+        matchesKey(data, Key.space) ||
         matchesKey(data, Key.left) ||
         matchesKey(data, Key.right) ||
         matchesKey(data, Key.up) ||
@@ -961,23 +971,7 @@ export function createPermissionOverlay(options: PermissionOverlayOptions): {
       return;
     }
     if (matchesKey(data, Key.enter)) {
-      if (wizard.step === "key") {
-        const picks = keyCandidates(wizard.buffer);
-        const chosen = (
-          picks.length > 0 ? (picks[wizard.picked] ?? picks[0]!) : wizard.buffer
-        ).trim();
-        if (!chosen) return;
-        if (RESERVED_RULE_KEYS.has(chosen)) {
-          options.onError?.(`${chosen} is a reserved key, not a rule target`);
-          return;
-        }
-        input = { step: "pattern", key: chosen, buffer: "*" };
-      } else {
-        const pattern = wizard.buffer.trim();
-        if (!pattern) return;
-        input = { step: "action", key: wizard.key, pattern, action: "ask" };
-      }
-      requestRender();
+      advanceWizard();
       return;
     }
     if (wizard.step === "key" && (matchesKey(data, Key.up) || matchesKey(data, Key.down))) {
@@ -989,15 +983,41 @@ export function createPermissionOverlay(options: PermissionOverlayOptions): {
       }
       return;
     }
+    if (matchesKey(data, Key.left)) {
+      wizardCursor = Math.max(0, wizardCursor - 1);
+      requestRender();
+      return;
+    }
+    if (matchesKey(data, Key.right)) {
+      wizardCursor = Math.min(wizard.buffer.length, wizardCursor + 1);
+      requestRender();
+      return;
+    }
+    if (matchesKey(data, Key.home)) {
+      wizardCursor = 0;
+      requestRender();
+      return;
+    }
+    if (matchesKey(data, Key.end)) {
+      wizardCursor = wizard.buffer.length;
+      requestRender();
+      return;
+    }
     if (matchesKey(data, Key.backspace)) {
-      if (wizard.buffer.length > 0) {
-        setBuffer([...wizard.buffer].slice(0, -1).join(""));
+      const cursor = Math.max(0, Math.min(wizard.buffer.length, wizardCursor));
+      if (cursor > 0) {
+        const before = [...wizard.buffer.slice(0, cursor)];
+        const removed = before.pop() ?? "";
+        const next = before.join("") + wizard.buffer.slice(cursor);
+        setBuffer(next, cursor - removed.length);
         requestRender();
       }
       return;
     }
     if (data.length > 0 && data.charCodeAt(0) >= 0x20 && data !== "\x7f") {
-      setBuffer(wizard.buffer + data);
+      const cursor = Math.max(0, Math.min(wizard.buffer.length, wizardCursor));
+      const next = wizard.buffer.slice(0, cursor) + data + wizard.buffer.slice(cursor);
+      setBuffer(next, cursor + data.length);
       requestRender();
     }
   }
@@ -1011,14 +1031,25 @@ export function createPermissionOverlay(options: PermissionOverlayOptions): {
       done();
       return;
     }
-    if (matchesKey(data, Key.enter) || data === " ") {
+    if (tspActive && (matchesKey(data, Key.left) || matchesKey(data, Key.shift("tab")))) {
+      switchLayer(-1);
+      requestRender();
+      return;
+    }
+    if (tspActive && (matchesKey(data, Key.right) || matchesKey(data, Key.tab))) {
+      switchLayer(1);
+      requestRender();
+      return;
+    }
+    if (matchesKey(data, Key.enter) || data === " " || matchesKey(data, Key.space)) {
       handleActivate();
       requestRender();
       return;
     }
     if (matchesKey(data, Key.up)) {
       clampSelected();
-      selected = Math.max(0, selected - 1);
+      const minIndex = tspActive && selectable(rows()).length > 1 ? 1 : 0;
+      selected = Math.max(minIndex, selected - 1);
       requestRender();
       return;
     }
@@ -1028,12 +1059,13 @@ export function createPermissionOverlay(options: PermissionOverlayOptions): {
       requestRender();
       return;
     }
-    if (data === "n") {
+    if (data === "n" || matchesKey(data, "n")) {
       input = { step: "key", buffer: "", picked: 0 };
+      wizardCursor = 0;
       requestRender();
       return;
     }
-    if (data === "d") {
+    if (data === "d" || matchesKey(data, "d")) {
       handleDelete();
       requestRender();
       return;
@@ -1103,6 +1135,7 @@ export function createPermissionOverlay(options: PermissionOverlayOptions): {
       return null;
     },
     render(width: number) {
+      tspActive = false;
       clampSelected();
       const list = rows();
       const bodyBudget = Math.max(6, options.getMaxVisible?.() ?? 12);

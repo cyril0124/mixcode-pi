@@ -36,6 +36,46 @@ const TSP_TABLE_ID = `${TSP_OV_ID}.table`;
 const TSP_ADD_INPUT_ID = `${TSP_OV_ID}.add-input`;
 const TSP_FOOT_ID = `${TSP_OV_ID}.foot`;
 
+interface TspAwareInput {
+  getValue(): string;
+  setValue(value: string): void;
+  getTspInputSnapshot?(): { readonly value: string; readonly cursor: number };
+  applyTspRangeEdit?(from: number, to: number, text: string, cursor?: number): boolean;
+  applyTspUndo?(): void;
+}
+
+function readInputSnapshot(input: Input): { readonly value: string; readonly cursor: number } {
+  const aware = input as unknown as TspAwareInput;
+  if (typeof aware.getTspInputSnapshot === "function") {
+    return aware.getTspInputSnapshot();
+  }
+  const value = input.getValue();
+  return { value, cursor: value.length };
+}
+
+function applyInputTspEdit(
+  input: Input,
+  from: number,
+  to: number,
+  inserted: string,
+  cursor?: number,
+): void {
+  const aware = input as unknown as TspAwareInput;
+  if (typeof aware.applyTspRangeEdit === "function") {
+    aware.applyTspRangeEdit(from, to, inserted, cursor);
+    return;
+  }
+  const cur = input.getValue();
+  const s = Math.max(0, Math.min(cur.length, from));
+  const e = Math.max(s, Math.min(cur.length, to));
+  input.setValue(cur.slice(0, s) + inserted + cur.slice(e));
+}
+
+function applyInputTspUndo(input: Input): void {
+  const aware = input as unknown as TspAwareInput;
+  aware.applyTspUndo?.();
+}
+
 type CronTheme = Pick<Theme, "fg" | "bg">;
 
 /** Top frame border row above the list search header and rows. */
@@ -85,7 +125,6 @@ export class CronManagementView implements Component {
   private busy = false;
   private searchFocused = false;
   private queryCursor = 0;
-  private addCursor = 0;
   private renderedRowJobIndex: Array<number | undefined> = [];
   private pressedListIndex: number | undefined;
 
@@ -226,6 +265,7 @@ export class CronManagementView implements Component {
   }
 
   private openDetail(jobId: string): void {
+    this.searchFocused = false;
     this.mode = "detail";
     this.detailJobId = jobId;
     this.promptScrollOffset = 0;
@@ -245,7 +285,6 @@ export class CronManagementView implements Component {
     };
     input.onSubmit = (value) => this.advanceAdd(value.trim());
     this.searchFocused = false;
-    this.addCursor = 0;
     this.adding = { step: "schedule", input, error: null };
     this.requestRender();
   }
@@ -263,7 +302,6 @@ export class CronManagementView implements Component {
       this.beginAdd();
       if (this.adding && prev) {
         this.adding.input.setValue(prev);
-        this.addCursor = prev.length;
         this.requestRender();
       }
       return;
@@ -277,7 +315,6 @@ export class CronManagementView implements Component {
     });
     state.input.focused = true;
     if (prevPrompt) state.input.setValue(prevPrompt);
-    this.addCursor = prevPrompt.length;
     state.input.onEscape = () => this.beginAdd();
     state.input.onSubmit = (v) => this.advanceAdd(v.trim());
     this.requestRender();
@@ -299,7 +336,6 @@ export class CronManagementView implements Component {
       state.schedule = value;
       state.error = null;
       state.step = "prompt";
-      this.addCursor = 0;
       state.input = new Input({
         prompt: "›  ",
         placeholder: "Text sent as a user message when the job fires.",
@@ -319,7 +355,6 @@ export class CronManagementView implements Component {
       state.prompt = value;
       state.error = null;
       state.step = "name";
-      this.addCursor = 0;
       state.input = new Input({
         prompt: "›  ",
         placeholder: "optional, blank uses the first words of the prompt",
@@ -362,6 +397,11 @@ export class CronManagementView implements Component {
   private handleAddInput(data: string): void {
     const state = this.adding;
     if (!state) return;
+    if (matchesKey(data, "ctrl+c")) {
+      this.adding = null;
+      this.requestRender();
+      return;
+    }
     state.input.handleInput(data);
     this.requestRender();
   }
@@ -387,6 +427,79 @@ export class CronManagementView implements Component {
   }
 
   private handleListInput(data: string): void {
+    if (this.searchFocused) {
+      if (matchesKey(data, "escape")) {
+        this.searchFocused = false;
+        this.requestRender();
+        return;
+      }
+      if (matchesKey(data, "ctrl+c")) {
+        this.done();
+        return;
+      }
+      if (matchesKey(data, "down") || matchesKey(data, "tab")) {
+        this.moveSelection(1);
+        return;
+      }
+      if (matchesKey(data, "up") || matchesKey(data, "shift+tab")) {
+        this.moveSelection(-1);
+        return;
+      }
+      if (matchesKey(data, "enter")) {
+        const job = this.selectedJob();
+        if (job) {
+          this.searchFocused = false;
+          this.openDetail(job.id);
+        }
+        return;
+      }
+      if (matchesKey(data, "left")) {
+        this.queryCursor = Math.max(0, this.queryCursor - 1);
+        this.requestRender();
+        return;
+      }
+      if (matchesKey(data, "right")) {
+        this.queryCursor = Math.min(this.query.length, this.queryCursor + 1);
+        this.requestRender();
+        return;
+      }
+      if (matchesKey(data, "home")) {
+        this.queryCursor = 0;
+        this.requestRender();
+        return;
+      }
+      if (matchesKey(data, "end")) {
+        this.queryCursor = this.query.length;
+        this.requestRender();
+        return;
+      }
+      if (matchesKey(data, "ctrl+u")) {
+        this.query = "";
+        this.queryCursor = 0;
+        this.selectedIndex = 0;
+        this.requestRender();
+        return;
+      }
+      if (matchesKey(data, "backspace") || data === "\u007f") {
+        if (this.queryCursor > 0) {
+          this.query =
+            this.query.slice(0, this.queryCursor - 1) + this.query.slice(this.queryCursor);
+          this.queryCursor -= 1;
+          this.selectedIndex = 0;
+          this.requestRender();
+        }
+        return;
+      }
+      if (data.length > 0 && !/[\x00-\x1f\x7f]/.test(data)) {
+        this.query =
+          this.query.slice(0, this.queryCursor) + data + this.query.slice(this.queryCursor);
+        this.queryCursor += data.length;
+        this.selectedIndex = 0;
+        this.requestRender();
+      }
+      return;
+    }
+
     if (matchesKey(data, "escape") || matchesKey(data, "q") || matchesKey(data, "ctrl+c")) {
       this.done();
       return;
@@ -440,18 +553,21 @@ export class CronManagementView implements Component {
     }
     if (matchesKey(data, "ctrl+u")) {
       this.query = "";
+      this.queryCursor = 0;
       this.selectedIndex = 0;
       this.requestRender();
       return;
     }
     if (matchesKey(data, "backspace") || data === "\u007f") {
       this.query = this.query.slice(0, -1);
+      this.queryCursor = this.query.length;
       this.selectedIndex = 0;
       this.requestRender();
       return;
     }
     if (data.length > 0 && !/[\x00-\x1f\x7f]/.test(data)) {
       this.query += data;
+      this.queryCursor = this.query.length;
       this.selectedIndex = 0;
       this.requestRender();
     }
@@ -818,7 +934,7 @@ export class CronManagementView implements Component {
   renderTsp(context: { readonly cols: number; readonly rows: number }): TspNode {
     const isNarrow = context.cols < 84;
     if (this.adding) return this.renderAddTsp(isNarrow);
-    if (this.mode === "detail") return this.renderDetailTsp(isNarrow);
+    if (this.mode === "detail") return this.renderDetailTsp(isNarrow, context.cols);
     return this.renderListTsp(isNarrow);
   }
 
@@ -1148,7 +1264,7 @@ export class CronManagementView implements Component {
     };
   }
 
-  private renderDetailTsp(isNarrow: boolean): TspNode {
+  private renderDetailTsp(isNarrow: boolean, cols: number): TspNode {
     const job = this.detailJob();
     if (!job) {
       this.mode = "list";
@@ -1198,6 +1314,25 @@ export class CronManagementView implements Component {
       },
     });
 
+    const wrapWidth = isNarrow ? Math.max(24, cols - 10) : 72;
+    const wrappedPrompt = wrapTextWithAnsi(job.prompt, wrapWidth);
+    const promptLines = wrappedPrompt.length > 0 ? wrappedPrompt : [""];
+    const promptRows = isNarrow ? 10 : 12;
+    this.detailPromptLineCount = promptLines.length;
+    this.detailPromptRows = promptRows;
+    this.promptScrollOffset = Math.min(
+      this.promptScrollOffset,
+      Math.max(0, promptLines.length - promptRows),
+    );
+    const visiblePrompt = promptLines.slice(
+      this.promptScrollOffset,
+      this.promptScrollOffset + promptRows,
+    );
+    const promptHead =
+      promptLines.length > promptRows
+        ? `Prompt · Lines ${this.promptScrollOffset + 1}-${this.promptScrollOffset + visiblePrompt.length}/${promptLines.length}`
+        : "Prompt";
+
     bodyNodes.push({
       id: `${TSP_OV_ID}.detail.prompt`,
       k: "col",
@@ -1206,12 +1341,16 @@ export class CronManagementView implements Component {
         {
           id: `${TSP_OV_ID}.detail.prompt.head`,
           k: "text",
-          p: { role: "mpi.dlg.preview.head", text: "Prompt" },
+          p: { role: "mpi.dlg.preview.head", text: promptHead },
         },
         {
           id: `${TSP_OV_ID}.detail.prompt.text`,
           k: "text",
-          p: { text: job.prompt, wrap: "word", selectable: true },
+          p: {
+            text: promptLines.length > promptRows ? visiblePrompt.join("\n") : job.prompt,
+            wrap: "word",
+            selectable: true,
+          },
         },
       ],
     });
@@ -1321,7 +1460,7 @@ export class CronManagementView implements Component {
       donePairs.push({ k: "Prompt", v: state.prompt });
     }
 
-    const currentValue = state.input.getValue();
+    const { value: currentValue, cursor: currentCursor } = readInputSnapshot(state.input);
     const bodyNodes: TspNode[] = [];
     if (donePairs.length > 0) {
       bodyNodes.push({
@@ -1343,7 +1482,7 @@ export class CronManagementView implements Component {
         clear: true,
         mono: state.step === "schedule",
         text: currentValue,
-        cursor: Math.max(0, Math.min(this.addCursor, currentValue.length)),
+        cursor: Math.max(0, Math.min(currentCursor, currentValue.length)),
         placeholder: placeholders[state.step],
         aria: stepTitles[state.step],
       },
@@ -1480,13 +1619,15 @@ export class CronManagementView implements Component {
         const from = Math.max(0, Math.min(this.query.length, event.from ?? 0));
         const to = Math.max(from, Math.min(this.query.length, event.to ?? from));
         const inserted = typeof event.text === "string" ? event.text : "";
-        this.query = this.query.slice(0, from) + inserted + this.query.slice(to);
+        const nextQuery = this.query.slice(0, from) + inserted + this.query.slice(to);
+        const changed = nextQuery !== this.query;
+        this.query = nextQuery;
         this.queryCursor =
           typeof event.cursor === "number"
             ? Math.max(0, Math.min(this.query.length, event.cursor))
             : from + inserted.length;
         this.searchFocused = true;
-        this.selectedIndex = 0;
+        if (changed) this.selectedIndex = 0;
         this.requestRender();
         return true;
       }
@@ -1499,7 +1640,10 @@ export class CronManagementView implements Component {
       }
       if (event.ev === "submit") {
         const job = this.selectedJob();
-        if (job) this.openDetail(job.id);
+        if (job) {
+          this.searchFocused = false;
+          this.openDetail(job.id);
+        }
         return true;
       }
       return false;
@@ -1507,23 +1651,26 @@ export class CronManagementView implements Component {
 
     if (id === TSP_ADD_INPUT_ID && this.adding) {
       if (event.ev === "edit") {
-        const cur = this.adding.input.getValue();
-        const from = Math.max(0, Math.min(cur.length, event.from ?? 0));
-        const to = Math.max(from, Math.min(cur.length, event.to ?? from));
         const inserted = typeof event.text === "string" ? event.text : "";
-        const next = cur.slice(0, from) + inserted + cur.slice(to);
-        this.adding.input.setValue(next);
-        this.addCursor =
-          typeof event.cursor === "number"
-            ? Math.max(0, Math.min(next.length, event.cursor))
-            : from + inserted.length;
+        applyInputTspEdit(
+          this.adding.input,
+          event.from ?? 0,
+          event.to ?? event.from ?? 0,
+          inserted,
+          event.cursor,
+        );
+        this.adding.error = null;
+        this.requestRender();
+        return true;
+      }
+      if (event.ev === "undo") {
+        applyInputTspUndo(this.adding.input);
         this.adding.error = null;
         this.requestRender();
         return true;
       }
       if (event.ev === "action" && event.act === "clear") {
         this.adding.input.setValue("");
-        this.addCursor = 0;
         this.adding.error = null;
         this.requestRender();
         return true;

@@ -116,4 +116,87 @@ describe("mpi-loop native TSP", () => {
     expect(view.handleTspEvent({ ev: "action", id: "mpi.loop.ov.close", act: "close" })).toBe(true);
     expect(closed).toBe(true);
   });
+
+  test("focused search avoids hotkey hijacking, inline editor syncs cursor, and detail scrolls", () => {
+    const longPrompt = Array.from({ length: 24 }, (_, i) => `loop-line-${i + 1}`).join("\n");
+    const loops: LoopViewEntry[] = [
+      {
+        id: "1",
+        name: "fix-ci",
+        prompt: longPrompt,
+        intervalLabel: "5m",
+        fireCount: 1,
+        maxFireCount: 5,
+        nextRunAt: Date.now() + 60_000,
+        mode: "defer",
+        pending: false,
+      },
+    ];
+    let fired = 0;
+    let closed = false;
+    const view = new LoopManagementView(
+      mockTheme,
+      () => {},
+      () => {
+        closed = true;
+      },
+      () => 30,
+      {
+        getLoops: () => loops,
+        fire: () => {
+          fired++;
+        },
+        setMode: () => {},
+        setMaxFireCount: () => {},
+        setInterval: () => {},
+        setPrompt: () => {},
+        remove: () => {},
+        clear: () => {},
+      },
+    );
+
+    const findNode = (root: TspNode, id: string): TspNode | undefined => {
+      let hit: TspNode | undefined;
+      walk(root, (n) => {
+        if (n.id === id) hit = n;
+      });
+      return hit;
+    };
+
+    // Focused search accepts f, x, c, q without triggering actions
+    expect(view.handleTspEvent({ ev: "focus", id: "mpi.loop.ov.search" })).toBe(true);
+    for (const ch of "fix") view.handleInput(ch);
+    expect(fired).toBe(0);
+    expect(closed).toBe(false);
+    let tree = view.renderTsp({ cols: 120, rows: 36 });
+    expect(findNode(tree, "mpi.loop.ov.search")?.p?.text).toBe("fix");
+    expect(findNode(tree, "mpi.loop.ov.search")?.p?.cursor).toBe(3);
+
+    // Esc blurs search without closing
+    view.handleInput("\x1b");
+    expect(closed).toBe(false);
+    expect(view.getTspFocusId()).toBeNull();
+
+    // Open detail, verify prompt scrolling, then inline interval editor cursor sync
+    view.handleInput("\r");
+    tree = view.renderTsp({ cols: 120, rows: 36 });
+    expect(findNode(tree, "mpi.loop.ov.detail.prompt.head")?.p?.text).toBe(
+      "Prompt · Lines 1-12/24",
+    );
+    view.handleInput("G");
+    tree = view.renderTsp({ cols: 120, rows: 36 });
+    expect(findNode(tree, "mpi.loop.ov.detail.prompt.head")?.p?.text).toBe(
+      "Prompt · Lines 13-24/24",
+    );
+    expect(String(findNode(tree, "mpi.loop.ov.detail.prompt.text")?.p?.text)).toContain(
+      "loop-line-24",
+    );
+
+    view.handleInput("i");
+    view.handleInput("\x7f");
+    view.handleInput("s");
+    tree = view.renderTsp({ cols: 120, rows: 36 });
+    expect(findNode(tree, "mpi.loop.ov.edit-input")?.p?.text).toBe("5s");
+    expect(findNode(tree, "mpi.loop.ov.edit-input")?.p?.cursor).toBe(2);
+  });
 });

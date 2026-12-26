@@ -47,6 +47,46 @@ const TSP_TABLE_ID = `${TSP_OV_ID}.table`;
 const TSP_EDIT_INPUT_ID = `${TSP_OV_ID}.edit-input`;
 const TSP_FOOT_ID = `${TSP_OV_ID}.foot`;
 
+interface TspAwareInput {
+  getValue(): string;
+  setValue(value: string): void;
+  getTspInputSnapshot?(): { readonly value: string; readonly cursor: number };
+  applyTspRangeEdit?(from: number, to: number, text: string, cursor?: number): boolean;
+  applyTspUndo?(): void;
+}
+
+function readInputSnapshot(input: Input): { readonly value: string; readonly cursor: number } {
+  const aware = input as unknown as TspAwareInput;
+  if (typeof aware.getTspInputSnapshot === "function") {
+    return aware.getTspInputSnapshot();
+  }
+  const value = input.getValue();
+  return { value, cursor: value.length };
+}
+
+function applyInputTspEdit(
+  input: Input,
+  from: number,
+  to: number,
+  inserted: string,
+  cursor?: number,
+): void {
+  const aware = input as unknown as TspAwareInput;
+  if (typeof aware.applyTspRangeEdit === "function") {
+    aware.applyTspRangeEdit(from, to, inserted, cursor);
+    return;
+  }
+  const cur = input.getValue();
+  const s = Math.max(0, Math.min(cur.length, from));
+  const e = Math.max(s, Math.min(cur.length, to));
+  input.setValue(cur.slice(0, s) + inserted + cur.slice(e));
+}
+
+function applyInputTspUndo(input: Input): void {
+  const aware = input as unknown as TspAwareInput;
+  aware.applyTspUndo?.();
+}
+
 /** Top frame border row above the list search header and rows. */
 const TOP_BORDER_ROWS = 1;
 
@@ -93,7 +133,6 @@ export class LoopManagementView implements Component {
   private confirm: ConfirmState | null = null;
   private searchFocused = false;
   private queryCursor = 0;
-  private editCursor = 0;
   private renderedRowLoopIndex: Array<number | undefined> = [];
   private pressedListIndex: number | undefined;
 
@@ -226,6 +265,82 @@ export class LoopManagementView implements Component {
   }
 
   private handleNormalInput(data: string): void {
+    if (this.searchFocused) {
+      if (matchesKey(data, "escape")) {
+        this.searchFocused = false;
+        this.requestRender();
+        return;
+      }
+      if (matchesKey(data, "ctrl+c")) {
+        this.done();
+        return;
+      }
+      if (matchesKey(data, "down") || matchesKey(data, "tab")) {
+        this.moveSelection(1);
+        return;
+      }
+      if (matchesKey(data, "up") || matchesKey(data, "shift+tab")) {
+        this.moveSelection(-1);
+        return;
+      }
+      if (matchesKey(data, "enter")) {
+        const loop = this.selectedLoop();
+        if (loop) {
+          this.searchFocused = false;
+          this.mode = "detail";
+          this.detailLoopId = loop.id;
+          this.promptScrollOffset = 0;
+          this.requestRender();
+        }
+        return;
+      }
+      if (matchesKey(data, "left")) {
+        this.queryCursor = Math.max(0, this.queryCursor - 1);
+        this.requestRender();
+        return;
+      }
+      if (matchesKey(data, "right")) {
+        this.queryCursor = Math.min(this.query.length, this.queryCursor + 1);
+        this.requestRender();
+        return;
+      }
+      if (matchesKey(data, "home")) {
+        this.queryCursor = 0;
+        this.requestRender();
+        return;
+      }
+      if (matchesKey(data, "end")) {
+        this.queryCursor = this.query.length;
+        this.requestRender();
+        return;
+      }
+      if (matchesKey(data, "ctrl+u")) {
+        this.query = "";
+        this.queryCursor = 0;
+        this.selectedIndex = 0;
+        this.requestRender();
+        return;
+      }
+      if (data === "\u007f" || matchesKey(data, "backspace")) {
+        if (this.queryCursor > 0) {
+          this.query =
+            this.query.slice(0, this.queryCursor - 1) + this.query.slice(this.queryCursor);
+          this.queryCursor -= 1;
+          this.selectedIndex = 0;
+          this.requestRender();
+        }
+        return;
+      }
+      if (data.length > 0 && !/[\x00-\x1f\x7f]/.test(data)) {
+        this.query =
+          this.query.slice(0, this.queryCursor) + data + this.query.slice(this.queryCursor);
+        this.queryCursor += data.length;
+        this.selectedIndex = 0;
+        this.requestRender();
+      }
+      return;
+    }
+
     if (matchesKey(data, "escape") || matchesKey(data, "q")) {
       this.done();
       return;
@@ -274,18 +389,21 @@ export class LoopManagementView implements Component {
     }
     if (matchesKey(data, "ctrl+u")) {
       this.query = "";
+      this.queryCursor = 0;
       this.selectedIndex = 0;
       this.requestRender();
       return;
     }
     if (data === "\u007f" || matchesKey(data, "backspace")) {
       this.query = this.query.slice(0, -1);
+      this.queryCursor = this.query.length;
       this.selectedIndex = 0;
       this.requestRender();
       return;
     }
     if (data.length > 0 && !/[\x00-\x1f\x7f]/.test(data)) {
       this.query += data;
+      this.queryCursor = this.query.length;
       this.selectedIndex = 0;
       this.requestRender();
     }
@@ -400,7 +518,6 @@ export class LoopManagementView implements Component {
       this.detailEditor = null;
       this.refresh();
     };
-    this.editCursor = 0;
     this.detailEditor = { kind: "count", input, error: null };
     this.requestRender();
   }
@@ -431,7 +548,6 @@ export class LoopManagementView implements Component {
       this.detailEditor = null;
       this.refresh();
     };
-    this.editCursor = loop.intervalLabel.length;
     this.detailEditor = { kind: "interval", input, error: null };
     this.requestRender();
   }
@@ -457,7 +573,6 @@ export class LoopManagementView implements Component {
       this.promptScrollOffset = 0;
       this.refresh();
     };
-    this.editCursor = flatPrompt.length;
     this.detailEditor = { kind: "prompt", input, error: null };
     this.requestRender();
   }
@@ -771,7 +886,7 @@ export class LoopManagementView implements Component {
 
   renderTsp(context: { readonly cols: number; readonly rows: number }): TspNode {
     const isNarrow = context.cols < 84;
-    if (this.mode === "detail") return this.renderDetailTsp(isNarrow);
+    if (this.mode === "detail") return this.renderDetailTsp(isNarrow, context.cols);
     return this.renderListTsp(isNarrow);
   }
 
@@ -1048,7 +1163,7 @@ export class LoopManagementView implements Component {
     };
   }
 
-  private renderDetailTsp(isNarrow: boolean): TspNode {
+  private renderDetailTsp(isNarrow: boolean, cols: number): TspNode {
     const loop = this.loops.find((entry) => entry.id === this.detailLoopId);
     if (!loop) {
       this.mode = "list";
@@ -1057,7 +1172,7 @@ export class LoopManagementView implements Component {
 
     if (this.detailEditor) {
       const { kind, input, error } = this.detailEditor;
-      const value = input.getValue();
+      const { value, cursor } = readInputSnapshot(input);
       const titleSuffix = kind === "count" ? "Runs" : kind === "interval" ? "Interval" : "Prompt";
       const label =
         kind === "count"
@@ -1126,7 +1241,7 @@ export class LoopManagementView implements Component {
               clear: true,
               mono: kind !== "prompt",
               text: value,
-              cursor: Math.max(0, Math.min(this.editCursor, value.length)),
+              cursor: Math.max(0, Math.min(cursor, value.length)),
               placeholder:
                 kind === "count"
                   ? "e.g. 5 or leave blank for unlimited"
@@ -1265,6 +1380,25 @@ export class LoopManagementView implements Component {
       ],
     });
 
+    const wrapWidth = isNarrow ? Math.max(24, cols - 10) : 72;
+    const wrappedPrompt = wrapTextWithAnsi(loop.prompt, wrapWidth);
+    const promptLines = wrappedPrompt.length > 0 ? wrappedPrompt : [""];
+    const promptRows = isNarrow ? 9 : 12;
+    this.detailPromptLineCount = promptLines.length;
+    this.detailPromptRows = promptRows;
+    this.promptScrollOffset = Math.min(
+      this.promptScrollOffset,
+      Math.max(0, promptLines.length - promptRows),
+    );
+    const visiblePrompt = promptLines.slice(
+      this.promptScrollOffset,
+      this.promptScrollOffset + promptRows,
+    );
+    const promptHead =
+      promptLines.length > promptRows
+        ? `Prompt · Lines ${this.promptScrollOffset + 1}-${this.promptScrollOffset + visiblePrompt.length}/${promptLines.length}`
+        : "Prompt";
+
     bodyNodes.push({
       id: `${TSP_OV_ID}.detail.prompt`,
       k: "col",
@@ -1273,12 +1407,16 @@ export class LoopManagementView implements Component {
         {
           id: `${TSP_OV_ID}.detail.prompt.head`,
           k: "text",
-          p: { role: "mpi.dlg.preview.head", text: "Prompt" },
+          p: { role: "mpi.dlg.preview.head", text: promptHead },
         },
         {
           id: `${TSP_OV_ID}.detail.prompt.text`,
           k: "text",
-          p: { text: loop.prompt, wrap: "word", selectable: true },
+          p: {
+            text: promptLines.length > promptRows ? visiblePrompt.join("\n") : loop.prompt,
+            wrap: "word",
+            selectable: true,
+          },
         },
       ],
     });
@@ -1413,13 +1551,15 @@ export class LoopManagementView implements Component {
         const from = Math.max(0, Math.min(this.query.length, event.from ?? 0));
         const to = Math.max(from, Math.min(this.query.length, event.to ?? from));
         const inserted = typeof event.text === "string" ? event.text : "";
-        this.query = this.query.slice(0, from) + inserted + this.query.slice(to);
+        const nextQuery = this.query.slice(0, from) + inserted + this.query.slice(to);
+        const changed = nextQuery !== this.query;
+        this.query = nextQuery;
         this.queryCursor =
           typeof event.cursor === "number"
             ? Math.max(0, Math.min(this.query.length, event.cursor))
             : from + inserted.length;
         this.searchFocused = true;
-        this.selectedIndex = 0;
+        if (changed) this.selectedIndex = 0;
         this.requestRender();
         return true;
       }
@@ -1433,6 +1573,7 @@ export class LoopManagementView implements Component {
       if (event.ev === "submit") {
         const loop = this.selectedLoop();
         if (loop) {
+          this.searchFocused = false;
           this.mode = "detail";
           this.detailLoopId = loop.id;
           this.promptScrollOffset = 0;
@@ -1445,23 +1586,26 @@ export class LoopManagementView implements Component {
 
     if (id === TSP_EDIT_INPUT_ID && this.detailEditor) {
       if (event.ev === "edit") {
-        const cur = this.detailEditor.input.getValue();
-        const from = Math.max(0, Math.min(cur.length, event.from ?? 0));
-        const to = Math.max(from, Math.min(cur.length, event.to ?? from));
         const inserted = typeof event.text === "string" ? event.text : "";
-        const next = cur.slice(0, from) + inserted + cur.slice(to);
-        this.detailEditor.input.setValue(next);
-        this.editCursor =
-          typeof event.cursor === "number"
-            ? Math.max(0, Math.min(next.length, event.cursor))
-            : from + inserted.length;
+        applyInputTspEdit(
+          this.detailEditor.input,
+          event.from ?? 0,
+          event.to ?? event.from ?? 0,
+          inserted,
+          event.cursor,
+        );
+        this.detailEditor.error = null;
+        this.requestRender();
+        return true;
+      }
+      if (event.ev === "undo") {
+        applyInputTspUndo(this.detailEditor.input);
         this.detailEditor.error = null;
         this.requestRender();
         return true;
       }
       if (event.ev === "action" && event.act === "clear") {
         this.detailEditor.input.setValue("");
-        this.editCursor = 0;
         this.detailEditor.error = null;
         this.requestRender();
         return true;
@@ -1483,6 +1627,7 @@ export class LoopManagementView implements Component {
       if (idx < 0) return false;
       this.selectedIndex = idx;
       if (event.ev === "activate") {
+        this.searchFocused = false;
         this.mode = "detail";
         this.detailLoopId = event.item;
         this.promptScrollOffset = 0;
@@ -1507,6 +1652,7 @@ export class LoopManagementView implements Component {
         }
         case "inspect": {
           if (activeLoop) {
+            this.searchFocused = false;
             this.mode = "detail";
             this.detailLoopId = activeLoop.id;
             this.promptScrollOffset = 0;

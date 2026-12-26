@@ -428,6 +428,7 @@ export function createPromptHistoryBrowserComponent(config: PromptHistoryBrowser
   };
   let closed = false;
   let filterCache: { items: PromptItem[]; query: string; result: FilterResult } | undefined;
+  let tspListRows: number | undefined;
 
   function finish(result: string | null): void {
     closed = true;
@@ -494,6 +495,7 @@ export function createPromptHistoryBrowserComponent(config: PromptHistoryBrowser
   }
 
   function maxVisibleRows(): number {
+    if (tspListRows !== undefined) return tspListRows;
     const searchRow = state.searching || state.query.length > 0 ? 1 : 0;
     const byTerminal = Math.max(3, tui.terminal.rows - CHROME_BASE - searchRow);
     const byRatio = Math.max(3, Math.floor(tui.terminal.rows * 0.6));
@@ -633,7 +635,7 @@ export function createPromptHistoryBrowserComponent(config: PromptHistoryBrowser
     if (browsing) return;
 
     if (matchesKey(data, Key.backspace)) {
-      if (state.query.length > 0) {
+      if (state.queryCursor > 0) {
         state.query =
           state.query.slice(0, state.queryCursor - 1) + state.query.slice(state.queryCursor);
         state.queryCursor -= 1;
@@ -655,6 +657,7 @@ export function createPromptHistoryBrowserComponent(config: PromptHistoryBrowser
 
   function renderTsp(context: TspRenderContext): TspNode {
     const isNarrow = context.cols < 84;
+    tspListRows = isNarrow ? 7 : 12;
     const scopes = availableScopes();
     const currentLoad = state.scope === "session" ? undefined : scopeLoads[state.scope];
     const pending = currentLoad !== undefined && currentLoad.kind !== "ready";
@@ -925,8 +928,8 @@ export function createPromptHistoryBrowserComponent(config: PromptHistoryBrowser
                 role: "mpi.dlg.sub",
                 text:
                   scopes.length > 1
-                    ? "↑↓/jk move · Enter insert · / search · Ctrl+G scope"
-                    : "↑↓/jk move · Enter insert · / search",
+                    ? "↑↓/jk move · ^D/U page · g/G top/end · / search · ^G scope · q close"
+                    : "↑↓/jk move · ^D/U page · g/G top/end · / search · q close",
                 truncate: "end",
                 grow: 1,
                 min: { w: "0ch" },
@@ -1040,13 +1043,15 @@ export function createPromptHistoryBrowserComponent(config: PromptHistoryBrowser
         const from = Math.max(0, Math.min(state.query.length, event.from ?? 0));
         const to = Math.max(from, Math.min(state.query.length, event.to ?? from));
         const inserted = typeof event.text === "string" ? event.text : "";
-        state.query = state.query.slice(0, from) + inserted + state.query.slice(to);
+        const nextQuery = state.query.slice(0, from) + inserted + state.query.slice(to);
+        const changed = nextQuery !== state.query;
+        state.query = nextQuery;
         state.queryCursor =
           typeof event.cursor === "number"
             ? Math.max(0, Math.min(state.query.length, event.cursor))
             : from + inserted.length;
         state.searching = true;
-        state.selectedIndex = 0;
+        if (changed) state.selectedIndex = 0;
         tui.requestRender();
         return true;
       }
@@ -1119,6 +1124,7 @@ export function createPromptHistoryBrowserComponent(config: PromptHistoryBrowser
 
   return {
     render(width: number): string[] {
+      tspListRows = undefined;
       const inner = Math.max(0, width - 2);
       const currentLoad = state.scope === "session" ? undefined : scopeLoads[state.scope];
       const pending = currentLoad !== undefined && currentLoad.kind !== "ready";

@@ -129,4 +129,81 @@ describe("mpi-cron native TSP", () => {
     expect(view.handleTspEvent({ ev: "action", id: "mpi.cron.ov.done", act: "close" })).toBe(true);
     expect(closed).toBe(true);
   });
+
+  test("focused search input accepts hotkey letters without hijacking, wizard syncs cursor, and detail scrolls", () => {
+    const longPrompt = Array.from({ length: 24 }, (_, i) => `cron-line-${i + 1}`).join("\n");
+    const jobs: CronJob[] = [{ ...sampleJobs[0]!, prompt: longPrompt }, { ...sampleJobs[1]! }];
+    let fired = 0;
+    let removed = 0;
+    let closed = false;
+    const view = new CronManagementView(
+      mockTheme,
+      () => {},
+      () => {
+        closed = true;
+      },
+      () => 30,
+      {
+        getJobs: () => jobs,
+        add: () => jobs[0]!,
+        setEnabled: () => {},
+        fireNow: () => {
+          fired++;
+        },
+        remove: () => {
+          removed++;
+        },
+        cleanup: () => 0,
+      },
+    );
+
+    const findNode = (root: TspNode, id: string): TspNode | undefined => {
+      let hit: TspNode | undefined;
+      walk(root, (n) => {
+        if (n.id === id) hit = n;
+      });
+      return hit;
+    };
+
+    // Focus search box and type letters that are list hotkeys (d, f, q, n, c)
+    expect(view.handleTspEvent({ ev: "focus", id: "mpi.cron.ov.search" })).toBe(true);
+    for (const ch of "deploy") view.handleInput(ch);
+    expect(fired).toBe(0);
+    expect(removed).toBe(0);
+    expect(closed).toBe(false);
+    let tree = view.renderTsp({ cols: 120, rows: 36 });
+    const search = findNode(tree, "mpi.cron.ov.search");
+    expect(search?.p?.text).toBe("deploy");
+    expect(search?.p?.cursor).toBe(6);
+
+    // Esc exits search focus without closing overlay
+    view.handleInput("\x1b");
+    expect(closed).toBe(false);
+    expect(view.getTspFocusId()).toBeNull();
+
+    // Wizard cursor stays in sync with PTY typing
+    view.handleInput("n");
+    for (const ch of "every 5m") view.handleInput(ch);
+    tree = view.renderTsp({ cols: 120, rows: 36 });
+    const addInput = findNode(tree, "mpi.cron.ov.add-input");
+    expect(addInput?.p?.text).toBe("every 5m");
+    expect(addInput?.p?.cursor).toBe(8);
+    view.handleInput("\x03"); // Ctrl+C cancels wizard
+    expect(view.getTspFocusId()).toBeNull();
+
+    // Detail prompt keyboard scrolling drives TSP prompt text window
+    view.handleInput("\r");
+    tree = view.renderTsp({ cols: 120, rows: 36 });
+    expect(findNode(tree, "mpi.cron.ov.detail.prompt.head")?.p?.text).toBe(
+      "Prompt · Lines 1-12/24",
+    );
+    view.handleInput("G");
+    tree = view.renderTsp({ cols: 120, rows: 36 });
+    expect(findNode(tree, "mpi.cron.ov.detail.prompt.head")?.p?.text).toBe(
+      "Prompt · Lines 13-24/24",
+    );
+    expect(String(findNode(tree, "mpi.cron.ov.detail.prompt.text")?.p?.text)).toContain(
+      "cron-line-24",
+    );
+  });
 });

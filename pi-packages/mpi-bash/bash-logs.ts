@@ -250,12 +250,17 @@ export class BashLogs implements Component {
     const runs = this.opts.list();
     this.syncSelection(runs);
     const isNarrow = context.cols < 84;
+    const logRows = isNarrow ? 11 : 16;
     const running = runs.filter((run) => !hasEnded(run)).length;
     const selected = runs.find((run) => run.id === this.selectedId);
-    const snapshot = this.log?.getTspSnapshot();
+    const snapshot = this.log?.getTspSnapshot(logRows);
     const confirmingKill = snapshot?.confirmingKill === true;
     const following = snapshot?.following === true;
     const lineCount = snapshot?.lineCount ?? 0;
+    const windowedScroll = !following && snapshot !== undefined && snapshot.lineCount > logRows;
+    const lineBadgeText = windowedScroll
+      ? `${snapshot.scroll + 1}-${snapshot.visibleEnd}/${snapshot.lineCount}`
+      : `${lineCount} ${lineCount === 1 ? "line" : "lines"}`;
 
     const bodyNodes: TspNode[] = [];
     if (runs.length === 0) {
@@ -324,7 +329,7 @@ export class BashLogs implements Component {
               id: `${TSP_OV_ID}.log-lines`,
               k: "badge",
               p: {
-                text: `${lineCount} ${lineCount === 1 ? "line" : "lines"}`,
+                text: lineBadgeText,
                 tone: "neutral",
               },
             },
@@ -389,9 +394,9 @@ export class BashLogs implements Component {
           id: `${TSP_OV_ID}.log`,
           k: "ansi",
           p: {
-            text: snapshot?.text || "(no output yet)",
+            text: (windowedScroll ? snapshot?.visibleText : snapshot?.text) || "(no output yet)",
             follow: following,
-            max: { h: isNarrow ? "11lines" : "16lines" },
+            max: { h: `${logRows}lines` },
           },
         });
       }
@@ -406,8 +411,8 @@ export class BashLogs implements Component {
               p: {
                 role: "mpi.dlg.sub",
                 text: snapshot?.killable
-                  ? "j/k jobs · J/K scroll · x stop · ^e editor · q close"
-                  : "j/k jobs · J/K scroll · ^e editor · q close",
+                  ? "j/k jobs · J/K ↑↓ scroll · g/G top/end · x stop · ^e/v editor · q close"
+                  : "j/k jobs · J/K ↑↓ scroll · g/G top/end · ^e/v editor · q close",
                 truncate: "end",
                 grow: 1,
                 min: { w: "0ch" },
@@ -440,6 +445,7 @@ export class BashLogs implements Component {
                 icon: "pen",
                 variant: "quiet",
                 keys: ["ctrl", "e"],
+                title: "Open log in $EDITOR (Ctrl+E or v)",
                 actions: { click: "open-editor" },
               },
             } satisfies TspNode,

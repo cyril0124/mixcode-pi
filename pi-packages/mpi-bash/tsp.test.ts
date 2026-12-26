@@ -127,4 +127,58 @@ describe("mpi-bash native TSP", () => {
     expect(view.handleTspEvent({ ev: "action", id: "mpi.bash.ov.done", act: "close" })).toBe(true);
     expect(closed).toBe(true);
   });
+
+  test("BashLogs keyboard scroll keys (K, g, G) drive the visible TSP log window", () => {
+    const runningJob: DetachedStart = {
+      id: 201,
+      command: "seq 1 30",
+      startedAt: Date.now() - 5000,
+      logPath: "/tmp/nonexistent-201.log",
+    };
+    const thirtyLines = Array.from({ length: 30 }, (_, i) => `line-${i + 1}`).join("\n");
+    const view = new BashLogs({
+      theme: mockTheme,
+      list: () => [runningJob],
+      requestRender: () => {},
+      done: () => {},
+      openExternal: () => {},
+      kill: () => {},
+      initialSelectedId: 201,
+      initialText: thirtyLines,
+      followMs: 0,
+    });
+
+    const findNode = (root: TspNode, id: string): TspNode | undefined => {
+      let hit: TspNode | undefined;
+      walk(root, (n) => {
+        if (n.id === id) hit = n;
+      });
+      return hit;
+    };
+
+    // Initial state follows tail
+    let tree = view.renderTsp({ cols: 120, rows: 36 });
+    expect(findNode(tree, "mpi.bash.ov.log")?.p?.follow).toBe(true);
+
+    // Shift+K scrolls up 1 line from the bottom (lines 14..29 of 30)
+    view.handleInput("K");
+    tree = view.renderTsp({ cols: 120, rows: 36 });
+    const afterUp = findNode(tree, "mpi.bash.ov.log");
+    expect(afterUp?.p?.follow).toBe(false);
+    expect(String(afterUp?.p?.text).startsWith("line-14\n")).toBe(true);
+    expect(String(afterUp?.p?.text).endsWith("line-29")).toBe(true);
+    expect(findNode(tree, "mpi.bash.ov.log-lines")?.p?.text).toBe("14-29/30");
+
+    // g jumps to top (lines 1..16)
+    view.handleInput("g");
+    tree = view.renderTsp({ cols: 120, rows: 36 });
+    const atTop = findNode(tree, "mpi.bash.ov.log");
+    expect(String(atTop?.p?.text).startsWith("line-1\n")).toBe(true);
+    expect(findNode(tree, "mpi.bash.ov.log-lines")?.p?.text).toBe("1-16/30");
+
+    // G re-enables live follow
+    view.handleInput("G");
+    tree = view.renderTsp({ cols: 120, rows: 36 });
+    expect(findNode(tree, "mpi.bash.ov.log")?.p?.follow).toBe(true);
+  });
 });

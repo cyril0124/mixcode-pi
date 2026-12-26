@@ -99,4 +99,48 @@ describe("mpi-prompt-history native TSP", () => {
     ).toBe(true);
     expect(inserted).toBe("First prompt");
   });
+
+  test("preserves selection on caret-only edit and guards backspace at cursor 0", () => {
+    const comp = createPromptHistoryBrowserComponent({
+      tui: { terminal: { columns: 120, rows: 36 }, requestRender: () => {} },
+      theme: mockTheme,
+      items: [{ text: "alpha one" }, { text: "alpha two" }, { text: "alpha three" }],
+      done: () => {},
+    });
+
+    comp.renderTsp({ cols: 120, rows: 36 });
+    comp.handleInput("/");
+    comp.handleInput("a");
+    comp.handleInput("l");
+    // Move selection to index 1
+    comp.handleInput("\x1b[B");
+    let tree = comp.renderTsp({ cols: 120, rows: 36 }) as unknown as AnyNode;
+    let listNode: AnyNode | undefined;
+    walk(tree, (n) => {
+      if (n.id === "mpi.ph.ov.list") listNode = n;
+    });
+    expect(listNode?.p?.selected).toBe("mpi.ph.ov.item.1");
+
+    // Caret-only edit (click / Home) moves cursor to 0 without resetting selectedIndex
+    expect(
+      comp.handleTspEvent({
+        ev: "edit",
+        id: "mpi.ph.ov.search",
+        from: 0,
+        to: 0,
+        text: "",
+        cursor: 0,
+      }),
+    ).toBe(true);
+    // Backspace at cursor 0 must not delete the trailing character
+    comp.handleInput("\x7f");
+    tree = comp.renderTsp({ cols: 120, rows: 36 }) as unknown as AnyNode;
+    let searchNode: AnyNode | undefined;
+    walk(tree, (n) => {
+      if (n.id === "mpi.ph.ov.list") listNode = n;
+      if (n.id === "mpi.ph.ov.search") searchNode = n;
+    });
+    expect(searchNode?.p?.text).toBe("al");
+    expect(listNode?.p?.selected).toBe("mpi.ph.ov.item.1");
+  });
 });

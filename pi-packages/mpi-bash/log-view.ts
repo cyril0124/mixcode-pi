@@ -88,6 +88,8 @@ export class LogView implements Component {
   private wrapped: { width: number; lines: LogRow[] } | undefined;
   /** Last rendered width, so a refresh can rewrap without waiting for a render. */
   private lastWidth: number | undefined;
+  /** Active TSP viewport height when rendered via `renderTsp`; undefined in TUI mode. */
+  private tspViewportRows: number | undefined;
 
   constructor(
     private readonly theme: LogViewTheme,
@@ -180,17 +182,29 @@ export class LogView implements Component {
   }
 
   /** Raw log text and viewer state for native TSP projection. */
-  getTspSnapshot(): {
+  getTspSnapshot(viewportRows = 16): {
     readonly text: string;
+    readonly visibleText: string;
+    readonly scroll: number;
+    readonly visibleEnd: number;
     readonly lineCount: number;
     readonly following: boolean;
     readonly confirmingKill: boolean;
     readonly killable: boolean;
   } {
+    this.tspViewportRows = viewportRows;
     const text = this.lines.join("\n");
+    const total = text.length === 0 ? 0 : this.lines.length;
+    const height = this.rows();
+    const bottom = Math.max(0, total - height);
+    this.scroll = this.following ? bottom : clamp(this.scroll, 0, bottom);
+    const visibleEnd = Math.min(total, this.scroll + height);
     return {
       text,
-      lineCount: text.length === 0 ? 0 : this.lines.length,
+      visibleText: total === 0 ? "" : this.lines.slice(this.scroll, visibleEnd).join("\n"),
+      scroll: this.scroll,
+      visibleEnd,
+      lineCount: total,
       following: this.following,
       confirmingKill: this.confirmingKill,
       killable: this.kill !== undefined,
@@ -229,6 +243,10 @@ export class LogView implements Component {
 
   /** Scroll the log pane; `keepFollowing` is for down/page, not up. */
   scrollBy(delta: number, keepFollowing = true): void {
+    if (this.following) {
+      const total = this.totalRows();
+      this.scroll = Math.max(0, total - this.rows());
+    }
     if (!keepFollowing) this.following = false;
     this.scrollTo(this.scroll + delta);
   }
@@ -244,6 +262,7 @@ export class LogView implements Component {
     range: string;
     following: boolean;
   } {
+    this.tspViewportRows = undefined;
     const gutter = String(this.lines.length).length;
     const textWidth = Math.max(4, width - gutter - 4);
     const rows = this.wrap(textWidth);
@@ -339,12 +358,16 @@ export class LogView implements Component {
   }
 
   private rows(): number {
-    return Math.max(3, this.getRows());
+    return Math.max(3, this.tspViewportRows ?? this.getRows());
+  }
+
+  private totalRows(): number {
+    if (this.tspViewportRows !== undefined) return this.lines.length;
+    return this.wrapped?.lines.length ?? this.lines.length;
   }
 
   private scrollTo(target: number): void {
-    const lines = this.wrapped?.lines.length ?? this.lines.length;
-    this.scroll = clamp(target, 0, Math.max(0, lines - this.rows()));
+    this.scroll = clamp(target, 0, Math.max(0, this.totalRows() - this.rows()));
   }
 
   /**
