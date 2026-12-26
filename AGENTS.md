@@ -29,11 +29,13 @@
 - Packages must not import or depend on one another. Reuse public Pi SDK APIs; product-specific behavior goes in packages while it stays host-independent. Host-only fixes belong in the fork's `mixcode/` areas.
 - Commands with arguments support `help`, `--help`, `-h`. Commands backed by user-edited JSON also provide `config` and a matching configuration skill. Validation errors are explicit, never fake success.
 - Interactive TUI views and overlays support vim keybindings alongside standard keys: `j`/`k` (or `Ctrl+J`/`Ctrl+K` when bare `j`/`k` are occupied, e.g. in text/filter inputs) and `h`/`l` for horizontal navigation where applicable, `Ctrl+D`/`Ctrl+U` and `Ctrl+F`/`Ctrl+B` to scroll, `g`/`G` for top/bottom, `/` for search/filter, and `q` alongside `Esc` to close or go back; keep bare letter keys disabled while editing text.
+- Any extension UI (overlays, widgets, tool renderers, custom messages) runs on both classic TUI and Tern Surface Protocol (TSP). Implement duck-typed `renderTsp` (plus `handleTspEvent` and `getTspFocusId` for interactive views) using local structural types with no MixCode-only runtime imports so pure Pi ignores them cleanly. Prefer native TSP semantic nodes over `rows` fallback, keep scrolling/focus/cursor/undo and TUI-vs-TSP viewport state aligned across wide and narrow/touch layouts, and wire every visible control to a real action.
 - Tests live beside each extension; shared fixtures still in use live in `test/helpers/`. Keep test-only helpers out of production exports and preserve real event, ordering and failure-path behavior.
 
 ## Verification
 
 - Run `bun run check` after integration changes: it builds the fork and binary, refreshes local SDK dependencies, then typechecks, lints and runs package tests. Focused: `bun test --isolate --timeout=60000 pi-packages/<pkg>/<file>.test.ts`.
 - Validate interactive behavior in an isolated tmux socket and capture a repeatable artifact. A successful boot alone never proves an extension works; exercise a command or tool.
+- For extensions with UI, add or update TSP tests (e.g. `pi-packages/<pkg>/tsp.test.ts` covering `renderTsp`, `handleTspEvent`, and `getTspFocusId`), and verify layout or styling changes with real `tern shot` renders (dark/light, desktop and `phone`) when `tern` is installed.
 - Keep existing tests when the behavior remains; never hide a product regression by skipping a test.
 - Keep formatting and dependency edits scoped. Root changes use `bun install`; fork changes follow its own `AGENTS.md`. No `git reset --hard`, force push or broad staging across concurrent working trees.
