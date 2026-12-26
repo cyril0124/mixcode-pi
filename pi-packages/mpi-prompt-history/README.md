@@ -97,3 +97,7 @@ Subagent prompts are not recorded. Subagents can inherit the history file paths 
 A missing file or missing `maxBytes` uses the default. Invalid JSON, a non-object root, an unknown key, or a `maxBytes` that is not a positive integer produces an error naming the configuration file.
 
 Use `/prompt-history config` or edit the file directly. This package's configuration is separate from `mixcode_settings.json` and `/settings`.
+
+## Tern TSP rendering
+
+The `/prompt-history` browser duck-types `renderTsp`, `handleTspEvent`, and `getTspFocusId` with no MixCode-only runtime imports. Inside Tern, it renders natively with live regex highlight search, scope switching (`Ctrl+G`), paged list navigation, mouse/touch controls, and dark/light sync; in plain terminals and upstream Pi, it stays standard TUI unchanged.

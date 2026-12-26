@@ -21,3 +21,11 @@
 每次模型请求限时 120 秒。旧回复、用户输入回显或 `Working` 文案都不会被误判为完成；报错、取消、截断或空回复均会令场景失败。预置对话要求每轮至少返回 5 行非空内容以确保对话高度超出视口，`tab-collab` 场景要求同伴标签显示完成标记（`✓ Reviewer`）、输出两条未完成的演示 TODO 标题且 `Lead` 回到空闲状态，`skill` 场景要求最终答复包含两条未完成的演示 TODO 标题，widget 场景要求侧栏或内联区域出现任务内容，标签页聚焦超时同样判为失败。
 
 录制完成、失败或收到 SIGINT / SIGTERM 时，脚本会终止自身拉起的进程组和专属 tmux server，再清理临时鉴权链接、会话和 cast 文件，不影响其他 tmux server 或源鉴权文件（SIGKILL 或机器故障除外）。只有全部请求场景都成功时，脚本才会写入成功时间戳。
+
+## Tern TSP GIF 录制
+
+`python3 scripts/record-tsp-gifs.py` 用于录制 3 个 Tern Surface Protocol（TSP）展示场景（`desktop`、`agents`、`mobile`），输出到 `assets/readme-tsp-<shot>.gif`（设置了 `MIXCODE_GIF_OUT_DIR` 时写入该目录）。可在命令末尾追加场景名按需录制，例如 `python3 scripts/record-tsp-gifs.py desktop mobile`。
+
+前置依赖：`python3`（含 Pillow / `PIL`）、`git` 以及 `PATH` 中的 `tern`（不需要 `ffmpeg`）。它复用同一份 `scripts/record-readme-gifs.local.json` 以及 `MIXCODE_GIF_PROVIDER`、`MIXCODE_GIF_MODEL`、`MIXCODE_GIF_SOURCE_AGENT_DIR`、`MIXCODE_GIF_OUT_DIR` 环境变量，默认通过 `./run.sh --version` 构建并使用 `dist/mpi`（可用 `MIXCODE_TSP_GIF_BIN` 覆盖）。
+
+为防止原生 TSP 选择器与浮层泄露私有中转名、真实模型 ID 或本机路径，脚本会启动本地 `127.0.0.1` 别名反代，将公开演示目录（`anthropic`/`openai`/`google`）双向改写为实际配置的上游模型；工作区运行在隔离的 `HOME/projects/demo-todo` 下，并裁去 Tern 外部工具栏（桌面 39 px、手机 52 px）。关键帧全部经过 `tern ctl tree` 文本脱敏门禁，只要画面出现任意私有 provider 名、上游模型 ID、系统用户名、`/tmp/` 路径或控制台警告就会直接失败，不写出脏 GIF。

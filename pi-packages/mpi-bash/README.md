@@ -252,6 +252,10 @@ The preview loads at most the last 200000 bytes. If it skipped earlier output, t
 
 `/bash-jobs` does not send log text to the model. History is per tab and lasts for the session.
 
+## Tern TSP rendering
+
+The background-jobs widget and `/bash-jobs` log overlay duck-type `renderTsp`, `handleTspEvent`, and `getTspFocusId` with no MixCode-only runtime imports. Inside Tern, they render as native TSP widgets and scrollable overlays (supporting tail follow, windowed scroll, mouse/touch actions, and dark/light sync); in plain terminals and upstream Pi, they stay standard TUI unchanged.
+
 ## Limits
 
 - A detached command is a process-group leader that outlives both the turn and `mpi` itself. Stop it with `kill -- -<pid>` (the pid in the handle); killing only that pid leaves the command's own children running.

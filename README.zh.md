@@ -22,6 +22,7 @@
 
 - **单文件安装。** `install.sh` 只在 `<prefix>/bin/` 安装一个可执行文件（默认名为 `mpi`）；Bun 和 Node/npm 仅在构建时需要，运行时无外部依赖。
 - **直接使用 fork 的多 Tab 工作区。** Tab、MixCode Home、会话、主题与批处理全部由锁定的 [Pi fork](vendor/pi) 原生提供，不再维护第二套宿主 UI。
+- **Tern 原生界面（TSP），覆盖桌面与手机端。** 普通终端默认走经典 TUI；在 Tern（含 Tern 内的 tmux 窗格与移动端）中自动握手升级为原生渲染界面，支持比例字体排版、深浅色实时同步、鼠标/触控点击、原生选择器与设置面板，以及手机端底部 Status Sheet 和全屏草稿编辑器。
 - **多标签页协作。** 支持 `@tab` 补全存活的同伴标签页并注入隐藏引用上下文，配合 `mpi status` / `mpi ctl` 跨 Tab 或跨实例通信，并提供 `/copy-session-info` 复制当前会话摘要。[详情](pi-packages/mpi-ctl/README.zh.md)。
 - **内置 26 个第一方扩展。** 单文件内嵌全部 `mpi-*` 扩展（同样兼容原生 [Pi](https://pi.dev)）、配套 Skill 以及 fork 的运行期文档与示例。
 - **Zen、Compact 与灵活挂件布局。** 可隐藏顶部 Tab 栏保留后台状态标记，或在窄屏下折叠顶栏、底栏与边框为单行输入框，也支持把扩展挂件放进对话流尾部或右侧分栏。
@@ -66,26 +67,46 @@ cd mixcode-pi
   <img src="assets/readme-tab-collab.gif" alt="Agent Tab 跨标签协作" width="900">
 </p>
 
-### 3. Pi 生态兼容与 26 个内置扩展
+### 3. Tern 原生界面（TSP）：桌面与手机触控
+
+在 Tern（含 Tern 内的 tmux 窗格）中启动时，`mpi` 会自动完成 Tern Surface Protocol（TSP）握手，无需额外配置即可从字符网格切换为原生界面：比例字体 Markdown 排版、折叠工具卡片、可点击的模型与思考档位胶囊、原生模型选择器 / 命令面板 / 设置面板，以及随系统实时切换的深浅色外观。在普通终端里则继续运行经典 TUI。
+
+<p align="center">
+  <img src="assets/readme-tsp-desktop.gif" alt="MixCode Pi Tern TSP 桌面端对话、原生选择器与深浅色同步" width="900">
+</p>
+
+多 Tab 标签栏与全屏 **Agents 总览页** 同样原生映射到 TSP：顶部彩色标签带实时运行动画，支持 `Ctrl+T` 模糊跳转、全局 Board 与上下文用量条以及结构化对话预览。
+
+<p align="center">
+  <img src="assets/readme-tsp-agents.gif" alt="MixCode Pi Tern TSP 多标签栏与 Agents 总览页" width="900">
+</p>
+
+在手机宽度视口（Tern 移动端远程连接）下，界面会自动切换为紧凑底栏，点击展开底部 **Status Sheet**，配合触控选择器、侧滑挂件抽屉与全屏 **Draft Editor** 完成输入与操作。内置扩展中已有 6 个（`mpi-ask-user-question`、`mpi-bash`、`mpi-cron`、`mpi-loop`、`mpi-permission`、`mpi-prompt-history`）通过鸭子类型 `renderTsp` 提供原生 TSP 浮层与挂件，其余 Pi 扩展自动回退渲染，无需修改即可使用。
+
+<p align="center">
+  <img src="assets/readme-tsp-mobile.gif" alt="MixCode Pi Tern TSP 手机端 Status Sheet、模型选择器与全屏草稿编辑器" width="360">
+</p>
+
+### 4. Pi 生态兼容与 26 个内置扩展
 
 可用 `mpi install` 或 `settings.json` 中的 `packages` 直接安装社区扩展（如 `npm:@tintinweb/pi-tasks`），也可直接使用内置的 26 个 `mpi-*` 扩展：
 
 - [`mpi-ask-user-question`](pi-packages/mpi-ask-user-question/README.zh.md)：结构化用户问答工具（`ask_user_question`），同时提供普通终端 TUI 与 Tern TSP 原生界面。
 - [`mpi-auto-rename`](pi-packages/mpi-auto-rename/README.zh.md)：根据上下文自动生成会话标题（`/auto-rename`）。
-- [`mpi-bash`](pi-packages/mpi-bash/README.zh.md)：长命令自动转入后台并在结束后通知，配套 `/bash-jobs` 查看日志。
+- [`mpi-bash`](pi-packages/mpi-bash/README.zh.md)：长命令自动转入后台并在结束后通知，配套 `/bash-jobs` 查看日志，支持 Tern TSP 原生挂件与日志浮层。
 - [`mpi-batch-skill`](pi-packages/mpi-batch-skill/README.zh.md)：编写与校验 Batch 脚本的内置技能（`$mpi-batch`、`/skill:mpi-batch`）。
 - [`mpi-codex-relay`](pi-packages/mpi-codex-relay/README.zh.md)：使用本地 Codex 凭据接入中转服务的 Codex 风格端点（`codex-relay` provider）。
 - [`mpi-command-router`](pi-packages/mpi-command-router/README.zh.md)：通过按次注入的 `PATH` 包装器，将指定 Bash 命令路由到自定义脚本或程序。
-- [`mpi-cron`](pi-packages/mpi-cron/README.zh.md)：按目录管理定时提示，附带编辑器停靠挂件（`cron` 工具、`/cron`）。
+- [`mpi-cron`](pi-packages/mpi-cron/README.zh.md)：按目录管理定时提示，附带编辑器停靠挂件（`cron` 工具、`/cron`），支持 Tern TSP 原生管理浮层与挂件。
 - [`mpi-ctl`](pi-packages/mpi-ctl/README.zh.md)：`@tab` 补全、隐藏引用上下文、内置 `mpi-ctl` 协作技能（`mpi status` / `mpi ctl`）及 `/copy-session-info`。
 - [`mpi-diff-viewer`](pi-packages/mpi-diff-viewer/README.zh.md)：终端 Diff 查看器，支持行级批注与结构化跟进提示（`/diff`）。
 - [`mpi-fzf`](pi-packages/mpi-fzf/README.zh.md)：用 `/fzf` 在光标处插入文件或目录的相对路径。
 - [`mpi-goal`](pi-packages/mpi-goal/README.zh.md)：长任务目标追踪，支持渐进式工具加载与执行预算。
 - [`mpi-herdr-report`](pi-packages/mpi-herdr-report/README.zh.md)：向 Herdr 窗格上报运行、空闲与阻塞状态（`HERDR_ENV=1`）。
-- [`mpi-loop`](pi-packages/mpi-loop/README.zh.md)：周期性重复调度提示词，支持冲突策略（`/loop 5m /review`）。
+- [`mpi-loop`](pi-packages/mpi-loop/README.zh.md)：周期性重复调度提示词，支持冲突策略（`/loop 5m /review`），支持 Tern TSP 原生管理浮层与挂件。
 - [`mpi-model-attach`](pi-packages/mpi-model-attach/README.zh.md)：按当前模型增删 Skill 并加载额外扩展（`/model-attach`）。
-- [`mpi-permission`](pi-packages/mpi-permission/README.zh.md)：细粒度 `allow` / `ask` / `deny` 工具调用权限规则（`/permission`）。
-- [`mpi-prompt-history`](pi-packages/mpi-prompt-history/README.zh.md)：提示词历史记录与交互浏览器，正则搜索实时高亮匹配文本（`/prompt-history`，`Ctrl+G` 切换范围）。
+- [`mpi-permission`](pi-packages/mpi-permission/README.zh.md)：细粒度 `allow` / `ask` / `deny` 工具调用权限规则（`/permission`），支持 Tern TSP 原生规则管理界面。
+- [`mpi-prompt-history`](pi-packages/mpi-prompt-history/README.zh.md)：提示词历史记录与交互浏览器，正则搜索实时高亮匹配文本（`/prompt-history`，`Ctrl+G` 切换范围），支持 Tern TSP 原生浏览器界面。
 - [`mpi-session-sync`](pi-packages/mpi-session-sync/README.zh.md)：轮询当前会话文件的外部写入，支持手动重载或定时自动同步（`/session-sync`）。
 - [`mpi-skill-refs`](pi-packages/mpi-skill-refs/README.zh.md)：行内 `$skill` 模糊补全与提示词展开。
 - [`mpi-subagent-watchdog`](pi-packages/mpi-subagent-watchdog/README.zh.md)：后台子代理连续 5 分钟没有活动时提醒主代理，不会自动停止任务。
@@ -101,7 +122,7 @@ cd mixcode-pi
   <img src="assets/readme-right-widget.gif" alt="扩展侧栏" width="900">
 </p>
 
-### 4. 内联、停靠与右侧分栏挂件
+### 5. 内联、停靠与右侧分栏挂件
 
 扩展挂件默认渲染在对话流尾部（随滚动移出或回到视野），可通过 `/toggle-inline-widgets` 按标签页切回输入框上方固定停靠，或用 `/widgets` 折叠与展开。空输入框按 `Right` 可将所有挂件切到可调宽度的右侧分栏。详见[内联挂件](vendor/pi/docs/inline-widgets.zh.md)、[挂件布局与侧边栏](vendor/pi/docs/widget-layout.zh.md)。
 
@@ -109,7 +130,7 @@ cd mixcode-pi
   <img src="assets/readme-inline-widget.gif" alt="内联挂件模式" width="900">
 </p>
 
-### 5. Vim 模式对话浏览
+### 6. Vim 模式对话浏览
 
 将全屏对话流切为只读模态视图：`j`/`k` 滚动、`Ctrl+U` / `Ctrl+D` 翻页、`gg`/`G` 跳至首尾，`Right` / `Shift+Right` 配合右下角 `User Messages` 预览面板在用户提问间跳转。使用 `/vim` 或空队列时连按 `Ctrl+U`、`u` 进入，`q` 退出。详见 [Vim 模式](vendor/pi/docs/vim-mode.zh.md)。
 
@@ -117,7 +138,7 @@ cd mixcode-pi
   <img src="assets/readme-vim.gif" alt="Vim 模式" width="900">
 </p>
 
-### 6. Zen 专注模式与后台状态标记
+### 7. Zen 专注模式与后台状态标记
 
 `/toggle-zen-mode` 隐藏顶部 Tab 栏。后台非空闲标签会在顶部分割线左侧显示紧凑状态标记（`⠋ ⠙ ⠹` 运行、`?` 等待输入、`✓` 完成未读、`×` 报错），隐藏 Tab 栏后仍可用 `Ctrl+T` 切换标签。详见 [Zen 模式](vendor/pi/docs/zen-mode.zh.md)。
 
@@ -125,7 +146,7 @@ cd mixcode-pi
   <img src="assets/readme-zen.gif" alt="Zen 模式" width="900">
 </p>
 
-### 7. Compact 紧凑模式
+### 8. Compact 紧凑模式
 
 在窄屏或分屏终端下用 `/toggle-compact-mode` 腾出更多对话区行数。该模式隐藏顶部 Tab 栏、输入坞底栏、用户消息时间戳和输入框边框，将输入框收成无边框单行左侧竖条（`▎`）；末行右侧空白区依次展示运行状态、后台标签标记、短模型名、上下文进度条与模式徽标，随着草稿变长按优先级自动让位。切换标签页时会弹出简短 Toast 提示当前焦点标签。
 
@@ -133,7 +154,7 @@ cd mixcode-pi
   <img src="assets/readme-compact.gif" alt="Compact 紧凑模式" width="900">
 </p>
 
-### 8. 行内 Skill 引用与补全
+### 9. 行内 Skill 引用与补全
 
 在输入框中键入 `$` 即可模糊补全项目、全局及已安装包提供的 Skill，提交时自动展开对应说明。设置 `MPI_PROJECT_SKILLS_ONLY=1`（以及 `MIXCODE_PROJECT_SKILLS_ONLY=1` 限制 `$` 扫描）可将 Skill 范围锁定在当前工作目录内。详见 [`mpi-skill-refs`](pi-packages/mpi-skill-refs/README.zh.md)、[Skill 隔离](vendor/pi/docs/skill-isolation.zh.md)。
 
@@ -141,7 +162,7 @@ cd mixcode-pi
   <img src="assets/readme-skill.gif" alt="Skill 引用" width="900">
 </p>
 
-### 9. 命令面板
+### 10. 命令面板
 
 按 `Ctrl+P` 模糊检索并执行内置命令、扩展命令、Skill 命令和提示词模板，执行完毕后保留输入框原有草稿。详见[命令面板与退出确认](vendor/pi/docs/command-palette.zh.md)。
 
@@ -149,7 +170,7 @@ cd mixcode-pi
   <img src="assets/readme-command-palette.gif" alt="Command Palette" width="900">
 </p>
 
-### 10. Batch 批量自动化
+### 11. Batch 批量自动化
 
 用一个 Lua 或 TypeScript 脚本批量打开多个 Agent Tab，各自指定工作目录、模型、思考档位以及单条或多轮 `prompts`。在交互界面内执行 `/batch script.ts -- <args>`，或通过命令行 `mpi --batch script.ts -- <args>` 启动。先用 `--batch-dry-run` 打印执行计划并校验，不启动 TUI 也不写状态：
 

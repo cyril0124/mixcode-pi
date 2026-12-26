@@ -22,6 +22,7 @@ A **multi-tab**, terminal-native AI coding agent powered by the pinned [Pi fork]
 
 - **Single standalone executable.** `install.sh` installs one executable (named `mpi` by default) in `<prefix>/bin/`; Bun and Node/npm are build-only prerequisites, not runtime dependencies.
 - **Fork-native multi-tab workspace.** Tabs, MixCode Home, sessions, themes, and batch execution run directly in the pinned [Pi fork](vendor/pi) rather than a separate UI layer.
+- **Tern Native UI (TSP) for desktop & mobile.** Runs classic TUI in any terminal and automatically upgrades inside Tern (including tmux panes in Tern and mobile viewports) to native GPU-rendered surfaces: proportional typography, dark/light theme sync, clickable composer pills, native pickers/preferences, Agents Board, and touch-friendly mobile Status Sheet and fullscreen Draft Editor.
 - **Agent Tab collaboration.** `@tab` mentions autocomplete live peer tabs and inject hidden reference context paired with `mpi status` / `mpi ctl`, plus `/copy-session-info` to copy the current session summary. [Details](pi-packages/mpi-ctl/README.md).
 - **26 built-in extensions.** Embeds first-party `mpi-*` packages (also usable on plain [Pi](https://pi.dev)), their bundled skills, and the fork's runtime docs and examples.
 - **Zen, compact & inline widget modes.** Hide the tab bar while keeping live peer status markers on the top rule, collapse all chrome into a single-row borderless bar for narrow terminals, or render widgets inline in the chat tail or right-hand side panel.
@@ -66,26 +67,46 @@ Tabs communicate within the same `mpi` instance or across instances without stea
   <img src="assets/readme-tab-collab.gif" alt="Agent Tab collaboration with @tab and mpi ctl" width="900">
 </p>
 
-### 3. Full Pi ecosystem & 26 built-in extensions
+### 3. Tern Native UI (TSP) — desktop & mobile
+
+Inside Tern (including tmux panes inside Tern), `mpi` detects Tern Surface Protocol (TSP) at startup with zero configuration and upgrades from the ANSI grid to native surfaces: proportional chat typography, syntax-highlighted tool folds, clickable model/thinking pills, native Model Picker / Command Palette / Settings sheets, and live dark/light appearance sync. In plain terminals it stays classic TUI unchanged.
+
+<p align="center">
+  <img src="assets/readme-tsp-desktop.gif" alt="MixCode Pi Tern TSP desktop chat, native pickers, and dark/light sync" width="900">
+</p>
+
+Multi-tab navigation and the full-pane **Agents** board also render natively in TSP, with live tab spinners, fuzzy Tab Jump (`Ctrl+T`), stacked Board and Usage meters, and structured conversation previews.
+
+<p align="center">
+  <img src="assets/readme-tsp-agents.gif" alt="MixCode Pi Tern TSP multi-tab bar and Agents board" width="900">
+</p>
+
+On phone-width viewports (Tern mobile / remote), the layout switches automatically to a compact status bar with a tappable bottom **Status Sheet**, touch-sized pickers, a slide-over widget drawer, and a fullscreen **Draft Editor** sheet. Six built-in packages (`mpi-ask-user-question`, `mpi-bash`, `mpi-cron`, `mpi-loop`, `mpi-permission`, `mpi-prompt-history`) ship native TSP overlays and widgets via duck-typed `renderTsp`, while all other Pi extensions keep working through automatic fallback.
+
+<p align="center">
+  <img src="assets/readme-tsp-mobile.gif" alt="MixCode Pi Tern TSP mobile touch Status Sheet, Model Picker, and Draft Editor" width="360">
+</p>
+
+### 4. Full Pi ecosystem & 26 built-in extensions
 
 Install community Pi packages directly through `mpi install` or `settings.json` (`packages`, e.g. `npm:@tintinweb/pi-tasks`), or use the 26 embedded `mpi-*` packages:
 
 - [`mpi-ask-user-question`](pi-packages/mpi-ask-user-question/README.md): Structured user questionnaire tool (`ask_user_question`) with native TUI and Tern TSP rendering.
 - [`mpi-auto-rename`](pi-packages/mpi-auto-rename/README.md): Context-derived session titles (`/auto-rename`).
-- [`mpi-bash`](pi-packages/mpi-bash/README.md): Foreground window that auto-detaches long commands to the background with completion notices, and `/bash-jobs`.
+- [`mpi-bash`](pi-packages/mpi-bash/README.md): Foreground window that auto-detaches long commands to the background with completion notices, `/bash-jobs`, and native Tern TSP widget/log overlay.
 - [`mpi-batch-skill`](pi-packages/mpi-batch-skill/README.md): Bundled skill for authoring and validating batch scripts (`$mpi-batch`, `/skill:mpi-batch`).
 - [`mpi-codex-relay`](pi-packages/mpi-codex-relay/README.md): Adds the `codex-relay` provider for a relay's Codex-style endpoint using local Codex credentials.
 - [`mpi-command-router`](pi-packages/mpi-command-router/README.md): Routes selected Bash command names to configured executables or scripts through per-call `PATH` wrappers.
-- [`mpi-cron`](pi-packages/mpi-cron/README.md): Per-directory scheduled prompts with an editor dock widget (`cron` tool, `/cron`).
+- [`mpi-cron`](pi-packages/mpi-cron/README.md): Per-directory scheduled prompts with an editor dock widget (`cron` tool, `/cron`) and native Tern TSP management overlay/widget.
 - [`mpi-ctl`](pi-packages/mpi-ctl/README.md): `@tab` peer autocomplete, hidden reference context, built-in `mpi-ctl` skill (`mpi status` / `mpi ctl`), and `/copy-session-info`.
 - [`mpi-diff-viewer`](pi-packages/mpi-diff-viewer/README.md): In-terminal visual diff viewer with line-level review comments and structured follow-up prompts (`/diff`).
 - [`mpi-fzf`](pi-packages/mpi-fzf/README.md): Interactive path picker that inserts a relative file or directory path at the cursor (`/fzf`).
 - [`mpi-goal`](pi-packages/mpi-goal/README.md): Long-running goal tracking with progressive tool disclosure and execution budgets.
 - [`mpi-herdr-report`](pi-packages/mpi-herdr-report/README.md): Real-time pane status reporting to Herdr (`HERDR_ENV=1`).
-- [`mpi-loop`](pi-packages/mpi-loop/README.md): Recurring prompt scheduling with conflict handling (`/loop 5m /review`).
+- [`mpi-loop`](pi-packages/mpi-loop/README.md): Recurring prompt scheduling with conflict handling (`/loop 5m /review`) and native Tern TSP management overlay/widget.
 - [`mpi-model-attach`](pi-packages/mpi-model-attach/README.md): Add or remove skills and load extra extensions per model (`/model-attach`).
-- [`mpi-permission`](pi-packages/mpi-permission/README.md): Fine-grained `allow` / `ask` / `deny` tool execution permission rules (`/permission`).
-- [`mpi-prompt-history`](pi-packages/mpi-prompt-history/README.md): Prompt recall log and interactive browser with highlighted regex search (`/prompt-history`, `Ctrl+G` cycles scope).
+- [`mpi-permission`](pi-packages/mpi-permission/README.md): Fine-grained `allow` / `ask` / `deny` tool execution permission rules (`/permission`) with native Tern TSP rule editor.
+- [`mpi-prompt-history`](pi-packages/mpi-prompt-history/README.md): Prompt recall log and interactive browser with highlighted regex search (`/prompt-history`, `Ctrl+G` cycles scope) and native Tern TSP browser.
 - [`mpi-session-sync`](pi-packages/mpi-session-sync/README.md): Polls the active session file for external writes and reloads on demand or on a timer (`/session-sync`).
 - [`mpi-skill-refs`](pi-packages/mpi-skill-refs/README.md): Inline `$skill` autocomplete and prompt expansion.
 - [`mpi-subagent-watchdog`](pi-packages/mpi-subagent-watchdog/README.md): Alerts the parent after five minutes of background subagent inactivity without stopping the task.
@@ -101,7 +122,7 @@ Install community Pi packages directly through `mpi install` or `settings.json` 
   <img src="assets/readme-right-widget.gif" alt="Extension side panel" width="900">
 </p>
 
-### 4. Inline, docked & side-panel widgets
+### 5. Inline, docked & side-panel widgets
 
 Extension widgets render inline at the tail of the chat by default so they scroll naturally with the conversation, or switch to the fixed editor dock per tab with `/toggle-inline-widgets` (and collapse/expand with `/widgets`). Press `Right` on an empty composer to open all widgets in the resizable right-hand side panel. Reference: [Inline Widgets](vendor/pi/docs/inline-widgets.md), [Widget Layout](vendor/pi/docs/widget-layout.md).
 
@@ -109,7 +130,7 @@ Extension widgets render inline at the tail of the chat by default so they scrol
   <img src="assets/readme-inline-widget.gif" alt="Inline widgets mode" width="900">
 </p>
 
-### 5. Vim navigation
+### 6. Vim navigation
 
 Turn the fullscreen transcript into a modal reading surface: scroll with `j`/`k`, page with `Ctrl+U` / `Ctrl+D`, jump to top/bottom with `gg`/`G`, and step between user messages with `Right` / `Shift+Right` and the `User Messages` preview panel. Enter with `/vim` or empty-queue `Ctrl+U` then `u`; leave with `q`. Reference: [Vim Mode](vendor/pi/docs/vim-mode.md).
 
@@ -117,7 +138,7 @@ Turn the fullscreen transcript into a modal reading surface: scroll with `j`/`k`
   <img src="assets/readme-vim.gif" alt="Vim mode" width="900">
 </p>
 
-### 6. Zen mode & ambient status
+### 7. Zen mode & ambient status
 
 Hide the tab bar with `/toggle-zen-mode`. Non-focused agents that are working, waiting, finished, or errored report compact markers (`⠋ ⠙ ⠹`, `?`, `✓`, `×`) left-anchored on the top separator, while `Ctrl+T` still switches tabs. Reference: [Zen Mode](vendor/pi/docs/zen-mode.md).
 
@@ -125,7 +146,7 @@ Hide the tab bar with `/toggle-zen-mode`. Non-focused agents that are working, w
   <img src="assets/readme-zen.gif" alt="Zen mode" width="900">
 </p>
 
-### 7. Compact mode
+### 8. Compact mode
 
 Maximize transcript rows on narrow or split terminals with `/toggle-compact-mode`. It hides the tab bar, dock footer, message send clocks, and editor borders, turning the composer into a borderless one-row bar (`▎`) with a right-aligned status strip (working status, background-tab markers, short model name, context meter, and mode badges) that yields in priority order as your draft grows. Switching tabs shows a brief toast naming the focused tab.
 
@@ -133,7 +154,7 @@ Maximize transcript rows on narrow or split terminals with `/toggle-compact-mode
   <img src="assets/readme-compact.gif" alt="Compact mode" width="900">
 </p>
 
-### 8. In-prompt skill references & autocomplete
+### 9. In-prompt skill references & autocomplete
 
 Type `$` anywhere in the composer to fuzzy-complete project, global, and installed package skills and embed their instructions into the prompt payload. Set `MPI_PROJECT_SKILLS_ONLY=1` (and `MIXCODE_PROJECT_SKILLS_ONLY=1` for `$` scanning) to restrict sessions to project-local skills. Reference: [`mpi-skill-refs`](pi-packages/mpi-skill-refs/README.md), [Skill Isolation](vendor/pi/docs/skill-isolation.md).
 
@@ -141,7 +162,7 @@ Type `$` anywhere in the composer to fuzzy-complete project, global, and install
   <img src="assets/readme-skill.gif" alt="Skill references" width="900">
 </p>
 
-### 9. Command palette
+### 10. Command palette
 
 Press `Ctrl+P` to fuzzy search and execute built-in slash commands, extension commands, skill commands, and prompt templates without losing your current input draft. Reference: [Command Palette and Quit Confirmation](vendor/pi/docs/command-palette.md).
 
@@ -149,7 +170,7 @@ Press `Ctrl+P` to fuzzy search and execute built-in slash commands, extension co
   <img src="assets/readme-command-palette.gif" alt="Command palette" width="900">
 </p>
 
-### 10. Batch automation
+### 11. Batch automation
 
 Open a fleet of agent tabs from one Lua or TypeScript script, with per-tab workdir, model, thinking level, and ordered `prompts`. Run inside a live TUI with `/batch script.ts -- <args>`, or from the CLI with `mpi --batch script.ts -- <args>`. Validate plans without opening the TUI via `--batch-dry-run`:
 

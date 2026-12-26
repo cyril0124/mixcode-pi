@@ -169,6 +169,10 @@ session · session (in-memory)
 
 Global 与 Project 的编辑立即写入对应文件；项目未受信任时 Project 层编辑被拒绝。Session 编辑仅存内存。
 
+## Tern TSP 原生界面
+
+`/permission` 管理浮层通过鸭子类型实现 `renderTsp`、`handleTspEvent` 与 `getTspFocusId`，不引入 MixCode 专属运行时依赖。在 Tern 中自动渲染为原生规则编辑器（支持 Global / Project / Session 分层标签、动作徽章、三步新建向导、鼠标/触控操作与深浅色同步）；在普通终端和纯上游 Pi 中保持原样 TUI。
+
 ## 限制
 
 - 不支持按子代理定制规则集；子代理会话加载同样的配置文件，且因无 UI，`ask` 视为拦截。

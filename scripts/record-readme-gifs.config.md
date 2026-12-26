@@ -21,3 +21,11 @@ The `agents`, `vim`, `compact`, `inline-widget`, and `skill` shots load `scripts
 Each model request has a 120-second deadline. Old completions, user-message echoes, and `Working` text cannot complete a request. Errors, cancellation, truncated or empty answers fail the shot. Chat seeding requires at least 5 non-empty lines per turn so the transcript overflows the viewport; `tab-collab` requires peer completion (`✓ Reviewer`), both open demo TODO titles, and `Lead` returning to idle; the `skill` shot requires both open demo TODO titles in the completed answer. Widget shots require task content, and an agent-focus timeout fails the scenario.
 
 On completion, failure, SIGINT, or SIGTERM, the recorder stops its child process groups and its own tmux servers, then removes temporary authentication links, sessions, and casts. Other tmux servers and the source authentication files are not deleted. SIGKILL and machine failure cannot run this cleanup. A scenario timeout fails the shot; the recorder writes the success stamp only after all requested shots succeed.
+
+## Tern TSP GIF recorder
+
+`python3 scripts/record-tsp-gifs.py` records the three Tern Surface Protocol (TSP) showcase GIFs (`desktop`, `agents`, `mobile`) into `assets/readme-tsp-<shot>.gif` (or `MIXCODE_GIF_OUT_DIR`). Append shot names to run a subset, e.g. `python3 scripts/record-tsp-gifs.py desktop mobile`.
+
+Prerequisites: `python3` with Pillow (`PIL`), `git`, and `tern` on `PATH` (no `ffmpeg` required). It shares `scripts/record-readme-gifs.local.json`, `MIXCODE_GIF_PROVIDER`, `MIXCODE_GIF_MODEL`, `MIXCODE_GIF_SOURCE_AGENT_DIR`, and `MIXCODE_GIF_OUT_DIR`, and builds/uses `dist/mpi` via `./run.sh --version` (override with `MIXCODE_TSP_GIF_BIN`).
+
+To avoid leaking private provider names, model IDs, or local paths in native TSP pickers and sheets, each run starts a local `127.0.0.1` alias proxy that rewrites public demo model IDs (`anthropic`/`openai`/`google`) to the configured upstream model on requests and back on SSE responses, runs inside an isolated `HOME/projects/demo-todo` workspace, crops Tern's outer window chrome (39 px desktop, 52 px mobile), and runs a per-frame `tern ctl tree` sanitization gate that fails the shot if any private provider name, upstream model ID, OS username, `/tmp/` path, or console warning appears on screen.

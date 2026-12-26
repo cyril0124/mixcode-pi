@@ -83,3 +83,7 @@ Remove and clear confirmations replace the footer while keeping the current task
 | `f` (details) | Fire the loop immediately |
 | `x` (details) | Remove the loop |
 | `Left` / `Escape` (details) | Return to the loop list |
+
+## Tern TSP rendering
+
+The `/loop` management overlay and dock widget duck-type `renderTsp`, `handleTspEvent`, and `getTspFocusId` with no MixCode-only runtime imports. Inside Tern, they render natively with live search, inline editing, scrollable prompt details, mouse/touch controls, and dark/light sync; in plain terminals and upstream Pi, they stay standard TUI unchanged.

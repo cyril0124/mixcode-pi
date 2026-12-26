@@ -178,3 +178,22 @@ screen, mid=key interaction, last=story end (e.g. multi-tab last frame must show
 - Never `pkill -f` a pattern that also appears in your own command line (self-kill).
 - Verified GIFs are committed assets; if re-recording changes nothing behavioral, keep the
   previous GIF rather than churning.
+
+## Tern TSP GIFs (`tern serve` + `tern ctl`)
+
+Classic TUI shots stay on `asciinema + agg`; native Tern TSP shots (`assets/readme-tsp-*.gif`)
+are recorded headless through `scripts/record-tsp-gifs.py` (requires `tern` and Pillow, no `ffmpeg`).
+
+```sh
+python3 scripts/record-tsp-gifs.py                  # all 3 TSP shots: desktop, agents, mobile
+python3 scripts/record-tsp-gifs.py desktop mobile   # subset
+MIXCODE_GIF_OUT_DIR=/tmp/tsp-check python3 scripts/record-tsp-gifs.py desktop
+```
+
+- Shares `scripts/record-readme-gifs.local.json` and `MIXCODE_GIF_*` env vars; defaults to `dist/mpi`
+  (`MIXCODE_TSP_GIF_BIN` overrides).
+- Runs a local `127.0.0.1` model-alias proxy (rewriting request + SSE response `model` fields) so
+  native TSP Model Pickers and Agents Board never expose private provider or model names.
+- Enforces a per-frame `tern ctl tree` sanitization gate (rejects private provider IDs, upstream
+  model ID, OS username, `/tmp/`, `codex-relay`, `external update`, `console.warn`, `Model mismatch`)
+  and non-blank frame checks before writing each GIF.

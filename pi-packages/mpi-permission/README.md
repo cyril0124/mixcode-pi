@@ -169,6 +169,10 @@ Bare `/permission` opens the editor:
 
 Global and Project edits persist to their files immediately; Project edits are rejected while the project is untrusted. Session edits stay in memory.
 
+## Tern TSP rendering
+
+The `/permission` overlay duck-types `renderTsp`, `handleTspEvent`, and `getTspFocusId` with no MixCode-only runtime imports. Inside Tern, it renders as a native rule editor with Global/Project/Session layer tabs, action badges, a three-step new-rule wizard, mouse/touch actions, and dark/light sync; in plain terminals and upstream Pi, it stays standard TUI unchanged.
+
 ## Limits
 
 - No per-subagent rule sets; subagent sessions load the same config files and, having no UI, treat `ask` as block.

@@ -91,6 +91,10 @@ Every action returns the same data as `details` and `structuredContent`, with a 
 
 Inside the create wizard, `Enter` confirms the field and `Esc` returns to the previous field. In the list view, clicking a row selects it, clicking the selected row opens its detail view, and scrolling the mouse wheel moves selection or scrolls the prompt in detail view.
 
+## Tern TSP rendering
+
+The `/cron` management overlay, dock widget, and `cron` tool cards duck-type `renderTsp`, `handleTspEvent`, and `getTspFocusId` with no MixCode-only runtime imports. Inside Tern, they render natively with filter search, inline create wizard, scrollable prompt detail, mouse/touch controls, and dark/light sync; in plain terminals and upstream Pi, they stay standard TUI unchanged.
+
 ## Related
 
 - Built-in package folders: [pi-packages](../).

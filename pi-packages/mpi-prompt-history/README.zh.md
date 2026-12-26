@@ -97,3 +97,7 @@ Workdir 和 Global 在首次切入时加载，读取期间显示加载提示。W
 文件缺失或未写 `maxBytes` 时使用默认值。非法 JSON、根不是对象、未知键或 `maxBytes` 不是正整数，都会产生包含配置文件路径的错误。
 
 使用 `/prompt-history config` 或直接编辑文件。本包的配置独立于 `mixcode_settings.json` 和 `/settings`。
+
+## Tern TSP 原生界面
+
+`/prompt-history` 浏览器通过鸭子类型实现 `renderTsp`、`handleTspEvent` 与 `getTspFocusId`，不引入 MixCode 专属运行时依赖。在 Tern 中自动渲染为原生浏览器（支持实时正则高亮搜索、`Ctrl+G` 范围切换、分页浏览、鼠标/触控操作与深浅色同步）；在普通终端和纯上游 Pi 中保持原样 TUI。

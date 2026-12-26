@@ -83,3 +83,7 @@ MixCode 内置的定时循环 Prompt 执行引擎，支持时间间隔调度、�
 | `f`（详情页） | 立即执行当前任务 |
 | `x`（详情页） | 删除当前任务 |
 | `Left` / `Escape`（详情页） | 返回任务列表 |
+
+## Tern TSP 原生界面
+
+`/loop` 管理浮层与底部挂件通过鸭子类型实现 `renderTsp`、`handleTspEvent` 与 `getTspFocusId`，不引入 MixCode 专属运行时依赖。在 Tern 中自动渲染为原生界面（支持实时搜索、行内编辑、可滚动详情、鼠标/触控操作与深浅色同步）；在普通终端和纯上游 Pi 中保持原样 TUI。
