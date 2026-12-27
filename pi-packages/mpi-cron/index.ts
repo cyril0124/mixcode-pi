@@ -23,8 +23,8 @@ import { CronManagementView } from "./cron-management-view.js";
 import {
   CRON_WIDGET_ID,
   CronWidgetComponent,
+  nextWidgetRefreshMs,
   type TspNode,
-  WIDGET_REFRESH_MS,
 } from "./cron-widget.js";
 import { type CronHub, getCronHub, isJobVisibleToSession } from "./hub.js";
 import { CronStore } from "./storage.js";
@@ -123,10 +123,11 @@ interface TabState {
   context: ExtensionContext;
   /** Latest job snapshot, so a repaint needs no await. */
   jobs: CronJob[];
-  timer?: ReturnType<typeof setInterval>;
+  timer?: ReturnType<typeof setTimeout>;
   mountedWidget?: CronWidgetComponent;
   mountedTui?: TUI;
   overlayOpen?: boolean;
+  activeView?: CronManagementView;
   onSelectJob: (jobId: string | undefined) => void;
 }
 
@@ -181,7 +182,11 @@ export default function mpiCron(pi: ExtensionAPI) {
 
   const teardownSession = (sessionId: string): void => {
     const tab = tabs.get(sessionId);
-    if (tab) tab.overlayOpen = false;
+    if (tab) {
+      tab.overlayOpen = false;
+      tab.activeView?.dispose();
+      tab.activeView = undefined;
+    }
     stopWidget(tab);
     tabs.delete(sessionId);
     markerWriters().delete(sessionId);
@@ -200,16 +205,20 @@ export default function mpiCron(pi: ExtensionAPI) {
     const ownerId = isSubagentSession(ctx) ? undefined : sessionId;
     const tab = tabs.get(sessionId);
     if (tab) tab.overlayOpen = true;
+    let view: CronManagementView | undefined;
     try {
       if (tab) tab.jobs = await cronHub.refresh();
       await ctx.ui.custom<void>(
-        (tui, theme, _keybindings, done) =>
-          new CronManagementView(
+        (tui, theme, _keybindings, done) => {
+          view = new CronManagementView(
             theme,
             () => tui.requestRender(),
             () => {
               // Clear synchronously so a click right after close is not dropped before the promise settles.
-              if (tab) tab.overlayOpen = false;
+              if (tab) {
+                tab.overlayOpen = false;
+                if (tab.activeView === view) tab.activeView = undefined;
+              }
               done(undefined);
             },
             () => Math.floor(tui.terminal.rows * 0.8),
@@ -242,7 +251,10 @@ export default function mpiCron(pi: ExtensionAPI) {
               },
             },
             initialJobId,
-          ),
+          );
+          if (tab) tab.activeView = view;
+          return view;
+        },
         {
           overlay: true,
           overlayOptions: { anchor: "center", width: "80%", maxHeight: "80%", margin: 1 },
@@ -251,7 +263,11 @@ export default function mpiCron(pi: ExtensionAPI) {
       // The overlay mutated the store; republish a fresh snapshot for the widget.
       await refreshTabs(cronHub);
     } finally {
-      if (tab) tab.overlayOpen = false;
+      view?.dispose();
+      if (tab) {
+        if (tab.activeView === view) tab.activeView = undefined;
+        tab.overlayOpen = false;
+      }
     }
   };
 
@@ -360,6 +376,7 @@ export default function mpiCron(pi: ExtensionAPI) {
         refresh: () => {
           tab.jobs = cronHub.cachedJobs();
           renderWidget(tab);
+          tab.activeView?.refreshExternal();
         },
       },
     };
@@ -442,15 +459,21 @@ function renderWidget(tab: TabState): void {
         { placement: "belowEditor" },
       );
     }
-    // The relative-time column has to advance while the session sits quiet.
-    tab.timer ??= setInterval(() => {
-      try {
-        renderWidget(tab);
-      } catch {
-        stopWidget(tab);
-      }
-    }, WIDGET_REFRESH_MS);
-    tab.timer.unref?.();
+    // Reschedule dynamically so sub-hour countdowns advance every second even
+    // when the host has no other animations ticking (such as Tern TSP).
+    stopWidget(tab);
+    const delayMs = nextWidgetRefreshMs(jobs, Date.now());
+    if (delayMs !== null) {
+      tab.timer = setTimeout(() => {
+        tab.timer = undefined;
+        try {
+          renderWidget(tab);
+        } catch {
+          stopWidget(tab);
+        }
+      }, delayMs);
+      tab.timer.unref?.();
+    }
   } catch {
     // A replaced session leaves a stale context behind; stop repainting and let
     // the next session_start register a fresh widget.
@@ -466,6 +489,6 @@ function resetWidgetMount(tab: TabState): void {
 
 function stopWidget(tab: TabState | undefined): void {
   if (!tab?.timer) return;
-  clearInterval(tab.timer);
+  clearTimeout(tab.timer);
   tab.timer = undefined;
 }

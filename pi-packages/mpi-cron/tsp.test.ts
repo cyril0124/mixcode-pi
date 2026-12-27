@@ -1,7 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { CronManagementView } from "./cron-management-view.js";
-import { CronWidgetComponent, type TspNode } from "./cron-widget.js";
+import {
+  CronWidgetComponent,
+  LIVE_REFRESH_MS,
+  nextCronRefreshMs,
+  nextWidgetRefreshMs,
+  type TspNode,
+  WIDGET_REFRESH_MS,
+} from "./cron-widget.js";
 import type { CronJob } from "./types.js";
 
 const mockTheme = {
@@ -205,5 +212,103 @@ describe("mpi-cron native TSP", () => {
     expect(String(findNode(tree, "mpi.cron.ov.detail.prompt.text")?.p?.text)).toContain(
       "cron-line-24",
     );
+    view.dispose();
+  });
+
+  test("nextCronRefreshMs ticks every second under 1h, backs off above 1h, and stops when idle", () => {
+    const now = 1_700_000_000_000;
+    const base: CronJob = {
+      id: "j1",
+      name: "job",
+      prompt: "ping",
+      schedule: { kind: "interval", intervalMs: 300_000, source: "every 5m" },
+      enabled: true,
+      runCount: 0,
+      createdAt: now - 60_000,
+    };
+
+    // Sub-hour nextRun displays seconds -> 1s tick
+    expect(nextCronRefreshMs([{ ...base, nextRun: now + 90_000 }], now)).toBe(LIVE_REFRESH_MS);
+    // Just above 1h (1h00m05s) -> waits 5s until crossing the minute/hour boundary
+    expect(nextCronRefreshMs([{ ...base, nextRun: now + 3_605_000 }], now)).toBe(5_000);
+    // Well above 1h -> caps at WIDGET_REFRESH_MS
+    expect(nextCronRefreshMs([{ ...base, nextRun: now + 3_645_000 }], now)).toBe(WIDGET_REFRESH_MS);
+    // Paused or already due with no lastRun included -> no timer needed
+    expect(nextCronRefreshMs([{ ...base, enabled: false, nextRun: now + 30_000 }], now)).toBeNull();
+    expect(nextCronRefreshMs([{ ...base, nextRun: now - 5_000 }], now)).toBeNull();
+    // Management view includes lastRun age -> 1s tick when lastRun < 1h even if paused
+    expect(
+      nextCronRefreshMs([{ ...base, enabled: false, lastRun: now - 15_000 }], now, {
+        includeLastRun: true,
+      }),
+    ).toBe(LIVE_REFRESH_MS);
+    // Widget only inspects visible jobs (top 6)
+    expect(nextWidgetRefreshMs([{ ...base, nextRun: now + 45_000 }], now)).toBe(LIVE_REFRESH_MS);
+  });
+
+  test("CronManagementView requests live TSP repaints, syncs external updates, and stops on dispose", async () => {
+    const now = Date.now();
+    const jobs: CronJob[] = [
+      {
+        id: "live-1",
+        name: "live-check",
+        prompt: "check status",
+        schedule: { kind: "interval", intervalMs: 300_000, source: "every 5m" },
+        enabled: true,
+        runCount: 1,
+        nextRun: now + 65_000,
+        lastRun: now - 10_000,
+        lastStatus: "ok",
+        createdAt: now - 60_000,
+      },
+    ];
+    let renders = 0;
+    const view = new CronManagementView(
+      mockTheme,
+      () => {
+        renders++;
+      },
+      () => {},
+      () => 30,
+      {
+        getJobs: () => jobs,
+        add: () => jobs[0]!,
+        setEnabled: () => {},
+        fireNow: () => {},
+        remove: () => {},
+        cleanup: () => 0,
+      },
+    );
+
+    const readNextCell = () => {
+      const tree = view.renderTsp({ cols: 120, rows: 36 });
+      let nextText: unknown;
+      walk(tree, (n) => {
+        if (n.id === "mpi.cron.ov.table") {
+          const rows = n.p?.rows as
+            | Array<{ id: string; cells: Record<string, unknown> }>
+            | undefined;
+          nextText = rows?.[0]?.cells.next;
+        }
+      });
+      return String(nextText ?? "");
+    };
+
+    const before = readNextCell();
+    await new Promise((resolve) => setTimeout(resolve, 1_150));
+    expect(renders).toBeGreaterThanOrEqual(1);
+    const after = readNextCell();
+    expect(after).not.toBe(before);
+
+    // External update (e.g. job fired in background) syncs immediately
+    jobs[0] = { ...jobs[0]!, claim: "run-token", runCount: 2 };
+    view.refreshExternal();
+    expect(readNextCell()).toBe("running");
+
+    // Dispose stops further timer repaints
+    view.dispose();
+    const countAfterDispose = renders;
+    await new Promise((resolve) => setTimeout(resolve, 1_150));
+    expect(renders).toBe(countAfterDispose);
   });
 });

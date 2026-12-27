@@ -43,8 +43,63 @@ export const CRON_WIDGET_ID = "mpi-cron-widget";
 
 /** Rows shown at once; the widget stays compact even with many jobs. */
 const MAX_ROWS = 6;
-/** Refresh cadence for the "in 3m" countdown column. */
+/** Cadence for relative timestamps displaying second-level precision (< 1h). */
+export const LIVE_REFRESH_MS = 1_000;
+/** Upper bound for periodic countdown refreshes when all visible times are >= 1h. */
 export const WIDGET_REFRESH_MS = 30_000;
+
+const MINUTE_MS = 60_000;
+const HOUR_MS = 60 * MINUTE_MS;
+const DAY_MS = 24 * HOUR_MS;
+
+/**
+ * Delay (ms) until the next relative-time text change for `jobs`, capped at
+ * `WIDGET_REFRESH_MS`, or `null` when nothing shown advances with wall-clock time.
+ */
+export function nextCronRefreshMs(
+  jobs: readonly CronJob[],
+  now: number,
+  options?: { readonly includeLastRun?: boolean },
+): number | null {
+  let minDelay = Number.POSITIVE_INFINITY;
+
+  for (const job of jobs) {
+    if (job.enabled && job.claim === undefined && job.nextRun !== undefined) {
+      const remaining = job.nextRun - now;
+      if (remaining > 0) {
+        if (remaining < HOUR_MS) {
+          return LIVE_REFRESH_MS;
+        }
+        const unit = remaining < DAY_MS ? MINUTE_MS : HOUR_MS;
+        const toBoundary = remaining % unit || unit;
+        minDelay = Math.min(minDelay, Math.max(LIVE_REFRESH_MS, toBoundary));
+      }
+    }
+
+    if (options?.includeLastRun && job.lastRun !== undefined) {
+      const elapsed = now - job.lastRun;
+      if (elapsed < 0) {
+        const untilOneSecond = LIVE_REFRESH_MS - elapsed;
+        minDelay = Math.min(minDelay, Math.max(LIVE_REFRESH_MS, untilOneSecond));
+      } else if (elapsed < HOUR_MS) {
+        return LIVE_REFRESH_MS;
+      } else {
+        const unit = elapsed < DAY_MS ? MINUTE_MS : HOUR_MS;
+        const toBoundary = unit - (elapsed % unit);
+        minDelay = Math.min(minDelay, Math.max(LIVE_REFRESH_MS, toBoundary));
+      }
+    }
+  }
+
+  if (!Number.isFinite(minDelay)) return null;
+  return Math.min(WIDGET_REFRESH_MS, minDelay);
+}
+
+/** Refresh delay for the visible slice of jobs rendered in the dock widget. */
+export function nextWidgetRefreshMs(jobs: readonly CronJob[], now: number): number | null {
+  if (jobs.length === 0) return null;
+  return nextCronRefreshMs(sortJobs([...jobs]).slice(0, MAX_ROWS), now);
+}
 
 /** Width of the run-count column, sized for `999999 runs`. */
 const RUNS_WIDTH = 11;
@@ -401,15 +456,23 @@ export class CronWidget {
   update(): void {
     if (!this.live) return;
     this.tui.requestRender();
+    this.scheduleRefresh();
   }
 
   private scheduleRefresh(): void {
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = undefined;
+    }
     if (!this.live) return;
+    const delayMs = nextWidgetRefreshMs(this.getJobs(), Date.now());
+    if (delayMs === null) return;
     this.timer = setTimeout(() => {
+      this.timer = undefined;
       if (!this.live) return;
       this.tui.requestRender();
       this.scheduleRefresh();
-    }, WIDGET_REFRESH_MS);
+    }, delayMs);
     // A pending repaint must not keep the process alive at shutdown.
     this.timer.unref?.();
   }

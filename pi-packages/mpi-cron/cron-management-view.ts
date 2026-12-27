@@ -25,7 +25,13 @@ import {
   formatUntil,
   parseSchedule,
 } from "./cron-engine.js";
-import { sortJobs, statusGlyph, type TspEvent, type TspNode } from "./cron-widget.js";
+import {
+  nextCronRefreshMs,
+  sortJobs,
+  statusGlyph,
+  type TspEvent,
+  type TspNode,
+} from "./cron-widget.js";
 import type { CronJob, CronJobInput } from "./types.js";
 
 const TSP_OV_ID = "mpi.cron.ov";
@@ -127,6 +133,8 @@ export class CronManagementView implements Component {
   private queryCursor = 0;
   private renderedRowJobIndex: Array<number | undefined> = [];
   private pressedListIndex: number | undefined;
+  private refreshTimer?: ReturnType<typeof setTimeout>;
+  private disposed = false;
 
   constructor(
     private theme: CronTheme,
@@ -146,9 +154,65 @@ export class CronManagementView implements Component {
         this.detailJobId = initialJobId;
       }
     }
+    this.scheduleRefresh();
   }
 
   invalidate(): void {}
+
+  dispose(): void {
+    this.disposed = true;
+    this.clearRefreshTimer();
+  }
+
+  /** Sync external job updates (e.g. a job firing while `/cron` is open) without disrupting active edits. */
+  refreshExternal(): void {
+    if (this.disposed || this.busy || this.adding) return;
+    this.syncJobs();
+    this.requestRender();
+    this.scheduleRefresh();
+  }
+
+  private close(): void {
+    this.dispose();
+    this.done();
+  }
+
+  private clearRefreshTimer(): void {
+    if (!this.refreshTimer) return;
+    clearTimeout(this.refreshTimer);
+    this.refreshTimer = undefined;
+  }
+
+  private scheduleRefresh(): void {
+    this.clearRefreshTimer();
+    if (this.disposed) return;
+    const delayMs = nextCronRefreshMs(this.jobs, Date.now(), { includeLastRun: true });
+    if (delayMs === null) return;
+    this.refreshTimer = setTimeout(() => {
+      this.refreshTimer = undefined;
+      if (this.disposed) return;
+      if (!this.adding && !this.busy) {
+        this.syncJobs();
+        this.requestRender();
+      }
+      this.scheduleRefresh();
+    }, delayMs);
+    this.refreshTimer.unref?.();
+  }
+
+  private syncJobs(): void {
+    const prevSelectedId = this.selectedJob()?.id;
+    this.jobs = sortJobs(this.actions.getJobs());
+    const filtered = this.filteredJobs();
+    if (prevSelectedId !== undefined) {
+      const nextIndex = filtered.findIndex((job) => job.id === prevSelectedId);
+      if (nextIndex >= 0) {
+        this.selectedIndex = nextIndex;
+        return;
+      }
+    }
+    this.selectedIndex = Math.min(this.selectedIndex, Math.max(0, filtered.length - 1));
+  }
 
   private filteredJobs(): CronJob[] {
     return fuzzyFilter(
@@ -167,10 +231,9 @@ export class CronManagementView implements Component {
   }
 
   private refresh(): void {
-    this.jobs = sortJobs(this.actions.getJobs());
-    const count = this.filteredJobs().length;
-    this.selectedIndex = Math.min(this.selectedIndex, Math.max(0, count - 1));
+    this.syncJobs();
     this.requestRender();
+    this.scheduleRefresh();
   }
 
   private moveSelection(delta: number): void {
@@ -434,7 +497,7 @@ export class CronManagementView implements Component {
         return;
       }
       if (matchesKey(data, "ctrl+c")) {
-        this.done();
+        this.close();
         return;
       }
       if (matchesKey(data, "down") || matchesKey(data, "tab")) {
@@ -501,7 +564,7 @@ export class CronManagementView implements Component {
     }
 
     if (matchesKey(data, "escape") || matchesKey(data, "q") || matchesKey(data, "ctrl+c")) {
-      this.done();
+      this.close();
       return;
     }
     if (matchesKey(data, "down") || matchesKey(data, "j") || matchesKey(data, "tab")) {
@@ -1786,7 +1849,7 @@ export class CronManagementView implements Component {
           return true;
         }
         case "close": {
-          this.done();
+          this.close();
           return true;
         }
       }
