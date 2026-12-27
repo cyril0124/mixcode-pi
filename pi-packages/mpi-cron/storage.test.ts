@@ -434,3 +434,55 @@ test("persists and validates Smart Gate config, hash, skipped count, and clearin
   expect(cleared.gate).toBeUndefined();
   expect(cleared.lastGateHash).toBeUndefined();
 });
+
+test("persists, clears, and validates maxRuns, expiresAt, lastError, and runHistory", async () => {
+  const store = newStore();
+  const expiresAt = Date.now() + 3_600_000;
+  const created = await store.add({
+    prompt: "poll build",
+    schedule: { kind: "interval", intervalMs: 120_000, source: "2m" },
+    maxRuns: 10,
+    expiresAt,
+  });
+  expect(created.maxRuns).toBe(10);
+  expect(created.expiresAt).toBe(expiresAt);
+
+  expect(await store.claim(created.id, "tok-err")).toBeDefined();
+  await store.release(created.id, "tok-err", {
+    status: "error",
+    runCount: 1,
+    lastRun: 1_700_000_001_000,
+    lastError: "gate timed out after 5000ms",
+    runHistory: [{ at: 1_700_000_001_000, status: "error", detail: "gate timed out after 5000ms" }],
+  });
+  const afterError = await store.get(created.id);
+  expect(afterError?.lastError).toBe("gate timed out after 5000ms");
+  expect(afterError?.runHistory).toEqual([
+    { at: 1_700_000_001_000, status: "error", detail: "gate timed out after 5000ms" },
+  ]);
+
+  expect(await store.claim(created.id, "tok-ok")).toBeDefined();
+  await store.release(created.id, "tok-ok", {
+    status: "ok",
+    runCount: 2,
+    lastRun: 1_700_000_002_000,
+    lastError: null,
+    runHistory: [
+      { at: 1_700_000_002_000, status: "ok" },
+      { at: 1_700_000_001_000, status: "error", detail: "gate timed out after 5000ms" },
+    ],
+  });
+  const afterOk = await store.get(created.id);
+  expect(afterOk?.lastError).toBeUndefined();
+  expect(afterOk?.runHistory).toHaveLength(2);
+
+  const cleared = await store.update(created.id, { maxRuns: null, expiresAt: null });
+  expect(cleared.maxRuns).toBeUndefined();
+  expect(cleared.expiresAt).toBeUndefined();
+
+  await writeJobs([job({ maxRuns: 0 })]);
+  await expect(store.list()).rejects.toThrow(/maxRuns/);
+
+  await writeJobs([job({ runHistory: [{ at: 1, status: "running" as never }] })]);
+  await expect(store.list()).rejects.toThrow(/runHistory/);
+});

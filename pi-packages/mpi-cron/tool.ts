@@ -9,7 +9,15 @@
 import type { ExtensionContext, Theme, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { CronParseError, describeSchedule, formatUntil, parseSchedule } from "./cron-engine.js";
+import {
+  CronParseError,
+  describeSchedule,
+  formatLocalStamp,
+  formatUntil,
+  nextRun,
+  parseExpiresAt,
+  parseSchedule,
+} from "./cron-engine.js";
 import type { TspNode } from "./cron-widget.js";
 import { MAX_GATE_TIMEOUT_MS, MIN_GATE_TIMEOUT_MS, resolveGateWhen } from "./gate.js";
 import { type CronHub, isJobVisibleToSession } from "./hub.js";
@@ -58,6 +66,18 @@ const cronToolSchema = Type.Object({
   ),
   enabled: Type.Optional(
     Type.Boolean({ description: "For update: set the enabled state explicitly." }),
+  ),
+  expiresAt: Type.Optional(
+    Type.String({
+      description:
+        "Stop automatically after this time: relative offset (+30m, +2h, +1d) or ISO timestamp (local time unless a timezone is included). On update, pass an empty string to remove.",
+    }),
+  ),
+  maxRuns: Type.Optional(
+    Type.Number({
+      description:
+        "Maximum number of deliveries before the job stops automatically (positive integer, e.g. 10). On update, pass 0 to remove the limit.",
+    }),
   ),
   gateCmd: Type.Optional(
     Type.String({
@@ -119,11 +139,22 @@ const cronJobOutputSchema = Type.Object({
       Type.Literal("skipped"),
     ]),
   ),
+  lastError: Type.Optional(Type.String()),
+  runHistory: Type.Optional(
+    Type.Array(
+      Type.Object({
+        at: Type.Number(),
+        status: Type.Union([Type.Literal("ok"), Type.Literal("error"), Type.Literal("skipped")]),
+        detail: Type.Optional(Type.String()),
+      }),
+    ),
+  ),
   nextRun: Type.Optional(Type.Number()),
   claim: Type.Optional(Type.String()),
   createdAt: Type.Number(),
   createdBy: Type.Optional(Type.String()),
   expiresAt: Type.Optional(Type.Number()),
+  maxRuns: Type.Optional(Type.Number()),
   gate: Type.Optional(
     Type.Object({
       cmd: Type.String(),
@@ -250,14 +281,58 @@ function buildGateFromAdd(params: {
   };
 }
 
+function validateMaxRuns(
+  maxRuns: number | undefined,
+  mode: "add" | "update",
+  currentRunCount = 0,
+): number | null | undefined {
+  if (maxRuns === undefined) return undefined;
+  if (!Number.isFinite(maxRuns) || !Number.isInteger(maxRuns)) {
+    throw new Error("`maxRuns` must be an integer.");
+  }
+  if (mode === "update" && maxRuns === 0) return null;
+  if (maxRuns < 1) {
+    throw new Error(
+      mode === "update"
+        ? "`maxRuns` must be a positive integer (or 0 to remove the limit)."
+        : "`maxRuns` must be a positive integer.",
+    );
+  }
+  if (mode === "update" && maxRuns <= currentRunCount) {
+    throw new Error(
+      `\`maxRuns\` (${maxRuns}) must be greater than current runCount (${currentRunCount}).`,
+    );
+  }
+  return maxRuns;
+}
+
+function parseExpiresAtParam(
+  expiresAt: string | undefined,
+  now: number,
+  mode: "add" | "update",
+): number | null | undefined {
+  if (expiresAt === undefined) return undefined;
+  const trimmed = expiresAt.trim();
+  if (mode === "update" && trimmed === "") return null;
+  if (trimmed === "") {
+    throw new Error("`expiresAt` must be a relative offset (+30m, +2h, +1d) or ISO timestamp.");
+  }
+  return parseExpiresAt(trimmed, now);
+}
+
 function summarizeJob(job: CronJob, now: number): string {
   const state = job.claim !== undefined ? "running" : job.enabled ? "enabled" : "paused";
   const next =
     job.nextRun !== undefined && job.enabled && job.claim === undefined
       ? `next ${formatUntil(job.nextRun, now)}`
       : "no pending run";
+  const runs = `runs=${job.runCount}${job.maxRuns !== undefined ? `/${job.maxRuns}` : ""}`;
   const skipped = job.gateSkippedCount ? `  skipped=${job.gateSkippedCount}` : "";
-  return `${job.id}  ${job.name}  [${state}]  ${describeSchedule(job.schedule)}  ${next}  runs=${job.runCount}${skipped}`;
+  const expires =
+    job.expiresAt !== undefined
+      ? `  expires ${job.expiresAt > now ? formatUntil(job.expiresAt, now) : "expired"}`
+      : "";
+  return `${job.id}  ${job.name}  [${state}]  ${describeSchedule(job.schedule)}  ${next}  ${runs}${skipped}${expires}`;
 }
 
 export function createCronTool(
@@ -300,6 +375,16 @@ export function createCronTool(
               );
             }
             const schedule = parseSchedule(params.schedule, now);
+            const expiresAt = parseExpiresAtParam(params.expiresAt, now, "add") ?? undefined;
+            const maxRuns = validateMaxRuns(params.maxRuns, "add") ?? undefined;
+            if (expiresAt !== undefined) {
+              const firstRun = nextRun(schedule, now);
+              if (firstRun > expiresAt) {
+                throw new Error(
+                  `Job would never fire before \`expiresAt\` (${formatLocalStamp(expiresAt)}).`,
+                );
+              }
+            }
             const jobs = await visibleJobs();
             const name =
               params.name ?? deriveJobName(params.prompt, new Set(jobs.map((job) => job.name)));
@@ -315,20 +400,28 @@ export function createCronTool(
               prompt: params.prompt,
               schedule,
               createdBy: ownerId,
+              ...(expiresAt !== undefined ? { expiresAt } : {}),
+              ...(maxRuns !== undefined ? { maxRuns } : {}),
               ...(gate ? { gate } : {}),
             });
             details.jobs = [job];
             details.jobId = job.id;
             details.jobName = job.name;
-            const gateLine = job.gate
-              ? `Gate: [${resolveGateWhen(job.gate)}] ${job.gate.cmd}\n`
-              : "";
+            const limitLines = [
+              ...(job.maxRuns !== undefined ? [`Max runs: ${job.maxRuns}\n`] : []),
+              ...(job.expiresAt !== undefined
+                ? [
+                    `Expires: ${formatLocalStamp(job.expiresAt)} (${formatUntil(job.expiresAt, now)})\n`,
+                  ]
+                : []),
+              ...(job.gate ? [`Gate: [${resolveGateWhen(job.gate)}] ${job.gate.cmd}\n`] : []),
+            ].join("");
             return cronToolResult(
               details,
               `Created cron job "${job.name}" (${job.id})\n` +
                 `Schedule: ${describeSchedule(job.schedule)}\n` +
                 `Next run: ${job.nextRun !== undefined ? new Date(job.nextRun).toLocaleString() : "none"}\n` +
-                gateLine +
+                limitLines +
                 `Prompt: ${job.prompt}`,
             );
           }
@@ -344,6 +437,9 @@ export function createCronTool(
               lines.push(summarizeJob(job, now));
               if (job.gate) {
                 lines.push(`  gate: [${resolveGateWhen(job.gate)}] ${job.gate.cmd}`);
+              }
+              if (job.lastError) {
+                lines.push(`  error: ${job.lastError.replace(/[\r\n]+/g, " ").slice(0, 160)}`);
               }
               lines.push(`  prompt: ${job.prompt.replace(/[\r\n]+/g, " ").slice(0, 120)}`);
             }
@@ -361,6 +457,34 @@ export function createCronTool(
             if (params.prompt !== undefined) patch.prompt = params.prompt;
             if (params.enabled !== undefined) patch.enabled = params.enabled;
             if (params.schedule !== undefined) patch.schedule = parseSchedule(params.schedule, now);
+            const nextExpiresAt = parseExpiresAtParam(params.expiresAt, now, "update");
+            if (nextExpiresAt !== undefined) patch.expiresAt = nextExpiresAt;
+            const nextMaxRuns = validateMaxRuns(params.maxRuns, "update", job.runCount);
+            if (nextMaxRuns !== undefined) patch.maxRuns = nextMaxRuns;
+
+            const effectiveEnabled = patch.enabled ?? job.enabled;
+            const effectiveSchedule = patch.schedule ?? job.schedule;
+            const effectiveExpiresAt =
+              patch.expiresAt === null ? undefined : (patch.expiresAt ?? job.expiresAt);
+            const effectiveMaxRuns =
+              patch.maxRuns === null ? undefined : (patch.maxRuns ?? job.maxRuns);
+            if (effectiveEnabled && effectiveExpiresAt !== undefined) {
+              const firstRun = nextRun(effectiveSchedule, now);
+              if (firstRun > effectiveExpiresAt) {
+                throw new Error(
+                  `Job would never fire before \`expiresAt\` (${formatLocalStamp(effectiveExpiresAt)}).`,
+                );
+              }
+            }
+            if (
+              effectiveEnabled &&
+              effectiveMaxRuns !== undefined &&
+              job.runCount >= effectiveMaxRuns
+            ) {
+              throw new Error(
+                `\`maxRuns\` (${effectiveMaxRuns}) must be greater than current runCount (${job.runCount}).`,
+              );
+            }
             const touchesGate =
               params.gateCmd !== undefined ||
               params.gateWhen !== undefined ||
@@ -521,6 +645,24 @@ export function createCronTool(
                   } satisfies TspNode,
                 ]
               : []),
+            ...(args.maxRuns !== undefined
+              ? [
+                  {
+                    id: "maxRuns",
+                    k: "badge",
+                    p: { text: `max:${args.maxRuns}`, tone: "neutral" },
+                  } satisfies TspNode,
+                ]
+              : []),
+            ...(args.expiresAt
+              ? [
+                  {
+                    id: "expiresAt",
+                    k: "badge",
+                    p: { text: `exp:${args.expiresAt}`, tone: "neutral" },
+                  } satisfies TspNode,
+                ]
+              : []),
             ...(args.gateCmd
               ? [
                   {
@@ -585,7 +727,10 @@ export function createCronTool(
                           : job.nextRun !== undefined
                             ? formatUntil(job.nextRun, now)
                             : "—",
-                    runs: String(job.runCount),
+                    runs:
+                      job.maxRuns !== undefined
+                        ? `${job.runCount}/${job.maxRuns}`
+                        : String(job.runCount),
                   },
                 })),
               },
@@ -593,6 +738,7 @@ export function createCronTool(
           }
           if (details?.jobs?.length === 1 && details.action !== "cleanup") {
             const job = details.jobs[0]!;
+            const now = Date.now();
             return {
               id: "job",
               k: "kv",
@@ -608,6 +754,20 @@ export function createCronTool(
                         ? [{ t: "active", s: "success" }]
                         : [{ t: "paused", s: "muted" }],
                   },
+                  ...(job.maxRuns !== undefined
+                    ? [{ k: "Runs", v: `${job.runCount}/${job.maxRuns}` }]
+                    : []),
+                  ...(job.expiresAt !== undefined
+                    ? [
+                        {
+                          k: "Expires",
+                          v: `${formatLocalStamp(job.expiresAt)} (${job.expiresAt > now ? formatUntil(job.expiresAt, now) : "expired"})`,
+                        },
+                      ]
+                    : []),
+                  ...(job.lastError
+                    ? [{ k: "Last error", v: [{ t: job.lastError, s: "error" }] }]
+                    : []),
                   { k: "Prompt", v: job.prompt },
                 ],
               },

@@ -174,6 +174,63 @@ export function nextRun(schedule: JobSchedule, from: number): number {
   }
 }
 
+/**
+ * Parse an expiration specification (`+30m`, `+2h`, `+1d`, or an ISO timestamp)
+ * into an absolute epoch ms timestamp strictly after `now`.
+ */
+export function parseExpiresAt(text: string, now: number): number {
+  const source = text.trim();
+  if (source === "") throw new CronParseError("Expiration must not be empty");
+
+  const relative = matchRelative(source);
+  if (relative !== null) return now + relative;
+
+  const timestamp = matchIsoTimestamp(source);
+  if (timestamp !== null) {
+    if (timestamp <= now) throw new CronParseError(`Expiration "${source}" is not in the future`);
+    return timestamp;
+  }
+
+  throw new CronParseError(
+    `Unrecognized expiration "${source}" (use +30m, +2h, +1d, or an ISO timestamp)`,
+  );
+}
+
+/**
+ * Compute up to `count` upcoming fire times starting strictly after `from`,
+ * stopping early for one-shot schedules or when `expiresAt` / `maxRuns` is hit.
+ */
+export function nextRuns(
+  schedule: JobSchedule,
+  from: number,
+  count: number,
+  options?: { expiresAt?: number; maxRuns?: number; runCount?: number },
+): number[] {
+  if (count <= 0) return [];
+  const remainingRuns =
+    options?.maxRuns !== undefined
+      ? Math.max(0, options.maxRuns - (options.runCount ?? 0))
+      : undefined;
+  const limit = remainingRuns !== undefined ? Math.min(count, remainingRuns) : count;
+  if (limit <= 0) return [];
+
+  const results: number[] = [];
+  let cursor = from;
+  for (let i = 0; i < limit; i += 1) {
+    let candidate: number;
+    try {
+      candidate = nextRun(schedule, cursor);
+    } catch {
+      break;
+    }
+    if (options?.expiresAt !== undefined && candidate > options.expiresAt) break;
+    results.push(candidate);
+    if (schedule.kind === "once" || schedule.kind === "relative") break;
+    cursor = candidate;
+  }
+  return results;
+}
+
 /** Short human label (<= 32 chars) for a schedule, used by the widget and tool output. */
 export function describeSchedule(schedule: JobSchedule): string {
   switch (schedule.kind) {
@@ -224,10 +281,11 @@ function formatSpan(ms: number): string {
 }
 
 /**
- * Run count as a counted noun, such as `0 runs` or `1 run`. A bare `12x` reads
- * as a multiplier rather than a tally.
+ * Run count as a counted noun, such as `0 runs`, `1 run`, or `2/10 runs` when
+ * `maxRuns` is configured. A bare `12x` reads as a multiplier rather than a tally.
  */
-export function formatRunCount(count: number): string {
+export function formatRunCount(count: number, maxRuns?: number): string {
+  if (maxRuns !== undefined) return `${count}/${maxRuns} runs`;
   return `${count} run${count === 1 ? "" : "s"}`;
 }
 
@@ -513,7 +571,7 @@ function formatDuration(ms: number): string {
   return `${seconds}s`;
 }
 
-function formatLocalStamp(ms: number): string {
+export function formatLocalStamp(ms: number): string {
   const date = new Date(ms);
   const seconds = date.getSeconds() === 0 ? "" : `:${pad2(date.getSeconds())}`;
   return (

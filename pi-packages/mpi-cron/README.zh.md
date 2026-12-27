@@ -10,7 +10,7 @@
 | 入口 | 用途 |
 |---|---|
 | `cron` 工具 | agent 为当前 tab 创建、列出、更新、删除、启用/停用、立即触发与清理任务（含无归属任务）。 |
-| `/cron` | 当前 tab 的任务管理浮层（含无归属任务）：可过滤的任务列表（调度、执行次数、距上次执行时间）、内建创建向导、含提示词的任务详情、暂停/恢复、立即触发、删除、清理。 |
+| `/cron` | 当前 tab 的任务管理浮层（含无归属任务）：可过滤的任务列表（调度、执行次数/上限、距上次执行时间）、支持实时预览未来 3 次触发时刻及可选 `maxRuns`/`expiresAt` 的创建与就地编辑向导、含提示词/失败原因/最近执行记录的任务详情，以及暂停/恢复、立即触发、删除与清理。 |
 | `/cron stop <id\|name>` | 直接按 id 或名称删除当前 tab 的任务，无需打开浮层。Tab 补全列出当前 tab 的任务。 |
 | Widget | `belowEditor` 常驻组件，显示本 tab 自己创建的任务与 subagent 创建的任务的状态、调度、距下次触发时间与执行次数。鼠标悬停高亮任务行，点击直接打开 `/cron` 并定位到该任务详情，点击 `… N more` 打开完整列表。没有可显示的任务时隐藏。 |
 | 会话标记 | 每次执行结束都会向收到该提示词的 session 追加一条 `scheduled_prompt` 记录，其中包含本次执行结果。 |
@@ -63,13 +63,19 @@ Agent 使用 `cron` 处理用户要求的提醒、未来执行和周期检查，
 
 | 动作 | 必填参数 | 说明 |
 |---|---|---|
-| `add` | `schedule`、`prompt` | 可选 `name`、`description` 及 Smart Gate 参数（`gateCmd`、`gateWhen`、`gateTimeoutMs`、`gateInjectOutput`）。在被触发执行的提示词内部会被拒绝，避免任务自行串联成链。 |
-| `list` | 无 | 汇总当前 tab 的任务（含无归属任务）。 |
-| `update` | `jobId` | 可改 `name`、`description`、`prompt`、`schedule`、`enabled`、`gateCmd`（传 `""` 清除门控）、`gateWhen`、`gateTimeoutMs`、`gateInjectOutput`。 |
+| `add` | `schedule`、`prompt` | 可选 `name`、`description`、停止条件（`expiresAt` 支持 `+2h`/`+1d`/ISO 时间戳、`maxRuns` 正整数）及 Smart Gate 参数（`gateCmd`、`gateWhen`、`gateTimeoutMs`、`gateInjectOutput`）。在被触发执行的提示词内部会被拒绝，避免任务自行串联成链。 |
+| `list` | 无 | 汇总当前 tab 的任务（含无归属任务），包含 `maxRuns`、`expiresAt` 与 `lastError`。 |
+| `update` | `jobId` | 可改 `name`、`description`、`prompt`、`schedule`、`enabled`、`expiresAt`（传 `""` 清除）、`maxRuns`（传 `0` 清除）、`gateCmd`（传 `""` 清除门控）、`gateWhen`、`gateTimeoutMs`、`gateInjectOutput`。 |
 | `remove` | `jobId` | 删除任务。 |
 | `enable` / `disable` | `jobId` | 恢复或暂停，不删除。 |
 | `fire` | `jobId` | 立即执行；仍然走认领并执行已配置的门控，因此手动触发不会与待执行的一次重复。 |
 | `cleanup` | 无 | 删除当前 tab 中已暂停的任务（含无归属的已暂停任务）。 |
+
+## 停止条件与执行记录
+
+- `maxRuns`：周期任务完成指定次数投递后自动停止并清理（Smart Gate 未命中跳过不计入次数）；工具输出、widget 与 `/cron` 均以 `已执行/上限` 显示。
+- `expiresAt`：下次计划触发时刻超过该截止时间后自动停止（支持 `+30m`、`+2h`、`+1d` 或 ISO 时间戳）。
+- `lastError` 与 `runHistory`：投递失败或门控报错时把具体原因写入 `lastError`（下次成功执行后清空），并保留最近 10 条执行记录（`ok`/`error`，按最新在前排列），在 `cron list` 和 `/cron` 详情页展示。
 
 ## Smart Gate 前置门控
 
@@ -92,8 +98,10 @@ Agent 使用 `cron` 处理用户要求的提醒、未来执行和周期检查，
 | 按键 | 行为 |
 |---|---|
 | `↑` `↓`、`j` `k` | 移动选中项 |
-| `Enter` | 打开任务详情；详情内用 `↑`/`↓`、`j`/`k`、`Ctrl+D`/`Ctrl+U`、`g`/`G` 滚动提示词 |
-| `n` | 创建任务：先填调度，再填提示词，最后填可选名称 |
+| `Enter` | 打开任务详情，查看元信息、`lastError`、最近执行记录，并用 `↑`/`↓`、`j`/`k`、`Ctrl+D`/`Ctrl+U`、`g`/`G` 滚动提示词 |
+| `n` | 创建任务：先填调度（实时预览未来 3 次触发时刻），再填提示词、可选名称；周期任务可继续填 `maxRuns` 与 `expiresAt` |
+| `e` | 就地编辑当前选中或打开的任务（调度、提示词、名称、`maxRuns`、`expiresAt`） |
+| `/` | 聚焦过滤输入框（输入期间禁用单字母快捷键） |
 | `space` | 暂停或恢复选中任务 |
 | `f` | 立即触发选中任务 |
 | `d` | 删除选中任务，先按 `y` 确认 |

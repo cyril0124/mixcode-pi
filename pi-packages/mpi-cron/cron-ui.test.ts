@@ -141,6 +141,16 @@ function makeView(initial: CronJob[], maxHeight = 24, initialJobId?: string) {
         state.jobs.push(created);
         return created;
       },
+      update: async (id, patch) => {
+        calls.push(`update:${id}`);
+        const idx = state.jobs.findIndex((entry) => entry.id === id);
+        const current = state.jobs[idx]!;
+        const updated: CronJob = { ...current, ...patch } as CronJob;
+        if (patch.maxRuns === null) delete updated.maxRuns;
+        if (patch.expiresAt === null) delete updated.expiresAt;
+        state.jobs[idx] = updated;
+        return updated;
+      },
       setEnabled: (id, enabled) => {
         calls.push(`setEnabled:${id}:${enabled}`);
       },
@@ -400,5 +410,73 @@ describe("CronWidgetComponent", () => {
     expect(widget.handleMouse(mouse({ type: "click", y: moreRow }))).toEqual({ handled: true });
 
     expect(selected).toEqual(["j1", undefined]);
+  });
+
+  test("wizard previews next 3 trigger times, captures maxRuns/expiresAt, and e edits a job in place", async () => {
+    const now = Date.now();
+    const { view, calls, state } = makeView(
+      [
+        job({
+          id: "a",
+          name: "check-ci",
+          prompt: "old prompt",
+          schedule: { kind: "interval", intervalMs: 120_000, source: "2m" },
+          runCount: 2,
+          maxRuns: 10,
+          expiresAt: now + 3_600_000,
+          lastRun: now - 30_000,
+          lastStatus: "error",
+          lastError: "probe exited 124 (timeout)",
+          runHistory: [
+            { at: now - 30_000, status: "error", detail: "probe exited 124 (timeout)" },
+            { at: now - 150_000, status: "ok" },
+          ],
+        }),
+      ],
+      30,
+    );
+
+    // Detail view shows Error, Recent runs, Expires, and run cap 2/10.
+    view.handleInput("\r");
+    const detailText = view.render(80).join("\n");
+    expect(detailText).toContain("2/10");
+    expect(detailText).toContain("Expires:");
+    expect(detailText).toContain("Error: probe exited 124 (timeout)");
+    expect(detailText).toContain("Recent runs (2):");
+
+    // Press e in detail view -> opens edit wizard prefilled with schedule + live 3-run preview.
+    view.handleInput("e");
+    const editStep1 = view.render(80).join("\n");
+    expect(editStep1).toContain('Edit "check-ci" (1/5)');
+    expect(editStep1).toContain("Next 3 runs:");
+    expect(editStep1).toContain("1. ");
+    expect(editStep1).toContain("2. ");
+    expect(editStep1).toContain("3. ");
+
+    // Step through: keep schedule -> update prompt -> keep name -> update maxRuns to 15 -> keep expiresAt.
+    view.handleInput("\r"); // schedule -> prompt
+    view.handleInput("\u0015"); // clear prompt (ctrl+u)
+    for (const ch of "new prompt") view.handleInput(ch);
+    view.handleInput("\r"); // prompt -> name
+    view.handleInput("\r"); // name -> maxRuns
+    view.handleInput("\u0015"); // clear maxRuns
+    for (const ch of "15") view.handleInput(ch);
+    view.handleInput("\r"); // maxRuns -> expiresAt
+    view.handleInput("\r"); // submit
+    await Bun.sleep(0);
+
+    expect(calls).toContain("update:a");
+    expect(state.jobs[0]?.prompt).toBe("new prompt");
+    expect(state.jobs[0]?.maxRuns).toBe(15);
+
+    // Narrow width safety during add wizard with live preview.
+    view.handleInput("\u001b"); // back to list
+    view.handleInput("n");
+    for (const ch of "every 5m") view.handleInput(ch);
+    for (const width of [60, 40, 20]) {
+      for (const line of view.render(width)) {
+        expect(visibleWidth(line)).toBeLessThanOrEqual(width);
+      }
+    }
   });
 });

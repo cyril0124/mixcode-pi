@@ -355,4 +355,129 @@ describe("mpi-cron native TSP", () => {
     expect(String(items?.find((item) => item.k === "Runs")?.v ?? "")).toContain("4 gated");
     view.dispose();
   });
+
+  test("CronManagementView renders lastError card, runHistory table, live schedule preview, and in-place edit in TSP", async () => {
+    const now = Date.now();
+    const jobs: CronJob[] = [
+      {
+        id: "watch-1",
+        name: "watch-build",
+        prompt: "inspect failed CI build",
+        schedule: { kind: "interval", intervalMs: 120_000, source: "2m" },
+        enabled: true,
+        runCount: 2,
+        maxRuns: 10,
+        expiresAt: now + 3_600_000,
+        lastRun: now - 20_000,
+        lastStatus: "error",
+        lastError: "gate timed out after 5000ms",
+        runHistory: [
+          { at: now - 20_000, status: "error", detail: "gate timed out after 5000ms" },
+          { at: now - 140_000, status: "ok" },
+        ],
+        nextRun: now + 100_000,
+        createdAt: now - 600_000,
+      },
+    ];
+    let updatedPatch: Record<string, unknown> | undefined;
+    const view = new CronManagementView(
+      mockTheme,
+      () => {},
+      () => {},
+      () => 30,
+      {
+        getJobs: () => jobs,
+        add: () => jobs[0]!,
+        update: (id, patch) => {
+          updatedPatch = { id, ...patch };
+          const target = jobs.find((entry) => entry.id === id)!;
+          Object.assign(target, patch);
+          if (patch.maxRuns === null) delete target.maxRuns;
+          if (patch.expiresAt === null) delete target.expiresAt;
+          return target;
+        },
+        setEnabled: () => {},
+        fireNow: () => {},
+        remove: () => {},
+        cleanup: () => 0,
+      },
+      "watch-1",
+    );
+
+    const findNode = (root: TspNode, id: string): TspNode | undefined => {
+      let found: TspNode | undefined;
+      walk(root, (n) => {
+        if (n.id === id) found = n;
+      });
+      return found;
+    };
+
+    // Detail view exposes Expires, 2/10 runs, error card, runHistory table, and Edit button.
+    const detailTree = view.renderTsp({ cols: 120, rows: 36 });
+    const kv = findNode(detailTree, "mpi.cron.ov.detail.kv");
+    const kvItems = (kv?.p?.items ?? []) as Array<{ k: string; v: unknown }>;
+    expect(kvItems.some((item) => item.k === "Expires")).toBe(true);
+    expect(String(kvItems.find((item) => item.k === "Runs")?.v ?? "")).toContain("2/10");
+    expect(findNode(detailTree, "mpi.cron.ov.detail.error.text")?.p?.text).toBe(
+      "gate timed out after 5000ms",
+    );
+    const historyTable = findNode(detailTree, "mpi.cron.ov.detail.history.table");
+    expect(historyTable?.k).toBe("table");
+    expect((historyTable?.p?.rows as unknown[])?.length).toBe(2);
+    expect(findNode(detailTree, "mpi.cron.ov.detail.edit")?.k).toBe("button");
+
+    // Click Edit -> opens edit wizard with live next-3-runs preview.
+    expect(view.handleTspEvent({ ev: "action", id: "mpi.cron.ov.detail.edit", act: "edit" })).toBe(
+      true,
+    );
+    expect(view.getTspFocusId()).toBe("mpi.cron.ov.add-input");
+    let wizardTree = view.renderTsp({ cols: 120, rows: 36 });
+    expect(wizardTree.p?.head).toBe('Edit "watch-build"');
+    expect(findNode(wizardTree, "mpi.cron.ov.add.preview.head")?.p?.text).toBe("Next 3 runs");
+    expect(findNode(wizardTree, "mpi.cron.ov.add.preview.r2")).toBeDefined();
+
+    // Update schedule via TSP edit -> submit through prompt, name, maxRuns, expiresAt.
+    expect(
+      view.handleTspEvent({
+        ev: "edit",
+        id: "mpi.cron.ov.add-input",
+        from: 0,
+        to: 2,
+        text: "every 5m",
+        cursor: 8,
+      }),
+    ).toBe(true);
+    expect(view.handleTspEvent({ ev: "submit", id: "mpi.cron.ov.add-input" })).toBe(true); // schedule
+    expect(view.handleTspEvent({ ev: "submit", id: "mpi.cron.ov.add-input" })).toBe(true); // prompt
+    expect(view.handleTspEvent({ ev: "submit", id: "mpi.cron.ov.add-input" })).toBe(true); // name
+    // Clear maxRuns and submit.
+    expect(view.handleTspEvent({ ev: "action", id: "mpi.cron.ov.add-input", act: "clear" })).toBe(
+      true,
+    );
+    expect(view.handleTspEvent({ ev: "submit", id: "mpi.cron.ov.add-input" })).toBe(true); // maxRuns
+    // Set new relative expiresAt -> verify live preview renders before submit.
+    expect(view.handleTspEvent({ ev: "action", id: "mpi.cron.ov.add-input", act: "clear" })).toBe(
+      true,
+    );
+    expect(
+      view.handleTspEvent({
+        ev: "edit",
+        id: "mpi.cron.ov.add-input",
+        from: 0,
+        to: 0,
+        text: "+2h",
+        cursor: 3,
+      }),
+    ).toBe(true);
+    wizardTree = view.renderTsp({ cols: 120, rows: 36 });
+    expect(findNode(wizardTree, "mpi.cron.ov.add.preview")).toBeDefined();
+    expect(view.handleTspEvent({ ev: "submit", id: "mpi.cron.ov.add-input" })).toBe(true); // expiresAt
+    await Bun.sleep(0);
+
+    expect(updatedPatch?.id).toBe("watch-1");
+    expect((updatedPatch?.schedule as CronJob["schedule"])?.source).toBe("every 5m");
+    expect(updatedPatch?.maxRuns).toBeNull();
+    expect(typeof updatedPatch?.expiresAt).toBe("number");
+    view.dispose();
+  });
 });

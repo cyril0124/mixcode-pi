@@ -208,7 +208,7 @@ function buildCronWidget(
       job.enabled && job.claim === undefined ? "accent" : "dim",
       pad(next, 11),
     );
-    const runs = theme.fg("dim", leftPad(formatRunCount(job.runCount), RUNS_WIDTH));
+    const runs = theme.fg("dim", leftPad(formatRunCount(job.runCount, job.maxRuns), RUNS_WIDTH));
     const rowLine = ` ${status} ${name} ${schedule} ${nextCell} ${runs}`.trimEnd();
     const { start, height } = append(new Text(rowLine, 1, 0, bgFor(job.id)));
     hits.push({ start, height, key: job.id, jobId: job.id });
@@ -338,7 +338,7 @@ export class CronWidgetComponent implements Component {
           name: { text: job.name, dot: stateDot },
           schedule: describeSchedule(job.schedule),
           next,
-          runs: formatRunCount(job.runCount),
+          runs: formatRunCount(job.runCount, job.maxRuns),
         },
       };
     });

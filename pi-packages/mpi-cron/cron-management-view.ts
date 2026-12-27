@@ -2,9 +2,9 @@
  * mpi-cron: the `/cron` management overlay.
  *
  * Keyboard-first, in the shape of the other MixCode management views: arrows and
- * j/k move, Enter opens a job, n starts the create wizard, space pauses or
- * resumes, d removes, f fires now, c cleans up finished jobs. Destructive keys
- * ask for `y` first.
+ * j/k move, Enter opens a job, n starts the create wizard, e edits a job in
+ * place, space pauses or resumes, d removes, f fires now, c cleans up finished
+ * jobs. Destructive keys ask for `y` first.
  */
 
 import type { Theme } from "@earendil-works/pi-coding-agent";
@@ -20,9 +20,12 @@ import {
 import {
   CronParseError,
   describeSchedule,
+  formatLocalStamp,
   formatRunCount,
   formatSince,
   formatUntil,
+  nextRuns,
+  parseExpiresAt,
   parseSchedule,
 } from "./cron-engine.js";
 import {
@@ -32,7 +35,7 @@ import {
   type TspEvent,
   type TspNode,
 } from "./cron-widget.js";
-import type { CronJob, CronJobInput } from "./types.js";
+import type { CronJob, CronJobInput, CronJobPatch, JobSchedule } from "./types.js";
 
 const TSP_OV_ID = "mpi.cron.ov";
 const TSP_HEAD_END_ID = `${TSP_OV_ID}.head-end`;
@@ -92,6 +95,8 @@ export interface CronViewActions {
   getJobs: () => CronJob[];
   /** Create a new job. */
   add: (input: CronJobInput) => Promise<CronJob> | CronJob;
+  /** Patch an existing job (schedule, prompt, name, maxRuns, expiresAt). */
+  update?: (id: string, patch: CronJobPatch) => Promise<CronJob> | CronJob;
   /** Resume or pause a job. */
   setEnabled: (id: string, enabled: boolean) => Promise<void> | void;
   /** Fire a job now, still honouring the store claim. */
@@ -103,17 +108,29 @@ export interface CronViewActions {
 
 type ConfirmState = { kind: "remove"; id: string; name: string } | { kind: "cleanup" };
 
-/** Steps in the inline job-creation flow. */
-type AddStep = "schedule" | "prompt" | "name";
+/** Steps in the inline create/edit wizard. */
+type WizardStep = "schedule" | "prompt" | "name" | "maxRuns" | "expiresAt";
 
-interface AddState {
-  step: AddStep;
+interface WizardState {
+  mode: "add" | "edit";
+  editJob?: CronJob;
+  step: WizardStep;
   input: Input;
-  /** Accumulated fields. */
   schedule?: string;
+  parsedSchedule?: JobSchedule;
   prompt?: string;
+  name?: string;
+  maxRuns?: number;
+  maxRunsText?: string;
+  expiresAtText?: string;
+  initialExpiresAtText?: string;
+  initialExpiresAtMs?: number;
   /** Error shown below the input on a validation failure. */
   error: string | null;
+}
+
+function isRepeatingSchedule(schedule: JobSchedule | undefined): boolean {
+  return schedule === undefined || schedule.kind === "cron" || schedule.kind === "interval";
 }
 
 export class CronManagementView implements Component {
@@ -126,7 +143,7 @@ export class CronManagementView implements Component {
   private detailPromptLineCount = 0;
   private detailPromptRows = 1;
   private confirm: ConfirmState | null = null;
-  private adding: AddState | null = null;
+  private adding: WizardState | null = null;
   private status: string | null = null;
   private busy = false;
   private searchFocused = false;
@@ -336,79 +353,137 @@ export class CronManagementView implements Component {
     this.requestRender();
   }
 
-  private beginAdd(): void {
-    const input = new Input({
-      prompt: "›  ",
-      placeholder: "e.g.  0 9 * * *   every 5m   +30s   2026-10-01T09:00",
-    });
-    input.focused = true;
-    input.onEscape = () => {
-      this.adding = null;
-      this.requestRender();
+  private wizardSteps(state: WizardState, now = Date.now()): WizardStep[] {
+    let schedule = state.parsedSchedule;
+    if (state.step === "schedule") {
+      const raw = state.input.getValue().trim();
+      if (raw) {
+        try {
+          schedule =
+            state.mode === "edit" && state.editJob && raw === state.editJob.schedule.source
+              ? state.editJob.schedule
+              : parseSchedule(raw, now);
+        } catch {
+          schedule = undefined;
+        }
+      }
+    }
+    return isRepeatingSchedule(schedule)
+      ? ["schedule", "prompt", "name", "maxRuns", "expiresAt"]
+      : ["schedule", "prompt", "name"];
+  }
+
+  private makeWizardInput(step: WizardStep, initialValue: string, mode: "add" | "edit"): Input {
+    const placeholders: Record<WizardStep, string> = {
+      schedule: "e.g.  0 9 * * *   every 5m   +30s   2026-10-01T09:00",
+      prompt: "Text sent as a user message when the job fires.",
+      name:
+        mode === "edit"
+          ? "optional, blank keeps the current name"
+          : "optional, blank uses the first words of the prompt",
+      maxRuns: "optional, e.g. 10 (blank = unlimited)",
+      expiresAt: "optional, e.g. +2h   +1d   2026-10-01T18:00 (blank = never)",
     };
+    const input = new Input({ prompt: "›  ", placeholder: placeholders[step] });
+    input.focused = true;
+    if (initialValue) input.setValue(initialValue);
+    input.onEscape = () => this.stepAddBack();
     input.onSubmit = (value) => this.advanceAdd(value.trim());
+    return input;
+  }
+
+  private beginAdd(): void {
     this.searchFocused = false;
-    this.adding = { step: "schedule", input, error: null };
+    this.adding = {
+      mode: "add",
+      step: "schedule",
+      input: this.makeWizardInput("schedule", "", "add"),
+      error: null,
+    };
+    this.requestRender();
+  }
+
+  private beginEdit(job: CronJob): void {
+    if (!this.actions.update) return;
+    this.searchFocused = false;
+    this.confirm = null;
+    const initialExpiresAtText = job.expiresAt !== undefined ? formatLocalStamp(job.expiresAt) : "";
+    this.adding = {
+      mode: "edit",
+      editJob: job,
+      step: "schedule",
+      input: this.makeWizardInput("schedule", job.schedule.source, "edit"),
+      schedule: job.schedule.source,
+      parsedSchedule: job.schedule,
+      prompt: job.prompt,
+      name: job.name,
+      maxRuns: job.maxRuns,
+      maxRunsText: job.maxRuns !== undefined ? String(job.maxRuns) : "",
+      expiresAtText: initialExpiresAtText,
+      initialExpiresAtText,
+      initialExpiresAtMs: job.expiresAt,
+      error: null,
+    };
     this.requestRender();
   }
 
   private stepAddBack(): void {
     const state = this.adding;
     if (!state) return;
-    if (state.step === "schedule") {
+    const steps = this.wizardSteps(state);
+    const index = steps.indexOf(state.step);
+    if (index <= 0) {
       this.adding = null;
       this.requestRender();
       return;
     }
-    if (state.step === "prompt") {
-      const prev = state.schedule ?? "";
-      this.beginAdd();
-      if (this.adding && prev) {
-        this.adding.input.setValue(prev);
-        this.requestRender();
-      }
-      return;
-    }
-    const prevPrompt = state.prompt ?? "";
-    state.step = "prompt";
+    // Preserve draft text for the step being left.
+    const current = state.input.getValue().trim();
+    if (state.step === "prompt") state.prompt = current;
+    else if (state.step === "name") state.name = current;
+    else if (state.step === "maxRuns") state.maxRunsText = current;
+    else if (state.step === "expiresAt") state.expiresAtText = current;
+
+    const prevStep = steps[index - 1]!;
+    state.step = prevStep;
     state.error = null;
-    state.input = new Input({
-      prompt: "›  ",
-      placeholder: "Text sent as a user message when the job fires.",
-    });
-    state.input.focused = true;
-    if (prevPrompt) state.input.setValue(prevPrompt);
-    state.input.onEscape = () => this.beginAdd();
-    state.input.onSubmit = (v) => this.advanceAdd(v.trim());
+    const prevValue =
+      prevStep === "schedule"
+        ? (state.schedule ?? "")
+        : prevStep === "prompt"
+          ? (state.prompt ?? "")
+          : prevStep === "name"
+            ? (state.name ?? "")
+            : prevStep === "maxRuns"
+              ? (state.maxRunsText ?? "")
+              : (state.expiresAtText ?? "");
+    state.input = this.makeWizardInput(prevStep, prevValue, state.mode);
     this.requestRender();
   }
 
   private advanceAdd(value: string): void {
     const state = this.adding;
     if (!state) return;
+    const now = Date.now();
 
     if (state.step === "schedule") {
       if (!value) return;
+      let parsed: JobSchedule;
       try {
-        parseSchedule(value, Date.now());
+        parsed =
+          state.mode === "edit" && state.editJob && value === state.editJob.schedule.source
+            ? state.editJob.schedule
+            : parseSchedule(value, now);
       } catch (error) {
         state.error = error instanceof CronParseError ? error.message : String(error);
         this.requestRender();
         return;
       }
       state.schedule = value;
+      state.parsedSchedule = parsed;
       state.error = null;
       state.step = "prompt";
-      state.input = new Input({
-        prompt: "›  ",
-        placeholder: "Text sent as a user message when the job fires.",
-      });
-      state.input.focused = true;
-      state.input.onEscape = () => {
-        // Go back to schedule step.
-        this.beginAdd();
-      };
-      state.input.onSubmit = (v) => this.advanceAdd(v.trim());
+      state.input = this.makeWizardInput("prompt", state.prompt ?? "", state.mode);
       this.requestRender();
       return;
     }
@@ -418,42 +493,172 @@ export class CronManagementView implements Component {
       state.prompt = value;
       state.error = null;
       state.step = "name";
-      state.input = new Input({
-        prompt: "›  ",
-        placeholder: "optional, blank uses the first words of the prompt",
-      });
-      state.input.focused = true;
-      state.input.onEscape = () => {
-        // Go back to prompt step.
-        if (state.schedule) {
-          state.step = "prompt";
-          state.input = new Input({
-            prompt: "›  ",
-            placeholder: "Text sent as a user message when the job fires.",
-          });
-          state.input.focused = true;
-          state.input.onEscape = () => this.beginAdd();
-          state.input.onSubmit = (v) => this.advanceAdd(v.trim());
-        }
-        this.requestRender();
-      };
-      state.input.onSubmit = (v) => this.advanceAdd(v.trim());
+      state.input = this.makeWizardInput("name", state.name ?? "", state.mode);
       this.requestRender();
       return;
     }
 
     if (state.step === "name") {
-      // Name is optional: blank triggers auto-naming from hub.add.
-      const name = value || undefined;
-      const input: CronJobInput = {
-        name,
-        schedule: parseSchedule(state.schedule!, Date.now()),
+      state.name = value;
+      state.error = null;
+      if (!isRepeatingSchedule(state.parsedSchedule)) {
+        this.commitWizard(state, undefined, undefined);
+        return;
+      }
+      state.step = "maxRuns";
+      state.input = this.makeWizardInput("maxRuns", state.maxRunsText ?? "", state.mode);
+      this.requestRender();
+      return;
+    }
+
+    if (state.step === "maxRuns") {
+      state.maxRunsText = value;
+      if (value === "") {
+        state.maxRuns = undefined;
+      } else {
+        if (!/^\d+$/.test(value)) {
+          state.error = "Max runs must be a positive integer (or blank for unlimited).";
+          this.requestRender();
+          return;
+        }
+        const parsedMax = Number(value);
+        if (!Number.isSafeInteger(parsedMax) || parsedMax < 1) {
+          state.error = "Max runs must be at least 1 (or blank for unlimited).";
+          this.requestRender();
+          return;
+        }
+        if (state.mode === "edit" && state.editJob && parsedMax <= state.editJob.runCount) {
+          state.error = `Max runs (${parsedMax}) must be greater than current runs (${state.editJob.runCount}).`;
+          this.requestRender();
+          return;
+        }
+        state.maxRuns = parsedMax;
+      }
+      state.error = null;
+      state.step = "expiresAt";
+      state.input = this.makeWizardInput("expiresAt", state.expiresAtText ?? "", state.mode);
+      this.requestRender();
+      return;
+    }
+
+    if (state.step === "expiresAt") {
+      state.expiresAtText = value;
+      let expiresAtMs: number | undefined;
+      if (value !== "") {
+        if (
+          state.mode === "edit" &&
+          value === state.initialExpiresAtText &&
+          state.initialExpiresAtMs !== undefined
+        ) {
+          expiresAtMs = state.initialExpiresAtMs;
+        } else {
+          try {
+            expiresAtMs = parseExpiresAt(value, now);
+          } catch (error) {
+            state.error = error instanceof CronParseError ? error.message : String(error);
+            this.requestRender();
+            return;
+          }
+        }
+      }
+
+      const schedule = this.resolveWizardSchedule(state, now);
+      if (expiresAtMs !== undefined && (state.mode === "add" || state.editJob?.enabled)) {
+        const upcoming = nextRuns(schedule, now, 1, { expiresAt: expiresAtMs });
+        if (upcoming.length === 0) {
+          state.error = `Job would never fire before ${formatLocalStamp(expiresAtMs)}.`;
+          this.requestRender();
+          return;
+        }
+      }
+      this.commitWizard(state, state.maxRuns, expiresAtMs);
+    }
+  }
+
+  private resolveWizardSchedule(state: WizardState, now: number): JobSchedule {
+    if (
+      state.mode === "edit" &&
+      state.editJob &&
+      state.schedule === state.editJob.schedule.source
+    ) {
+      return state.editJob.schedule;
+    }
+    return state.parsedSchedule ?? parseSchedule(state.schedule!, now);
+  }
+
+  private commitWizard(
+    state: WizardState,
+    maxRuns: number | undefined,
+    expiresAt: number | undefined,
+  ): void {
+    const now = Date.now();
+    const schedule = this.resolveWizardSchedule(state, now);
+    this.adding = null;
+    if (state.mode === "edit" && state.editJob && this.actions.update) {
+      const target = state.editJob;
+      const patch: CronJobPatch = {
+        name: state.name || target.name,
+        schedule,
         prompt: state.prompt!,
+        maxRuns: maxRuns ?? null,
+        expiresAt: expiresAt ?? null,
       };
-      this.adding = null;
       void this.run(async () => {
-        await this.actions.add(input);
-      }, "Creating job…");
+        await this.actions.update!(target.id, patch);
+      }, `Updating ${target.name}…`);
+      return;
+    }
+    const input: CronJobInput = {
+      name: state.name || undefined,
+      schedule,
+      prompt: state.prompt!,
+      ...(maxRuns !== undefined ? { maxRuns } : {}),
+      ...(expiresAt !== undefined ? { expiresAt } : {}),
+    };
+    void this.run(async () => {
+      await this.actions.add(input);
+    }, "Creating job…");
+  }
+
+  private buildSchedulePreview(
+    raw: string,
+    now: number,
+    editJob?: CronJob,
+  ): { runs: number[]; oneShot: boolean } | { hint: string } | null {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    try {
+      const parsed =
+        editJob && trimmed === editJob.schedule.source
+          ? editJob.schedule
+          : parseSchedule(trimmed, now);
+      return {
+        runs: nextRuns(parsed, now, 3),
+        oneShot: parsed.kind === "once" || parsed.kind === "relative",
+      };
+    } catch (error) {
+      return { hint: error instanceof CronParseError ? error.message : String(error) };
+    }
+  }
+
+  private buildExpiresPreview(
+    raw: string,
+    now: number,
+    state: WizardState,
+  ): { at: number } | { hint: string } | null {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    if (
+      state.mode === "edit" &&
+      trimmed === state.initialExpiresAtText &&
+      state.initialExpiresAtMs !== undefined
+    ) {
+      return { at: state.initialExpiresAtMs };
+    }
+    try {
+      return { at: parseExpiresAt(trimmed, now) };
+    } catch (error) {
+      return { hint: error instanceof CronParseError ? error.message : String(error) };
     }
   }
 
@@ -465,6 +670,7 @@ export class CronManagementView implements Component {
       this.requestRender();
       return;
     }
+    state.error = null;
     state.input.handleInput(data);
     this.requestRender();
   }
@@ -607,6 +813,17 @@ export class CronManagementView implements Component {
       this.beginAdd();
       return;
     }
+    if (matchesKey(data, "e")) {
+      const job = this.selectedJob();
+      if (job && this.actions.update) this.beginEdit(job);
+      return;
+    }
+    if (data === "/") {
+      this.searchFocused = true;
+      this.queryCursor = this.query.length;
+      this.requestRender();
+      return;
+    }
     if (matchesKey(data, "c")) {
       if (this.jobs.some((job) => !job.enabled)) {
         this.confirm = { kind: "cleanup" };
@@ -655,6 +872,10 @@ export class CronManagementView implements Component {
     }
     if (matchesKey(data, "f")) {
       if (job) void this.run(() => this.actions.fireNow(job.id), `Firing ${job.name}…`);
+      return;
+    }
+    if (matchesKey(data, "e")) {
+      if (job && this.actions.update) this.beginEdit(job);
       return;
     }
     if (matchesKey(data, "d")) {
@@ -725,6 +946,7 @@ export class CronManagementView implements Component {
       this.mode = "list";
       return this.render(width);
     }
+    const now = Date.now();
     const innerWidth = Math.max(1, width - 2);
     const footer = this.renderFooter(innerWidth, true);
     const bodyRows = this.availableBodyRows(footer.length);
@@ -734,21 +956,52 @@ export class CronManagementView implements Component {
         : !job.enabled
           ? "paused"
           : job.nextRun !== undefined
-            ? `${formatUntil(job.nextRun, Date.now())} (${new Date(job.nextRun).toLocaleString()})`
+            ? `${formatUntil(job.nextRun, now)} (${new Date(job.nextRun).toLocaleString()})`
             : "finished";
-    const metadata = [
+    const runsSummary = `${job.runCount}${job.maxRuns !== undefined ? `/${job.maxRuns}` : ""}${job.gateSkippedCount ? ` (${job.gateSkippedCount} gated)` : ""}`;
+    const metadata: string[] = [
       ` State: ${job.enabled ? "enabled" : "paused"}`,
       ` Schedule: ${describeSchedule(job.schedule)}`,
       ` Next: ${next}`,
-      ` Runs: ${job.runCount}${job.gateSkippedCount ? ` (${job.gateSkippedCount} gated)` : ""}  Last: ${lastRunLabel(job, Date.now())}`,
+      ` Runs: ${runsSummary}  Last: ${lastRunLabel(job, now)}`,
+      ...(job.expiresAt !== undefined
+        ? [
+            ` Expires: ${job.expiresAt > now ? formatUntil(job.expiresAt, now) : "expired"} (${formatLocalStamp(job.expiresAt)})`,
+          ]
+        : []),
       ...(job.gate ? [` Gate: [${job.gate.when ?? "exit_zero"}] ${job.gate.cmd}`] : []),
+      ...(job.lastError
+        ? [this.theme.fg("error", ` Error: ${job.lastError.replace(/[\r\n]+/g, " ")}`)]
+        : []),
       ...(job.description ? [` Notes: ${job.description}`] : []),
     ];
+    // Show up to 3 recent runs below metadata when vertical space allows while
+    // keeping at least 3 rows for the prompt box.
+    const history = job.runHistory ?? [];
+    const maxHistoryLines = Math.min(3, Math.max(0, bodyRows - metadata.length - 5));
+    const historyLines =
+      history.length > 0 && maxHistoryLines > 0
+        ? [
+            this.theme.fg("dim", ` Recent runs (${history.length}):`),
+            ...history.slice(0, maxHistoryLines).map((rec) => {
+              const glyph = rec.status === "error" ? "!" : rec.status === "ok" ? "*" : "·";
+              const tone =
+                rec.status === "error" ? "error" : rec.status === "ok" ? "success" : "dim";
+              const detail = rec.detail ? `  ${rec.detail.replace(/[\r\n]+/g, " ")}` : "";
+              return (
+                `   ${this.theme.fg(tone, glyph)} ` +
+                this.theme.fg("dim", `${formatSince(rec.at, now)}`) +
+                `  ${this.theme.fg(tone, rec.status)}${detail}`
+              );
+            }),
+          ]
+        : [];
+    const headerLines = [...metadata, ...historyLines];
     const promptBoxWidth = Math.max(4, innerWidth - 2);
     const promptContentWidth = Math.max(1, promptBoxWidth - 4);
     const wrapped = wrapTextWithAnsi(job.prompt, promptContentWidth);
     const promptLines = wrapped.length > 0 ? wrapped : [""];
-    const capacity = Math.max(0, bodyRows - metadata.length - 2);
+    const capacity = Math.max(0, bodyRows - headerLines.length - 2);
     const promptRows = Math.max(1, capacity);
     this.detailPromptLineCount = promptLines.length;
     this.detailPromptRows = promptRows;
@@ -769,7 +1022,7 @@ export class CronManagementView implements Component {
     const top = `${title}${"─".repeat(Math.max(0, frameInner - visibleWidth(title)))}`;
     return this.renderPanel(
       [
-        ...metadata.slice(0, Math.max(0, bodyRows - 3)),
+        ...headerLines.slice(0, Math.max(0, bodyRows - 3)),
         this.theme.fg("border", ` ┌${top}┐ `),
         ...visible.map((line) => ` │ ${this.pad(line, promptContentWidth)} │ `),
         this.theme.fg("border", ` └${"─".repeat(frameInner)}┘ `),
@@ -821,7 +1074,7 @@ export class CronManagementView implements Component {
       if (perItem === 2) {
         const last =
           job.lastRun !== undefined ? `last ${formatSince(job.lastRun, Date.now())}` : "never run";
-        const meta = `    ${describeSchedule(job.schedule)}  ${formatRunCount(job.runCount)}  ${last}`;
+        const meta = `    ${describeSchedule(job.schedule)}  ${formatRunCount(job.runCount, job.maxRuns)}  ${last}`;
         const line = this.theme.fg("dim", meta);
         this.renderedRowJobIndex[bodyStartRow + rows.length] = itemIndex;
         rows.push(selected ? selectedBg(this.pad(line, width)) : this.pad(line, width));
@@ -838,32 +1091,82 @@ export class CronManagementView implements Component {
   private renderAdd(width: number): string[] {
     const state = this.adding;
     if (!state) return this.render(width);
+    const now = Date.now();
     const innerWidth = Math.max(1, width - 2);
 
-    const steps: AddStep[] = ["schedule", "prompt", "name"];
-    const stepIndex = steps.indexOf(state.step);
-    const stepLabels: Record<AddStep, string> = {
+    const steps = this.wizardSteps(state, now);
+    const stepIndex = Math.max(0, steps.indexOf(state.step));
+    const stepLabels: Record<WizardStep, string> = {
       schedule: "Schedule",
       prompt: "Prompt",
       name: "Name",
+      maxRuns: "Max runs (optional)",
+      expiresAt: "Expires at (optional)",
     };
     // Completed fields shown above the separator.
     const done: string[] = [];
-    if (state.step !== "schedule" && state.schedule)
+    if (stepIndex > 0 && state.schedule)
       done.push(this.theme.fg("dim", ` ✓ schedule  ${state.schedule}`));
-    if (state.step === "name" && state.prompt) {
+    if (stepIndex > 1 && state.prompt) {
       const preview = state.prompt.length > 48 ? `${state.prompt.slice(0, 48)}…` : state.prompt;
       done.push(this.theme.fg("dim", ` ✓ prompt    ${preview}`));
     }
+    if (stepIndex > 2) {
+      const nameLabel =
+        state.name || (state.mode === "edit" ? (state.editJob?.name ?? "(auto)") : "(auto)");
+      done.push(this.theme.fg("dim", ` ✓ name      ${nameLabel}`));
+    }
+    if (stepIndex > 3) {
+      done.push(
+        this.theme.fg(
+          "dim",
+          ` ✓ max runs  ${state.maxRuns !== undefined ? String(state.maxRuns) : "unlimited"}`,
+        ),
+      );
+    }
 
-    // Blank line above the content, plus a second blank line between the
-    // completed fields and the active one.
     const topPad = [""];
     const sep = done.length > 0 ? [""] : [];
 
-    // Active field: label only, hint lives in the Input placeholder.
     const labelLine = this.theme.fg("accent", ` ${stepLabels[state.step]}`);
     const inputLines = state.input.render(Math.max(1, innerWidth - 2)).map((line) => `  ${line}`);
+
+    // Live preview for schedule (next 3 trigger times) and expiresAt.
+    const previewLines: string[] = [];
+    if (state.step === "schedule") {
+      const preview = this.buildSchedulePreview(state.input.getValue(), now, state.editJob);
+      if (preview && "runs" in preview) {
+        if (preview.runs.length > 0) {
+          previewLines.push(
+            this.theme.fg(
+              "dim",
+              preview.oneShot ? "  Next run (once):" : `  Next ${preview.runs.length} runs:`,
+            ),
+          );
+          for (const [idx, ts] of preview.runs.entries()) {
+            const rel = idx === 0 ? ` (${formatUntil(ts, now)})` : "";
+            previewLines.push(
+              this.theme.fg("dim", `    ${idx + 1}. ${formatLocalStamp(ts)}${rel}`),
+            );
+          }
+        }
+      } else if (preview && "hint" in preview && !state.error) {
+        previewLines.push(this.theme.fg("dim", `  … ${preview.hint}`));
+      }
+    } else if (state.step === "expiresAt") {
+      const preview = this.buildExpiresPreview(state.input.getValue(), now, state);
+      if (preview && "at" in preview) {
+        previewLines.push(
+          this.theme.fg(
+            "dim",
+            `  Stops at ${formatLocalStamp(preview.at)} (${formatUntil(preview.at, now)})`,
+          ),
+        );
+      } else if (preview && "hint" in preview && !state.error) {
+        previewLines.push(this.theme.fg("dim", `  … ${preview.hint}`));
+      }
+    }
+
     const errorLines = state.error
       ? wrapTextWithAnsi(state.error, Math.max(1, innerWidth - 4)).map((line) =>
           this.theme.fg("warning", `  ! ${line}`),
@@ -880,6 +1183,11 @@ export class CronManagementView implements Component {
       ),
     ];
 
+    const title =
+      state.mode === "edit"
+        ? `Edit "${state.editJob?.name ?? "job"}" (${stepIndex + 1}/${steps.length})`
+        : `New cron job (${stepIndex + 1}/${steps.length})`;
+
     return this.renderPanel(
       [
         ...topPad,
@@ -887,11 +1195,12 @@ export class CronManagementView implements Component {
         ...sep,
         labelLine,
         ...inputLines,
+        ...(previewLines.length > 0 ? ["", ...previewLines] : []),
         ...(errorLines.length > 0 ? ["", ...errorLines] : []),
       ],
       footer,
       width,
-      `New cron job (${stepIndex + 1}/3)`,
+      title,
     );
   }
 
@@ -920,7 +1229,15 @@ export class CronManagementView implements Component {
         this.fitHints(
           width,
           "↑↓/jk select",
-          ["n add", "Enter view", "space pause", "f fire", "d remove", "c cleanup"],
+          [
+            "n add",
+            ...(this.actions.update ? ["e edit"] : []),
+            "Enter view",
+            "space pause",
+            "f fire",
+            "d remove",
+            "c cleanup",
+          ],
           "q close",
           "n add  q close",
         ),
@@ -930,7 +1247,14 @@ export class CronManagementView implements Component {
       this.fitHints(
         width,
         "↑↓/jk scroll",
-        ["^D/U half", "g/G ends", "space pause", "f fire", "d remove"],
+        [
+          "^D/U half",
+          "g/G ends",
+          ...(this.actions.update ? ["e edit"] : []),
+          "space pause",
+          "f fire",
+          "d remove",
+        ],
         "esc back",
         "↑↓  esc back",
       ),
@@ -1126,7 +1450,7 @@ export class CronManagementView implements Component {
                 name: job.name,
                 schedule: describeSchedule(job.schedule),
                 next,
-                runs: formatRunCount(job.runCount),
+                runs: formatRunCount(job.runCount, job.maxRuns),
               },
             };
           }),
@@ -1170,6 +1494,21 @@ export class CronManagementView implements Component {
                 wrap: "word",
               },
             },
+            ...(selected.lastError
+              ? [
+                  {
+                    id: `${TSP_OV_ID}.preview.error`,
+                    k: "text",
+                    p: {
+                      spans: [
+                        { t: "Last error: ", s: "error strong" },
+                        { t: selected.lastError.replace(/\s+/g, " "), s: "error" },
+                      ],
+                      wrap: "word",
+                    },
+                  } satisfies TspNode,
+                ]
+              : []),
             {
               id: `${TSP_OV_ID}.preview.acts`,
               k: "row",
@@ -1186,6 +1525,22 @@ export class CronManagementView implements Component {
                     actions: { click: "inspect" },
                   },
                 },
+                ...(this.actions.update
+                  ? [
+                      {
+                        id: `${TSP_OV_ID}.act.edit`,
+                        k: "button",
+                        p: {
+                          text: "Edit",
+                          size: "sm",
+                          variant: "quiet",
+                          keys: ["e"],
+                          disabled: this.busy,
+                          actions: { click: "edit" },
+                        },
+                      } satisfies TspNode,
+                    ]
+                  : []),
                 {
                   id: `${TSP_OV_ID}.act.toggle`,
                   k: "button",
@@ -1293,7 +1648,7 @@ export class CronManagementView implements Component {
                     k: "text",
                     p: {
                       role: "mpi.dlg.sub",
-                      text: "↑↓/jk select · Enter inspect · Space pause · f fire · n add · q close",
+                      text: "↑↓/jk select · Enter inspect · e edit · Space pause · f fire · n add · q close",
                       truncate: "end",
                       grow: 1,
                       min: { w: "0ch" },
@@ -1374,8 +1729,16 @@ export class CronManagementView implements Component {
           { k: "Next run", v: next },
           {
             k: "Runs",
-            v: `${job.runCount}${job.gateSkippedCount ? ` (${job.gateSkippedCount} gated)` : ""} · Last: ${lastRunLabel(job, now)}`,
+            v: `${job.runCount}${job.maxRuns !== undefined ? `/${job.maxRuns}` : ""}${job.gateSkippedCount ? ` (${job.gateSkippedCount} gated)` : ""} · Last: ${lastRunLabel(job, now)}`,
           },
+          ...(job.expiresAt !== undefined
+            ? [
+                {
+                  k: "Expires",
+                  v: `${job.expiresAt > now ? formatUntil(job.expiresAt, now) : "expired"} (${formatLocalStamp(job.expiresAt)})`,
+                },
+              ]
+            : []),
           ...(job.gate
             ? [
                 {
@@ -1388,6 +1751,68 @@ export class CronManagementView implements Component {
         ],
       },
     });
+
+    if (job.lastError) {
+      bodyNodes.push({
+        id: `${TSP_OV_ID}.detail.error`,
+        k: "card",
+        p: { tone: "error", icon: "warn", head: "Last run failed" },
+        c: [
+          {
+            id: `${TSP_OV_ID}.detail.error.text`,
+            k: "text",
+            p: { text: job.lastError, wrap: "word", selectable: true },
+          },
+        ],
+      });
+    }
+
+    if (job.runHistory && job.runHistory.length > 0) {
+      bodyNodes.push({
+        id: `${TSP_OV_ID}.detail.history`,
+        k: "col",
+        p: { role: "mpi.dlg.preview", gap: "xs" },
+        c: [
+          {
+            id: `${TSP_OV_ID}.detail.history.head`,
+            k: "text",
+            p: {
+              role: "mpi.dlg.preview.head",
+              text: `Recent runs (${job.runHistory.length})`,
+            },
+          },
+          {
+            id: `${TSP_OV_ID}.detail.history.table`,
+            k: "table",
+            p: {
+              cols: [
+                { id: "status", head: "Status", priority: 5 },
+                { id: "when", head: "When", mono: true, priority: 4 },
+                { id: "detail", head: "Detail", grow: 1, truncate: "end", priority: 3 },
+              ],
+              rows: job.runHistory.slice(0, 5).map((rec, index) => ({
+                id: `run-${index}`,
+                cells: {
+                  status: {
+                    badge: {
+                      text: rec.status,
+                      tone:
+                        rec.status === "error"
+                          ? "error"
+                          : rec.status === "ok"
+                            ? "success"
+                            : "neutral",
+                    },
+                  },
+                  when: formatSince(rec.at, now),
+                  detail: rec.detail ?? (rec.status === "ok" ? "delivered" : "—"),
+                },
+              })),
+            },
+          },
+        ],
+      });
+    }
 
     const wrapWidth = isNarrow ? Math.max(24, cols - 10) : 72;
     const wrappedPrompt = wrapTextWithAnsi(job.prompt, wrapWidth);
@@ -1470,6 +1895,21 @@ export class CronManagementView implements Component {
               p: { text: "Back", variant: "quiet", keys: ["esc"], actions: { click: "back" } },
             },
             { id: `${TSP_OV_ID}.detail-sp`, k: "spacer", p: { size: "xs", grow: 1 } },
+            ...(this.actions.update
+              ? [
+                  {
+                    id: `${TSP_OV_ID}.detail.edit`,
+                    k: "button",
+                    p: {
+                      text: "Edit",
+                      variant: "default",
+                      keys: ["e"],
+                      disabled: this.busy,
+                      actions: { click: "edit" },
+                    },
+                  } satisfies TspNode,
+                ]
+              : []),
             {
               id: `${TSP_OV_ID}.detail.toggle`,
               k: "button",
@@ -1514,25 +1954,46 @@ export class CronManagementView implements Component {
 
   private renderAddTsp(isNarrow: boolean): TspNode {
     const state = this.adding!;
-    const steps: AddStep[] = ["schedule", "prompt", "name"];
-    const stepIndex = steps.indexOf(state.step);
-    const stepTitles: Record<AddStep, string> = {
+    const now = Date.now();
+    const steps = this.wizardSteps(state, now);
+    const stepIndex = Math.max(0, steps.indexOf(state.step));
+    const isLastStep = stepIndex === steps.length - 1;
+    const stepTitles: Record<WizardStep, string> = {
       schedule: "Schedule expression",
       prompt: "Prompt to execute",
-      name: "Job name (optional)",
+      name: state.mode === "edit" ? "Job name" : "Job name (optional)",
+      maxRuns: "Max runs (optional)",
+      expiresAt: "Expires at (optional)",
     };
-    const placeholders: Record<AddStep, string> = {
+    const placeholders: Record<WizardStep, string> = {
       schedule: "e.g. 0 9 * * *, every 5m, +30s, 2026-10-01T09:00",
       prompt: "Text sent as a user message when the job fires",
-      name: "Leave blank to auto-derive from the prompt",
+      name:
+        state.mode === "edit"
+          ? "Leave blank to keep the current name"
+          : "Leave blank to auto-derive from the prompt",
+      maxRuns: "Positive integer, e.g. 10 (blank = unlimited)",
+      expiresAt: "e.g. +2h, +1d, or 2026-10-01T18:00 (blank = never)",
     };
 
     const donePairs: Array<{ k: string; v: string }> = [];
-    if (state.step !== "schedule" && state.schedule) {
+    if (stepIndex > 0 && state.schedule) {
       donePairs.push({ k: "Schedule", v: state.schedule });
     }
-    if (state.step === "name" && state.prompt) {
+    if (stepIndex > 1 && state.prompt) {
       donePairs.push({ k: "Prompt", v: state.prompt });
+    }
+    if (stepIndex > 2) {
+      donePairs.push({
+        k: "Name",
+        v: state.name || (state.mode === "edit" ? (state.editJob?.name ?? "(auto)") : "(auto)"),
+      });
+    }
+    if (stepIndex > 3) {
+      donePairs.push({
+        k: "Max runs",
+        v: state.maxRuns !== undefined ? String(state.maxRuns) : "unlimited",
+      });
     }
 
     const { value: currentValue, cursor: currentCursor } = readInputSnapshot(state.input);
@@ -1555,13 +2016,74 @@ export class CronManagementView implements Component {
       p: {
         variant: "field",
         clear: true,
-        mono: state.step === "schedule",
+        mono: state.step === "schedule" || state.step === "maxRuns" || state.step === "expiresAt",
         text: currentValue,
         cursor: Math.max(0, Math.min(currentCursor, currentValue.length)),
         placeholder: placeholders[state.step],
         aria: stepTitles[state.step],
       },
     });
+
+    if (state.step === "schedule") {
+      const preview = this.buildSchedulePreview(currentValue, now, state.editJob);
+      if (preview && "runs" in preview && preview.runs.length > 0) {
+        bodyNodes.push({
+          id: `${TSP_OV_ID}.add.preview`,
+          k: "col",
+          p: { role: "mpi.dlg.preview", gap: "xs" },
+          c: [
+            {
+              id: `${TSP_OV_ID}.add.preview.head`,
+              k: "text",
+              p: {
+                role: "mpi.dlg.preview.head",
+                text: preview.oneShot ? "Next run (once)" : `Next ${preview.runs.length} runs`,
+              },
+            },
+            ...preview.runs.map(
+              (ts, idx) =>
+                ({
+                  id: `${TSP_OV_ID}.add.preview.r${idx}`,
+                  k: "text",
+                  p: {
+                    spans: [
+                      { t: `${idx + 1}. ${formatLocalStamp(ts)}`, s: "code" },
+                      ...(idx === 0 ? [{ t: ` · ${formatUntil(ts, now)}`, s: "muted" }] : []),
+                    ],
+                  },
+                }) satisfies TspNode,
+            ),
+          ],
+        });
+      } else if (preview && "hint" in preview && !state.error) {
+        bodyNodes.push({
+          id: `${TSP_OV_ID}.add.hint`,
+          k: "text",
+          p: { spans: [{ t: preview.hint, s: "muted" }], wrap: "word" },
+        });
+      }
+    } else if (state.step === "expiresAt") {
+      const preview = this.buildExpiresPreview(currentValue, now, state);
+      if (preview && "at" in preview) {
+        bodyNodes.push({
+          id: `${TSP_OV_ID}.add.preview`,
+          k: "text",
+          p: {
+            spans: [
+              { t: `Stops at ${formatLocalStamp(preview.at)}`, s: "code" },
+              { t: ` · ${formatUntil(preview.at, now)}`, s: "muted" },
+            ],
+          },
+        });
+      } else if (preview && "hint" in preview && !state.error) {
+        bodyNodes.push({
+          id: `${TSP_OV_ID}.add.hint`,
+          k: "text",
+          p: { spans: [{ t: preview.hint, s: "muted" }], wrap: "word" },
+        });
+      }
+    }
+
     if (state.error) {
       bodyNodes.push({
         id: `${TSP_OV_ID}.add.err`,
@@ -1579,9 +2101,9 @@ export class CronManagementView implements Component {
         modal: true,
         role: "mpi.dlg.sheet",
         ...(isNarrow ? { mark: "narrow" } : {}),
-        icon: "plus",
-        head: "New Cron Job",
-        meta: `Step ${stepIndex + 1} of 3`,
+        icon: state.mode === "edit" ? "clock" : "plus",
+        head: state.mode === "edit" ? `Edit "${state.editJob?.name ?? "Job"}"` : "New Cron Job",
+        meta: `Step ${stepIndex + 1} of ${steps.length}`,
         end: TSP_CLOSE_ID,
         foot: TSP_FOOT_ID,
         actions: { outside: "add-cancel" },
@@ -1594,7 +2116,7 @@ export class CronManagementView implements Component {
             icon: "x",
             variant: "quiet",
             size: "sm",
-            aria: "Cancel new cron job",
+            aria: state.mode === "edit" ? "Cancel editing cron job" : "Cancel new cron job",
             actions: { click: "add-cancel" },
           },
         },
@@ -1619,8 +2141,8 @@ export class CronManagementView implements Component {
               id: `${TSP_OV_ID}.add.next`,
               k: "button",
               p: {
-                text: state.step === "name" ? "Create Job" : "Next",
-                icon: state.step === "name" ? "check" : undefined,
+                text: isLastStep ? (state.mode === "edit" ? "Save Changes" : "Create Job") : "Next",
+                icon: isLastStep ? "check" : undefined,
                 variant: "primary",
                 keys: ["enter"],
                 actions: { click: "add-submit" },
@@ -1786,6 +2308,10 @@ export class CronManagementView implements Component {
         }
         case "add": {
           this.beginAdd();
+          return true;
+        }
+        case "edit": {
+          if (activeJob && this.actions.update) this.beginEdit(activeJob);
           return true;
         }
         case "add-back": {

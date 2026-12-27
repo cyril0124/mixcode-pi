@@ -2,10 +2,13 @@ import { describe, expect, test } from "bun:test";
 import {
   CronParseError,
   describeSchedule,
+  formatRunCount,
   formatSince,
   formatUntil,
   isValidCronExpression,
   nextRun,
+  nextRuns,
+  parseExpiresAt,
   parseSchedule,
 } from "./cron-engine.js";
 import type { JobSchedule } from "./types.js";
@@ -432,5 +435,48 @@ describe("formatSince", () => {
     for (const [elapsed, expected] of cases) {
       expect(formatSince(NOW - elapsed, NOW)).toBe(expected);
     }
+  });
+});
+
+describe("parseExpiresAt", () => {
+  test("parses relative offsets and future ISO timestamps", () => {
+    expect(parseExpiresAt("+30m", NOW)).toBe(NOW + 30 * MINUTE_MS);
+    expect(parseExpiresAt("+2h", NOW)).toBe(NOW + 2 * HOUR_MS);
+    expect(parseExpiresAt("2026-09-23T18:30", NOW)).toBe(local(2026, 9, 23, 18, 30));
+    expect(parseExpiresAt("2026-09-24T00:00:00Z", NOW)).toBe(Date.parse("2026-09-24T00:00:00Z"));
+  });
+
+  test("rejects empty, past, or invalid expiration inputs", () => {
+    for (const bad of ["", "   ", "2026-09-23T12:00", "2026-09-22T09:00", "every 5m", "tomorrow"]) {
+      expect(() => parseExpiresAt(bad, NOW)).toThrow(CronParseError);
+    }
+  });
+});
+
+describe("nextRuns", () => {
+  test("computes multiple upcoming runs and honours one-shot, expiresAt, and maxRuns", () => {
+    const interval = parseSchedule("every 5m", NOW);
+    expect(nextRuns(interval, NOW, 3)).toEqual([
+      NOW + 5 * MINUTE_MS,
+      NOW + 10 * MINUTE_MS,
+      NOW + 15 * MINUTE_MS,
+    ]);
+    expect(nextRuns(interval, NOW, 3, { expiresAt: NOW + 12 * MINUTE_MS })).toEqual([
+      NOW + 5 * MINUTE_MS,
+      NOW + 10 * MINUTE_MS,
+    ]);
+    expect(nextRuns(interval, NOW, 3, { maxRuns: 4, runCount: 3 })).toEqual([NOW + 5 * MINUTE_MS]);
+    expect(nextRuns(interval, NOW, 3, { maxRuns: 4, runCount: 4 })).toEqual([]);
+
+    const once = parseSchedule("+30s", NOW);
+    expect(nextRuns(once, NOW, 3)).toEqual([NOW + 30 * SECOND_MS]);
+  });
+});
+
+describe("formatRunCount", () => {
+  test("formats plain counts and capped counts with maxRuns", () => {
+    expect(formatRunCount(0)).toBe("0 runs");
+    expect(formatRunCount(1)).toBe("1 run");
+    expect(formatRunCount(3, 10)).toBe("3/10 runs");
   });
 });

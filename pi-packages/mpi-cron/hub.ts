@@ -10,7 +10,14 @@ import { nextRun } from "./cron-engine.js";
 import { evaluateGate, formatGatedPrompt, type GateRunner } from "./gate.js";
 import type { CronStore } from "./storage.js";
 import { CronStorageError } from "./storage.js";
-import type { CronInstance, CronJob, CronJobPatch } from "./types.js";
+import {
+  type CronInstance,
+  type CronJob,
+  type CronJobPatch,
+  type CronRunRecord,
+  MAX_ERROR_LENGTH,
+  MAX_RUN_HISTORY,
+} from "./types.js";
 
 /** Minimal clock/timer seam so tests can drive firing without real timers. */
 export interface HubClock {
@@ -204,18 +211,23 @@ export class CronHub {
   private dueAt(job: CronJob, now: number): number | undefined {
     if (!job.enabled) return undefined;
     if (job.claim !== undefined) return undefined; // a run is in flight
+    if (job.maxRuns !== undefined && job.runCount >= job.maxRuns) return undefined;
     // Session-owned jobs only schedule while their owning tab is live in this
     // process; unowned jobs (legacy or subagent-created) keep scheduling.
     if (job.createdBy !== undefined && !this.instances.has(job.createdBy)) return undefined;
     const planned = job.nextRun ?? this.computeNext(job, now);
     if (planned === undefined) return undefined;
+    if (job.expiresAt !== undefined && planned > job.expiresAt) return undefined;
     return planned;
   }
 
   /** Next fire time for a job, or undefined when the schedule is exhausted. */
   private computeNext(job: CronJob, from: number): number | undefined {
+    if (job.maxRuns !== undefined && job.runCount >= job.maxRuns) return undefined;
     try {
-      return nextRun(job.schedule, from);
+      const candidate = nextRun(job.schedule, from);
+      if (job.expiresAt !== undefined && candidate > job.expiresAt) return undefined;
+      return candidate;
     } catch {
       // Exhausted or invalid schedule: the job stays visible but stops firing.
       return undefined;
@@ -342,14 +354,30 @@ export class CronHub {
     // Plan the next run from the run's own end time; a job whose schedule is
     // exhausted is disabled so the store does not keep a dead entry enabled.
     const finishedAt = this.clock.now();
+    const normalizedDetail = detail.trim().slice(0, MAX_ERROR_LENGTH) || undefined;
+    const lastError =
+      status === "error" ? (normalizedDetail ?? "run failed") : status === "ok" ? null : undefined;
+    // Silent gate skips are tracked by `gateSkippedCount` so frequent polling
+    // ticks do not evict real deliveries or failures from `runHistory`.
+    const runHistory: CronRunRecord[] | undefined =
+      status === "skipped"
+        ? claimed.runHistory
+        : [
+            {
+              at: finishedAt,
+              status,
+              ...(normalizedDetail ? { detail: normalizedDetail } : {}),
+            },
+            ...(claimed.runHistory ?? []),
+          ].slice(0, MAX_RUN_HISTORY);
+
     let nextAt: number | undefined;
     if (claimed.schedule.kind === "once" || claimed.schedule.kind === "relative") {
       nextAt = undefined;
+    } else if (claimed.maxRuns !== undefined && runCount >= claimed.maxRuns) {
+      nextAt = undefined;
     } else {
-      nextAt = this.computeNext(claimed, Math.max(finishedAt, startedAt));
-      if (nextAt !== undefined && claimed.expiresAt !== undefined && nextAt > claimed.expiresAt) {
-        nextAt = undefined;
-      }
+      nextAt = this.computeNext({ ...claimed, runCount }, Math.max(finishedAt, startedAt));
     }
 
     await this.store.release(jobId, token, {
@@ -357,6 +385,8 @@ export class CronHub {
       runCount,
       lastRun: finishedAt,
       nextRun: nextAt ?? null,
+      ...(lastError !== undefined ? { lastError } : {}),
+      ...(runHistory !== undefined ? { runHistory } : {}),
       ...(lastGateHash !== undefined ? { lastGateHash } : {}),
       ...(gateSkippedCount !== undefined ? { gateSkippedCount } : {}),
       ...(nextAt === undefined && claimed.enabled ? { enabled: false } : {}),
@@ -365,15 +395,20 @@ export class CronHub {
       ...(nextAt === undefined ? { remove: true } : {}),
     });
 
+    const finishedJob: CronJob = {
+      ...claimed,
+      runCount,
+      lastRun: finishedAt,
+      lastStatus: status,
+      ...(runHistory !== undefined ? { runHistory } : {}),
+      ...(lastGateHash !== undefined ? { lastGateHash } : {}),
+      ...(gateSkippedCount !== undefined ? { gateSkippedCount } : {}),
+    };
+    if (lastError === null) delete finishedJob.lastError;
+    else if (lastError !== undefined) finishedJob.lastError = lastError;
+
     this.onRunFinished?.({
-      job: {
-        ...claimed,
-        runCount,
-        lastRun: finishedAt,
-        lastStatus: status,
-        ...(lastGateHash !== undefined ? { lastGateHash } : {}),
-        ...(gateSkippedCount !== undefined ? { gateSkippedCount } : {}),
-      },
+      job: finishedJob,
       status,
       detail,
       delivered,
@@ -443,6 +478,8 @@ export class CronHub {
       enabled: true,
       runCount: 0,
       createdAt: now,
+      ...(input.expiresAt !== undefined ? { expiresAt: input.expiresAt } : {}),
+      ...(input.maxRuns !== undefined ? { maxRuns: input.maxRuns } : {}),
     };
     const nextAt = this.computeNext(preview, now);
     const job = await this.store.add(input, nextAt);
@@ -458,8 +495,11 @@ export class CronHub {
     // Always re-plan here: the caller may have moved the schedule, re-enabled the
     // job, or cleared a stuck claim, and the prompt/name edits do not change it.
     const merged: CronJob = { ...current, ...patch } as CronJob;
+    if (patch.expiresAt === null) delete merged.expiresAt;
+    if (patch.maxRuns === null) delete merged.maxRuns;
     if (patch.gate === null) delete merged.gate;
     if (patch.lastGateHash === null) delete merged.lastGateHash;
+    if (patch.lastError === null) delete merged.lastError;
     const nextAt = merged.enabled ? this.computeNext(merged, this.clock.now()) : undefined;
     const updated = await this.store.update(id, { ...patch, nextRun: nextAt ?? null });
     await this.refresh();

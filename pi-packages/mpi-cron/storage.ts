@@ -14,7 +14,14 @@ import { hostname } from "node:os";
 import * as path from "node:path";
 import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
 import { GATE_WHEN_VALUES, MAX_GATE_TIMEOUT_MS, MIN_GATE_TIMEOUT_MS } from "./gate.js";
-import type { CronJob, CronJobInput, CronJobPatch, GateWhen, RunStatus } from "./types.js";
+import type {
+  CronJob,
+  CronJobInput,
+  CronJobPatch,
+  CronRunRecord,
+  GateWhen,
+  RunStatus,
+} from "./types.js";
 
 export interface CronStoreOptions {
   /** Working directory whose `<cwd>/.pi/cron/jobs.json` holds the jobs. */
@@ -57,6 +64,7 @@ export const LOCK_STALE_MS = 30_000;
 const CLAIM_STALE_MS = 30 * 60 * 1000;
 
 const RUN_STATUSES: readonly RunStatus[] = ["ok", "error", "running", "skipped"];
+const RECORD_STATUSES: readonly CronRunRecord["status"][] = ["ok", "error", "skipped"];
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => {
@@ -163,6 +171,21 @@ function validateGate(file: string, where: string, value: unknown): void {
   }
 }
 
+function validateRunHistory(file: string, where: string, value: unknown): void {
+  if (value === undefined) return;
+  if (!Array.isArray(value)) fail(file, `${where}.runHistory must be an array`);
+  for (let i = 0; i < value.length; i += 1) {
+    const entry = value[i];
+    const itemWhere = `${where}.runHistory[${i}]`;
+    if (!isRecord(entry)) fail(file, `${itemWhere} must be an object`);
+    requireFiniteNumber(file, itemWhere, "at", entry.at);
+    if (!RECORD_STATUSES.includes(entry.status as CronRunRecord["status"])) {
+      fail(file, `${itemWhere}.status must be one of ${RECORD_STATUSES.join("|")}`);
+    }
+    requireOptionalNonEmptyString(file, itemWhere, "detail", entry.detail);
+  }
+}
+
 function validateJob(file: string, index: number, value: unknown): CronJob {
   const where = `jobs[${index}]`;
   if (!isRecord(value)) fail(file, `${where} must be an object`);
@@ -192,6 +215,14 @@ function validateJob(file: string, index: number, value: unknown): CronJob {
   requireOptionalFiniteNumber(file, where, "lastRun", value.lastRun);
   requireOptionalFiniteNumber(file, where, "nextRun", value.nextRun);
   requireOptionalFiniteNumber(file, where, "expiresAt", value.expiresAt);
+  if (
+    value.maxRuns !== undefined &&
+    (!Number.isInteger(value.maxRuns) || (value.maxRuns as number) < 1)
+  ) {
+    fail(file, `${where}.maxRuns must be a positive integer`);
+  }
+  requireOptionalNonEmptyString(file, where, "lastError", value.lastError);
+  validateRunHistory(file, where, value.runHistory);
   requireOptionalNonEmptyString(file, where, "description", value.description);
   requireOptionalNonEmptyString(file, where, "claim", value.claim);
   requireOptionalNonEmptyString(file, where, "createdBy", value.createdBy);
@@ -277,6 +308,7 @@ export class CronStore {
     if (input.description !== undefined) job.description = input.description;
     if (input.createdBy !== undefined) job.createdBy = input.createdBy;
     if (input.expiresAt !== undefined) job.expiresAt = input.expiresAt;
+    if (input.maxRuns !== undefined) job.maxRuns = input.maxRuns;
     if (input.gate !== undefined) job.gate = input.gate;
     if (nextRun !== undefined) job.nextRun = nextRun;
 
@@ -301,8 +333,11 @@ export class CronStore {
       const current = jobs[index] as CronJob;
       const merged: CronJob = { ...current, ...patch } as CronJob;
       if (patch.nextRun === null) delete merged.nextRun;
+      if (patch.expiresAt === null) delete merged.expiresAt;
+      if (patch.maxRuns === null) delete merged.maxRuns;
       if (patch.gate === null) delete merged.gate;
       if (patch.lastGateHash === null) delete merged.lastGateHash;
+      if (patch.lastError === null) delete merged.lastError;
 
       updated = merged;
       const next = [...jobs];
@@ -383,6 +418,8 @@ export class CronStore {
       remove?: boolean;
       lastGateHash?: string;
       gateSkippedCount?: number;
+      lastError?: string | null;
+      runHistory?: CronRunRecord[];
     },
   ): Promise<void> {
     await this.mutate((jobs) => {
@@ -408,6 +445,9 @@ export class CronStore {
       else if (result.nextRun !== undefined) merged.nextRun = result.nextRun;
       if (result.lastGateHash !== undefined) merged.lastGateHash = result.lastGateHash;
       if (result.gateSkippedCount !== undefined) merged.gateSkippedCount = result.gateSkippedCount;
+      if (result.lastError === null) delete merged.lastError;
+      else if (result.lastError !== undefined) merged.lastError = result.lastError;
+      if (result.runHistory !== undefined) merged.runHistory = result.runHistory;
 
       const next = [...jobs];
       next[index] = merged;

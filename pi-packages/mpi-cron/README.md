@@ -10,7 +10,7 @@ Schedule prompts per MixCode tab. Jobs are persisted under `<cwd>/.pi/cron/jobs.
 | Surface | Purpose |
 |---|---|
 | `cron` tool | Agents create, list, update, remove, enable/disable, fire, and clean up jobs for the current tab (plus unowned jobs). |
-| `/cron` | Management overlay for the current tab's jobs (plus unowned jobs): filtered job list with schedule, run count, and last-run age; an inline create wizard; job detail with the prompt, pause/resume, fire now, remove, cleanup. |
+| `/cron` | Management overlay for the current tab's jobs (plus unowned jobs): filtered job list with schedule, run count/cap, and last-run age; inline create and in-place edit wizards with live next-3-run preview and optional `maxRuns`/`expiresAt` limits; job detail with prompt, failure reason, recent runs, pause/resume, fire now, remove, cleanup. |
 | `/cron stop <id\|name>` | Remove a job owned by the current tab by id or name without opening the overlay. Tab-completion lists this tab's active jobs. |
 | Widget | `belowEditor` dock showing this tab's own jobs and subagent-created jobs, with status, schedule, time to next run, and run count. Hovering a job row highlights it; clicking opens `/cron` directly on that job's detail view, and clicking `… N more` opens the full list. Hidden while it has none to show. |
 | Transcript marker | Every finished run appends a `scheduled_prompt` entry to the session that received the prompt, with the run outcome. |
@@ -63,13 +63,19 @@ Agents use `cron` for user-requested reminders, future work, and recurring check
 
 | Action | Required parameters | Notes |
 |---|---|---|
-| `add` | `schedule`, `prompt` | Optional `name`, `description`, and Smart Gate options (`gateCmd`, `gateWhen`, `gateTimeoutMs`, `gateInjectOutput`). Refused from inside a fired prompt, which prevents a job from scheduling its own chain. |
-| `list` | none | Summarises this tab's jobs (plus unowned jobs). |
-| `update` | `jobId` | Any of `name`, `description`, `prompt`, `schedule`, `enabled`, `gateCmd` (`""` removes the gate), `gateWhen`, `gateTimeoutMs`, `gateInjectOutput`. |
+| `add` | `schedule`, `prompt` | Optional `name`, `description`, stop limits (`expiresAt` as `+2h`/`+1d`/ISO timestamp, `maxRuns` positive integer), and Smart Gate options (`gateCmd`, `gateWhen`, `gateTimeoutMs`, `gateInjectOutput`). Refused from inside a fired prompt, which prevents a job from scheduling its own chain. |
+| `list` | none | Summarises this tab's jobs (plus unowned jobs), including `maxRuns`, `expiresAt`, and `lastError`. |
+| `update` | `jobId` | Any of `name`, `description`, `prompt`, `schedule`, `enabled`, `expiresAt` (`""` removes), `maxRuns` (`0` removes), `gateCmd` (`""` removes the gate), `gateWhen`, `gateTimeoutMs`, `gateInjectOutput`. |
 | `remove` | `jobId` | Deletes the job. |
 | `enable` / `disable` | `jobId` | Resumes or pauses without deleting. |
 | `fire` | `jobId` | Runs now; still claims and evaluates any configured gate, so a manual fire cannot duplicate a pending run. |
 | `cleanup` | none | Deletes this tab's paused jobs (plus unowned paused jobs). |
+
+## Stop limits and run history
+
+- `maxRuns`: stop a repeating job automatically after `N` deliveries (Smart Gate skipped ticks do not count toward `maxRuns`). Shown as `runs/max` in the tool, widget, and `/cron` view.
+- `expiresAt`: stop a job automatically once its next scheduled run would pass this deadline (`+30m`, `+2h`, `+1d`, or ISO timestamp).
+- `lastError` and `runHistory`: failed deliveries and gate errors persist the failure reason in `lastError` (cleared on the next successful run) and keep up to 10 recent execution records (`ok`/`error`, newest first) in `runHistory`, surfaced in `cron list` and the `/cron` detail view.
 
 ## Smart Gate
 
@@ -92,8 +98,10 @@ Every action returns the same data as `details` and `structuredContent`, with a 
 | Key | Action |
 |---|---|
 | `↑` `↓`, `j` `k` | Move the selection |
-| `Enter` | Open the job; the detail view scrolls the prompt with `↑`/`↓`, `j`/`k`, `Ctrl+D`/`Ctrl+U`, `g`/`G` |
-| `n` | Create a job: schedule, then prompt, then an optional name |
+| `Enter` | Open the job; the detail view shows metadata, `lastError`, recent runs, and scrolls the prompt with `↑`/`↓`, `j`/`k`, `Ctrl+D`/`Ctrl+U`, `g`/`G` |
+| `n` | Create a job: schedule (with live next-3-run preview), prompt, optional name, and for repeating schedules optional `maxRuns` and `expiresAt` |
+| `e` | Edit the selected or open job in place (schedule, prompt, name, `maxRuns`, `expiresAt`) |
+| `/` | Focus the filter input (disables single-letter shortcuts while typing) |
 | `space` | Pause or resume the selected job |
 | `f` | Fire the selected job now |
 | `d` | Remove the selected job. Asks for `y` first |

@@ -234,6 +234,11 @@ export default function mpiCron(pi: ExtensionAPI) {
                 if (tab) tab.jobs = cronHub.cachedJobs();
                 return job;
               },
+              update: async (id, patch) => {
+                const job = await cronHub.update(id, patch);
+                if (tab) tab.jobs = cronHub.cachedJobs();
+                return job;
+              },
               setEnabled: async (id, enabled) => {
                 await cronHub.update(id, { enabled });
               },

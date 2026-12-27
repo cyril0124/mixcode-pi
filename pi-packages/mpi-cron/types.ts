@@ -30,6 +30,21 @@ export type JobGate = {
 /** Terminal state of the most recent run. */
 export type RunStatus = "ok" | "error" | "running" | "skipped";
 
+/** Maximum number of recent runs retained per job in jobs.json. */
+export const MAX_RUN_HISTORY = 10;
+
+/** Maximum length of persisted error/detail text per run. */
+export const MAX_ERROR_LENGTH = 500;
+
+/** One persisted execution record kept in a job's bounded run history. */
+export type CronRunRecord = {
+  /** Epoch ms when the run finished. */
+  at: number;
+  status: Exclude<RunStatus, "running">;
+  /** Failure reason or short run detail, when present. */
+  detail?: string;
+};
+
 export type CronJob = {
   id: string;
   name: string;
@@ -41,6 +56,10 @@ export type CronJob = {
   /** Epoch ms of the last completed or started run. */
   lastRun?: number;
   lastStatus?: RunStatus;
+  /** Error message from the most recent run when `lastStatus === "error"`. */
+  lastError?: string;
+  /** Bounded recent execution history, newest first. */
+  runHistory?: CronRunRecord[];
   /** Absolute epoch ms of the next planned run; absent for disabled jobs. */
   nextRun?: number;
   /** Token of the run currently in flight; absent when the job is not claimed. */
@@ -54,6 +73,8 @@ export type CronJob = {
   createdBy?: string;
   /** Absolute epoch ms after which the job stops without being explicitly disabled. */
   expiresAt?: number;
+  /** Maximum number of deliveries before the job stops automatically. */
+  maxRuns?: number;
   /** Optional pre-flight shell probe that gates prompt delivery. */
   gate?: JobGate;
   /** SHA-256 hex digest of the last probe output (used by `when: "changed"`). */
@@ -63,10 +84,15 @@ export type CronJob = {
 };
 
 /** Patch accepted by store/hub updates; null clears optional fields explicitly. */
-export type CronJobPatch = Partial<Omit<CronJob, "nextRun" | "gate" | "lastGateHash">> & {
+export type CronJobPatch = Partial<
+  Omit<CronJob, "nextRun" | "expiresAt" | "maxRuns" | "gate" | "lastGateHash" | "lastError">
+> & {
   nextRun?: number | null;
+  expiresAt?: number | null;
+  maxRuns?: number | null;
   gate?: JobGate | null;
   lastGateHash?: string | null;
+  lastError?: string | null;
 };
 
 /** Fields a caller may set when creating a job; the store fills the rest. */
@@ -77,6 +103,7 @@ export interface CronJobInput {
   schedule: JobSchedule;
   createdBy?: string;
   expiresAt?: number;
+  maxRuns?: number;
   gate?: JobGate;
 }
 

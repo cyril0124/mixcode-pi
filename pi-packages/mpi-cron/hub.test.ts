@@ -8,7 +8,13 @@ import { describe, expect, test } from "bun:test";
 import type { GateRunner } from "./gate.js";
 import { CronHub, type HubClock, MAX_TIMEOUT_MS, resetCronHubForTests } from "./hub.js";
 import { CronStorageError } from "./storage.js";
-import type { CronInstance, CronJob, JobSchedule } from "./types.js";
+import {
+  type CronInstance,
+  type CronJob,
+  type CronRunRecord,
+  type JobSchedule,
+  MAX_RUN_HISTORY,
+} from "./types.js";
 
 /** Deterministic clock: timers only run when the test advances time. */
 class FakeClock implements HubClock {
@@ -106,14 +112,23 @@ class FakeStore {
   async update(id: string, patch: Partial<CronJob> & { nextRun?: number | null }) {
     const job = this.jobs.get(id);
     if (!job) throw new CronStorageError(`No cron job with id "${id}".`);
-    const { nextRun, gate, lastGateHash, ...rest } = patch as Record<string, unknown>;
+    const { nextRun, expiresAt, maxRuns, gate, lastGateHash, lastError, ...rest } = patch as Record<
+      string,
+      unknown
+    >;
     const merged: CronJob = { ...job, ...(rest as Partial<CronJob>) };
     if (nextRun === null) delete merged.nextRun;
     else if (nextRun !== undefined) merged.nextRun = nextRun as number;
+    if (expiresAt === null) delete merged.expiresAt;
+    else if (expiresAt !== undefined) merged.expiresAt = expiresAt as number;
+    if (maxRuns === null) delete merged.maxRuns;
+    else if (maxRuns !== undefined) merged.maxRuns = maxRuns as number;
     if (gate === null) delete merged.gate;
     else if (gate !== undefined) merged.gate = gate as CronJob["gate"];
     if (lastGateHash === null) delete merged.lastGateHash;
     else if (lastGateHash !== undefined) merged.lastGateHash = lastGateHash as string;
+    if (lastError === null) delete merged.lastError;
+    else if (lastError !== undefined) merged.lastError = lastError as string;
     this.jobs.set(id, merged);
     return { ...merged };
   }
@@ -146,6 +161,8 @@ class FakeStore {
       remove?: boolean;
       lastGateHash?: string;
       gateSkippedCount?: number;
+      lastError?: string | null;
+      runHistory?: CronRunRecord[];
     },
   ): Promise<void> {
     const job = this.jobs.get(id);
@@ -167,6 +184,9 @@ class FakeStore {
     if (result.enabled !== undefined) merged.enabled = result.enabled;
     if (result.lastGateHash !== undefined) merged.lastGateHash = result.lastGateHash;
     if (result.gateSkippedCount !== undefined) merged.gateSkippedCount = result.gateSkippedCount;
+    if (result.lastError === null) delete merged.lastError;
+    else if (result.lastError !== undefined) merged.lastError = result.lastError;
+    if (result.runHistory !== undefined) merged.runHistory = result.runHistory;
     this.jobs.set(id, merged);
   }
 
@@ -698,7 +718,118 @@ describe("CronHub Smart Gate", () => {
     const stored = await store.get("timeout-job");
     expect(stored?.runCount).toBe(0);
     expect(stored?.lastStatus).toBe("error");
+    expect(stored?.lastError).toBe("gate timed out after 200ms");
+    expect(stored?.runHistory).toEqual([
+      { at: expect.any(Number), status: "error", detail: "gate timed out after 200ms" },
+    ]);
     expect(stored?.lastGateHash).toBe("prev-hash");
+  });
+});
+
+describe("CronHub limits and run history", () => {
+  test("maxRuns stops a repeating job after N deliveries while ignoring gated skips", async () => {
+    const clock = new FakeClock();
+    const store = new FakeStore();
+    let gateTick = 0;
+    store.seed({
+      id: "poll-build",
+      schedule: { kind: "interval", intervalMs: 60_000, source: "1m" },
+      maxRuns: 2,
+      gate: { cmd: "check-build", when: "exit_zero" },
+    });
+    store.seed({
+      id: "paused-keep",
+      enabled: false,
+      schedule: { kind: "interval", intervalMs: 60_000, source: "1m" },
+    });
+    const hub = makeHub({
+      store,
+      clock,
+      gateRunner: async () => {
+        gateTick += 1;
+        // Tick 1 is gated/skipped; ticks 2 and 3 open and deliver.
+        if (gateTick === 1) {
+          return { decision: "closed", exitCode: 1, output: "", reason: "exit 1" };
+        }
+        return { decision: "open", exitCode: 0, output: `ok-${gateTick}`, reason: "exit 0" };
+      },
+    });
+    const instance = makeInstance({ sessionId: "tab-a" });
+    hub.register(instance);
+
+    await hub.refresh();
+    await clock.advance(60_000); // tick 1: skipped
+    await clock.advance(60_000); // tick 2: delivery 1/2
+    expect(instance.delivered).toHaveLength(1);
+    expect((await store.get("poll-build"))?.runCount).toBe(1);
+
+    await clock.advance(60_000); // tick 3: delivery 2/2 -> exhausts maxRuns
+    expect(instance.delivered).toHaveLength(2);
+    expect(await store.get("poll-build")).toBeUndefined();
+    expect(await store.get("paused-keep")).toBeDefined();
+    expect(clock.pendingCount).toBe(0);
+
+    await clock.advance(180_000);
+    expect(instance.delivered).toHaveLength(2);
+  });
+
+  test("expiresAt stops a repeating job once the next scheduled fire exceeds the deadline", async () => {
+    const clock = new FakeClock();
+    clock.nowMs = 1_000_000;
+    const store = new FakeStore();
+    const firstTick = Math.floor(clock.nowMs / 60_000) * 60_000 + 60_000; // 1_020_000
+    const secondTick = firstTick + 60_000; // 1_080_000
+    await store.add(
+      {
+        name: "windowed",
+        prompt: "ping",
+        schedule: { kind: "interval", intervalMs: 60_000, source: "1m" },
+        expiresAt: secondTick + 10_000, // allows first and second, blocks third
+      },
+      firstTick,
+    );
+    const hub = makeHub({ store, clock });
+    const instance = makeInstance({ sessionId: "tab-a" });
+    hub.register(instance);
+
+    await hub.refresh();
+    await clock.advance(300_000);
+    expect(instance.delivered).toEqual(["ping", "ping"]);
+    expect(await store.list()).toEqual([]);
+    expect(clock.pendingCount).toBe(0);
+  });
+
+  test("persists lastError on failure, clears it on recovery, and caps runHistory", async () => {
+    const clock = new FakeClock();
+    const store = new FakeStore();
+    store.seed({
+      id: "flaky",
+      schedule: { kind: "interval", intervalMs: 1_000, source: "1s" },
+    });
+    const hub = makeHub({ store, clock });
+
+    // Run 1 without any live instance -> records error and lastError.
+    await hub.refresh();
+    await clock.advance(1_000);
+    let stored = await store.get("flaky");
+    expect(stored?.lastStatus).toBe("error");
+    expect(stored?.lastError).toBe("no active session to deliver the prompt to");
+    expect(stored?.runHistory?.[0]).toMatchObject({
+      status: "error",
+      detail: "no active session to deliver the prompt to",
+    });
+
+    // Register live instance and run enough times to exceed MAX_RUN_HISTORY.
+    const instance = makeInstance({ sessionId: "tab-a" });
+    hub.register(instance);
+    for (let i = 0; i < MAX_RUN_HISTORY + 2; i += 1) {
+      await clock.advance(1_000);
+    }
+    stored = await store.get("flaky");
+    expect(stored?.lastStatus).toBe("ok");
+    expect(stored?.lastError).toBeUndefined();
+    expect(stored?.runHistory).toHaveLength(MAX_RUN_HISTORY);
+    expect(stored?.runHistory?.[0]?.status).toBe("ok");
   });
 });
 

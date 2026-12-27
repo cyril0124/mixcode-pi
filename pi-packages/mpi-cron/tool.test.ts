@@ -43,6 +43,8 @@ function makeHub(initial: CronJob[] = []) {
           prompt: String(input.prompt),
           schedule: input.schedule as CronJob["schedule"],
           createdBy: input.createdBy as string | undefined,
+          expiresAt: input.expiresAt as number | undefined,
+          maxRuns: input.maxRuns as number | undefined,
           gate: input.gate as CronJob["gate"],
         });
         created.nextRun = Date.now() + 60_000;
@@ -53,8 +55,11 @@ function makeHub(initial: CronJob[] = []) {
         calls.push(`update:${id}`);
         const index = state.jobs.findIndex((entry) => entry.id === id);
         const updated: CronJob = { ...state.jobs[index]!, ...(patch as Partial<CronJob>) };
+        if (patch.expiresAt === null) delete updated.expiresAt;
+        if (patch.maxRuns === null) delete updated.maxRuns;
         if (patch.gate === null) delete updated.gate;
         if (patch.lastGateHash === null) delete updated.lastGateHash;
+        if (patch.lastError === null) delete updated.lastError;
         state.jobs[index] = updated;
         return updated;
       },
@@ -389,5 +394,67 @@ describe("cron tool", () => {
     });
     expect(cleared.details?.error).toBeUndefined();
     expect(cleared.details?.jobs[0]?.gate).toBeUndefined();
+  });
+
+  test("adds, updates, validates, and clears expiresAt and maxRuns, and surfaces lastError", async () => {
+    const { hub, state } = makeHub();
+    const badMax = await callTool(hub, {
+      action: "add",
+      schedule: "2m",
+      prompt: "check build",
+      maxRuns: 0,
+    });
+    expect(badMax.details?.error).toContain("maxRuns");
+
+    const tooSoonExpiry = await callTool(hub, {
+      action: "add",
+      schedule: "every 2h",
+      prompt: "check build",
+      expiresAt: "+1s",
+    });
+    expect(tooSoonExpiry.details?.error).toContain("never fire before");
+
+    const added = await callTool(hub, {
+      action: "add",
+      schedule: "2m",
+      prompt: "check build",
+      maxRuns: 10,
+      expiresAt: "+2h",
+    });
+    expect(added.details?.error).toBeUndefined();
+    expect(added.text).toContain("Max runs: 10");
+    expect(added.text).toContain("Expires:");
+    expect(Value.Check(added.outputSchema!, added.structuredContent)).toBe(true);
+    const id = added.details!.jobId!;
+
+    // Simulate 3 completed runs and an error on the stored job.
+    state.jobs[0]!.runCount = 3;
+    state.jobs[0]!.lastStatus = "error";
+    state.jobs[0]!.lastError = "gate probe timed out";
+    state.jobs[0]!.runHistory = [
+      { at: Date.now() - 5_000, status: "error", detail: "gate probe timed out" },
+    ];
+
+    const listed = await callTool(hub, { action: "list" });
+    expect(listed.text).toContain("runs=3/10");
+    expect(listed.text).toContain("error: gate probe timed out");
+    expect(Value.Check(listed.outputSchema!, listed.structuredContent)).toBe(true);
+
+    const tooSmallMax = await callTool(hub, {
+      action: "update",
+      jobId: id,
+      maxRuns: 3,
+    });
+    expect(tooSmallMax.details?.error).toContain("greater than current runCount");
+
+    const cleared = await callTool(hub, {
+      action: "update",
+      jobId: id,
+      maxRuns: 0,
+      expiresAt: "",
+    });
+    expect(cleared.details?.error).toBeUndefined();
+    expect(cleared.details?.jobs[0]?.maxRuns).toBeUndefined();
+    expect(cleared.details?.jobs[0]?.expiresAt).toBeUndefined();
   });
 });
