@@ -6,11 +6,13 @@ import {
   truncateToWidth,
   visibleWidth,
 } from "@earendil-works/pi-tui";
+import type { TimeoutFallbackMode } from "./config.js";
 import { QuestionnaireStore } from "./state.js";
 import {
   CUSTOM_OPTION_LABEL,
   type NormalizedQuestionnaire,
   type QuestionnaireResult,
+  splitRecommendedLabel,
   type TspEvent,
   type TspNode,
   type TspRenderContext,
@@ -19,6 +21,7 @@ import {
 const OV_ID = "mpi.ask.ov";
 const OV_MIN_ID = `${OV_ID}.min`;
 const HEAD_END_ID = `${OV_ID}.head-end`;
+const PAUSE_TIMEOUT_ID = `${OV_ID}.pause-timeout`;
 const HIDE_ID = `${OV_ID}.hide`;
 const SHOW_ID = `${OV_ID}.show`;
 const CLOSE_ID = `${OV_ID}.close`;
@@ -35,7 +38,7 @@ const EDIT_TAB_PREFIX = `${OV_ID}.edit.`;
 
 const PASTE_START = "\x1b[200~";
 const PASTE_END = "\x1b[201~";
-const RECOMMENDED_RE = /\s*\(Recommended\)\s*$/i;
+const DEFAULT_TICK_INTERVAL_MS = 1000;
 
 export interface ThemeLike {
   fg(color: string, text: string): string;
@@ -53,15 +56,12 @@ export interface QuestionnaireDialogOptions {
   readonly keybindings?: KeybindingsLike;
   readonly requestRender: () => void;
   readonly done: (result: QuestionnaireResult) => void;
-}
-
-function splitRecommendedLabel(label: string): {
-  readonly text: string;
-  readonly recommended: boolean;
-} {
-  if (!RECOMMENDED_RE.test(label)) return { text: label, recommended: false };
-  const stripped = label.replace(RECOMMENDED_RE, "").trim();
-  return { text: stripped || label, recommended: true };
+  /** Seconds to wait without user interaction before auto-selecting recommended answers. 0 disables. */
+  readonly timeoutSeconds?: number;
+  /** Strategy when an unanswered question has no `(Recommended)` option on timeout. */
+  readonly timeoutFallback?: TimeoutFallbackMode;
+  /** Countdown tick interval in milliseconds (default 1000). */
+  readonly tickIntervalMs?: number;
 }
 
 function unwrapSingleMarkdownFence(preview: string): string[] {
@@ -201,6 +201,12 @@ export class QuestionnaireDialogComponent {
   private readonly requestRender: () => void;
   private readonly done: (result: QuestionnaireResult) => void;
 
+  private readonly timeoutSeconds: number;
+  private readonly timeoutFallback: TimeoutFallbackMode;
+  private remainingSeconds: number | undefined;
+  private timeoutStopped = false;
+  private countdownTimer: ReturnType<typeof setInterval> | undefined;
+
   private settled = false;
   private inBracketedPaste = false;
   private pasteBuffer = "";
@@ -211,11 +217,64 @@ export class QuestionnaireDialogComponent {
     this.keybindings = options.keybindings;
     this.requestRender = options.requestRender;
     this.done = options.done;
+    const configuredTimeout = options.timeoutSeconds;
+    this.timeoutSeconds =
+      typeof configuredTimeout === "number" &&
+      Number.isInteger(configuredTimeout) &&
+      configuredTimeout > 0
+        ? configuredTimeout
+        : 0;
+    this.timeoutFallback = options.timeoutFallback ?? "cancel";
+
+    if (this.timeoutSeconds > 0) {
+      this.remainingSeconds = this.timeoutSeconds;
+      const tickMs =
+        typeof options.tickIntervalMs === "number" && options.tickIntervalMs > 0
+          ? options.tickIntervalMs
+          : DEFAULT_TICK_INTERVAL_MS;
+      this.countdownTimer = setInterval(() => this.onCountdownTick(), tickMs);
+      this.countdownTimer.unref?.();
+    }
+  }
+
+  private clearCountdownTimer(): void {
+    if (this.countdownTimer !== undefined) {
+      clearInterval(this.countdownTimer);
+      this.countdownTimer = undefined;
+    }
+  }
+
+  /** Stop the countdown for this prompt (triggered by any user interaction or explicit pause). */
+  stopTimeout(): boolean {
+    if (this.timeoutStopped || this.remainingSeconds === undefined) return false;
+    this.timeoutStopped = true;
+    this.remainingSeconds = undefined;
+    this.clearCountdownTimer();
+    return true;
+  }
+
+  private onCountdownTick(): void {
+    if (this.settled || this.timeoutStopped || this.remainingSeconds === undefined) {
+      this.clearCountdownTimer();
+      return;
+    }
+    this.remainingSeconds = Math.max(0, this.remainingSeconds - 1);
+    if (this.remainingSeconds === 0) {
+      this.clearCountdownTimer();
+      this.finish(this.store.buildTimeoutResult(this.timeoutFallback, this.timeoutSeconds));
+      return;
+    }
+    this.requestRender();
+  }
+
+  dispose(): void {
+    this.clearCountdownTimer();
   }
 
   private finish(result: QuestionnaireResult): void {
     if (this.settled) return;
     this.settled = true;
+    this.clearCountdownTimer();
     this.done(result);
   }
 
@@ -376,6 +435,50 @@ export class QuestionnaireDialogComponent {
 
     const size: "md" | "lg" | "full" = isNarrow ? "full" : "lg";
 
+    const headEndButtons: TspNode[] = [];
+    if (this.remainingSeconds !== undefined && !this.timeoutStopped) {
+      headEndButtons.push({
+        id: PAUSE_TIMEOUT_ID,
+        k: "button",
+        p: {
+          icon: "clock",
+          text: isNarrow ? `${this.remainingSeconds}s` : `Auto ${this.remainingSeconds}s · Pause`,
+          size: "sm",
+          variant: "quiet",
+          aria: `Auto-select in ${this.remainingSeconds} seconds. Activate to pause countdown.`,
+          title: "Auto-select countdown active. Click or press any key to pause.",
+          actions: { click: "ask-pause-timeout" },
+        },
+      });
+    }
+    headEndButtons.push(
+      {
+        id: HIDE_ID,
+        k: "button",
+        p: {
+          icon: "eye-off",
+          ...(!isNarrow ? { text: "Hide", keys: ["H"] } : {}),
+          size: "sm",
+          variant: "quiet",
+          aria: "Hide temporarily to read chat",
+          title: "Hide temporarily to read chat (H / Ctrl+H / Alt+H)",
+          actions: { click: "ask-hide" },
+        },
+      },
+      {
+        id: CLOSE_ID,
+        k: "button",
+        p: {
+          icon: "x",
+          size: "sm",
+          variant: "quiet",
+          aria: "Cancel questionnaire",
+          title: "Cancel (Esc)",
+          actions: { click: "ask-cancel" },
+        },
+      },
+    );
+
     return {
       id: OV_ID,
       k: "overlay",
@@ -397,33 +500,7 @@ export class QuestionnaireDialogComponent {
           id: HEAD_END_ID,
           k: "row",
           p: { gap: "xs", align: "center" },
-          c: [
-            {
-              id: HIDE_ID,
-              k: "button",
-              p: {
-                icon: "eye-off",
-                ...(!isNarrow ? { text: "Hide", keys: ["H"] } : {}),
-                size: "sm",
-                variant: "quiet",
-                aria: "Hide temporarily to read chat",
-                title: "Hide temporarily to read chat (H / Ctrl+H / Alt+H)",
-                actions: { click: "ask-hide" },
-              },
-            },
-            {
-              id: CLOSE_ID,
-              k: "button",
-              p: {
-                icon: "x",
-                size: "sm",
-                variant: "quiet",
-                aria: "Cancel questionnaire",
-                title: "Cancel (Esc)",
-                actions: { click: "ask-cancel" },
-              },
-            },
-          ],
+          c: headEndButtons,
         },
         ...bodyChildren,
         this.buildTspFooter(isNarrow),
@@ -1006,6 +1083,21 @@ export class QuestionnaireDialogComponent {
     if (this.settled) return false;
     const id = typeof event.id === "string" ? event.id : "";
 
+    if (event.ev === "action" && event.act === "ask-pause-timeout") {
+      if (this.stopTimeout()) {
+        this.requestRender();
+      }
+      return true;
+    }
+
+    const handled = this.dispatchTspEvent(event, id);
+    if (handled && !this.settled && this.stopTimeout()) {
+      this.requestRender();
+    }
+    return handled;
+  }
+
+  private dispatchTspEvent(event: TspEvent, id: string): boolean {
     if (id === TABS_ID && event.ev === "select") {
       const item = typeof event.item === "string" ? event.item : "";
       if (item === "review") {
@@ -1251,6 +1343,7 @@ export class QuestionnaireDialogComponent {
 
     // Assemble bracketed text paste payloads across chunks.
     if (this.inBracketedPaste || data.includes(PASTE_START)) {
+      this.stopTimeout();
       let chunk = data;
       if (!this.inBracketedPaste) {
         const idx = chunk.indexOf(PASTE_START);
@@ -1276,6 +1369,9 @@ export class QuestionnaireDialogComponent {
     }
 
     if (isKeyRelease(data)) return;
+
+    // Any real user key input stops the auto-answer countdown for this prompt.
+    const pausedByKey = this.stopTimeout();
 
     if (matchesKey(data, Key.ctrl("c"))) {
       this.finish(this.store.buildResult(true));
@@ -1303,6 +1399,8 @@ export class QuestionnaireDialogComponent {
         matchesKey(data, Key.escape)
       ) {
         this.store.setHidden(false);
+        this.requestRender();
+      } else if (pausedByKey) {
         this.requestRender();
       }
       return;
@@ -1346,13 +1444,18 @@ export class QuestionnaireDialogComponent {
     if (this.store.isOnReviewTab) {
       if (matchesKey(data, Key.enter)) {
         this.trySubmit();
+      } else if (pausedByKey) {
+        this.requestRender();
       }
       return;
     }
 
     const q = this.store.currentQuestion();
     const draft = this.store.currentDraft();
-    if (!q || !draft) return;
+    if (!q || !draft) {
+      if (pausedByKey) this.requestRender();
+      return;
+    }
 
     if (matchesKey(data, Key.up) || key === "k") {
       this.store.moveCursor(-1);
@@ -1428,6 +1531,11 @@ export class QuestionnaireDialogComponent {
       } else {
         this.trySubmit();
       }
+      return;
+    }
+
+    if (pausedByKey) {
+      this.requestRender();
     }
   }
 
@@ -1724,7 +1832,11 @@ export class QuestionnaireDialogComponent {
     const lines: string[] = [];
 
     const progressTag = total > 1 ? ` · ${answered}/${total}` : "";
-    const topLeft = ` ${this.theme.bold(this.theme.fg("accent", `Ask${progressTag}`))} `;
+    const countdownTag =
+      this.remainingSeconds !== undefined && !this.timeoutStopped
+        ? ` · ${this.theme.fg("warning", `auto ${this.remainingSeconds}s`)}`
+        : "";
+    const topLeft = ` ${this.theme.bold(this.theme.fg("accent", `Ask${progressTag}`))}${countdownTag} `;
     const inlineTabs =
       this.store.isMultiQuestion && safeWidth >= 74 ? ` ${this.buildTuiTabsText(false)} ` : "";
     const availableTopFill = safeWidth - 4 - visibleWidth(topLeft) - visibleWidth(inlineTabs);

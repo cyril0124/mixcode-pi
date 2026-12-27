@@ -67,6 +67,21 @@ export interface NormalizedQuestionnaire {
   readonly questions: readonly NormalizedQuestion[];
 }
 
+export const RECOMMENDED_OPTION_RE = /\s*\(Recommended\)\s*$/i;
+
+export function isRecommendedOptionLabel(label: string): boolean {
+  return RECOMMENDED_OPTION_RE.test(label);
+}
+
+export function splitRecommendedLabel(label: string): {
+  readonly text: string;
+  readonly recommended: boolean;
+} {
+  if (!RECOMMENDED_OPTION_RE.test(label)) return { text: label, recommended: false };
+  const stripped = label.replace(RECOMMENDED_OPTION_RE, "").trim();
+  return { text: stripped || label, recommended: true };
+}
+
 export interface QuestionAnswer {
   readonly questionIndex: number;
   readonly header: string;
@@ -81,6 +96,9 @@ export interface QuestionnaireResult {
   readonly answers: readonly QuestionAnswer[];
   readonly globalNote?: string;
   readonly error?: string;
+  readonly autoSubmitted?: boolean;
+  readonly timedOut?: boolean;
+  readonly timeoutSeconds?: number;
 }
 
 export interface SerializedQuestionAnswer {
@@ -97,6 +115,9 @@ export interface AskUserQuestionDetails {
   readonly answers: readonly SerializedQuestionAnswer[];
   readonly globalNote?: string;
   readonly error?: string;
+  readonly autoSubmitted?: boolean;
+  readonly timedOut?: boolean;
+  readonly timeoutSeconds?: number;
 }
 
 /** Structural Tern Surface Protocol types (duck-typed so the extension needs no MixCode-only runtime import). */

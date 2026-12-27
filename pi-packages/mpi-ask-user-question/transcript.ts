@@ -96,9 +96,35 @@ export function renderAskResult(
         ];
       }
       if (details.cancelled) {
+        if (details.timedOut) {
+          const waitLabel =
+            typeof details.timeoutSeconds === "number" && details.timeoutSeconds > 0
+              ? ` (${details.timeoutSeconds}s)`
+              : "";
+          return [
+            truncateToWidth(
+              theme.fg("warning", `✗ Timed out${waitLabel} — cancelled (no recommended option)`),
+              safeWidth,
+              "…",
+            ),
+          ];
+        }
         return [truncateToWidth(theme.fg("dim", "✗ User declined questionnaire"), safeWidth, "…")];
       }
       const lines: string[] = [];
+      if (details.autoSubmitted) {
+        const waitLabel =
+          typeof details.timeoutSeconds === "number" && details.timeoutSeconds > 0
+            ? ` after ${details.timeoutSeconds}s`
+            : "";
+        lines.push(
+          truncateToWidth(
+            theme.fg("warning", `! Auto-selected on timeout${waitLabel} (not user-confirmed)`),
+            safeWidth,
+            "…",
+          ),
+        );
+      }
       for (const ans of details.answers) {
         const parts: string[] = [];
         if (ans.selectedOptions.length > 0) parts.push(ans.selectedOptions.join(", "));
@@ -145,6 +171,33 @@ export function renderAskResult(
         };
       }
       if (details.cancelled) {
+        if (details.timedOut) {
+          const waitLabel =
+            typeof details.timeoutSeconds === "number" && details.timeoutSeconds > 0
+              ? ` after ${details.timeoutSeconds}s`
+              : "";
+          return {
+            id: "timeout-cancel",
+            k: "row",
+            p: { gap: "xs", align: "center", wrap: true },
+            c: [
+              { id: "timeout-cancel.ic", k: "icon", p: { name: "clock", tone: "warning" } },
+              {
+                id: "timeout-cancel.b",
+                k: "badge",
+                p: { text: "Timed out", tone: "warning" },
+              },
+              {
+                id: "timeout-cancel.t",
+                k: "text",
+                p: {
+                  text: `Cancelled${waitLabel} (no recommended option)`,
+                  tone: "muted",
+                },
+              },
+            ],
+          };
+        }
         return {
           id: "cancel",
           k: "row",
@@ -160,7 +213,30 @@ export function renderAskResult(
         };
       }
 
-      const rows: TspNode[] = details.answers.map((ans, idx) => {
+      const rows: TspNode[] = [];
+      if (details.autoSubmitted) {
+        const waitLabel =
+          typeof details.timeoutSeconds === "number" && details.timeoutSeconds > 0
+            ? `Auto-selected (${details.timeoutSeconds}s timeout)`
+            : "Auto-selected on timeout";
+        rows.push({
+          id: "auto-timeout",
+          k: "row",
+          p: { gap: "xs", align: "center", wrap: true },
+          c: [
+            { id: "auto-timeout.ic", k: "icon", p: { name: "clock", tone: "warning" } },
+            { id: "auto-timeout.b", k: "badge", p: { text: waitLabel, tone: "warning" } },
+            {
+              id: "auto-timeout.t",
+              k: "text",
+              p: { text: "Not confirmed by user", tone: "muted" },
+            },
+          ],
+        });
+      }
+
+      for (let idx = 0; idx < details.answers.length; idx++) {
+        const ans = details.answers[idx]!;
         const parts: string[] = [];
         if (ans.selectedOptions.length > 0) parts.push(ans.selectedOptions.join(", "));
         if (ans.customText) parts.push(ans.customText);
@@ -184,8 +260,8 @@ export function renderAskResult(
             p: { text: `Note: ${ans.notes}`, tone: "muted" },
           });
         }
-        return { id: `r.${idx}`, k: "col", p: { gap: "xs" }, c: colChildren };
-      });
+        rows.push({ id: `r.${idx}`, k: "col", p: { gap: "xs" }, c: colChildren });
+      }
 
       if (details.globalNote) {
         rows.push({

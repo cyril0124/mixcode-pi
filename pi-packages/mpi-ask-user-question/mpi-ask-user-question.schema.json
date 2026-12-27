@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "mpi-ask-user-question.schema.json",
+  "title": "mpi-ask-user-question configuration",
+  "description": "Configuration for ask_user_question timeout auto-answer behavior. Lives at <agentDir>/mpi-ask-user-question.json; missing keys use defaults.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "Optional editor schema reference."
+    },
+    "timeoutSeconds": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 0,
+      "description": "Seconds to wait with no user interaction before auto-selecting recommended answers; 0 disables timeout."
+    },
+    "fallback": {
+      "type": "string",
+      "enum": ["cancel", "first"],
+      "default": "cancel",
+      "description": "Fallback when a timed-out question has no (Recommended) option: cancel declines the questionnaire, first selects option 1."
+    }
+  }
+}

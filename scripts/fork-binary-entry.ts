@@ -19,13 +19,23 @@ if (process.versions?.bun && Object.keys(process.env).length === 0) {
   } catch {}
 }
 
+import askUserConfig from "../pi-packages/mpi-ask-user-question/config.ts" with { type: "text" };
+import askUserConfigOverlay from "../pi-packages/mpi-ask-user-question/config-overlay.ts" with {
+  type: "text",
+};
 import askUserDialog from "../pi-packages/mpi-ask-user-question/dialog.ts" with { type: "text" };
 import askUserIndex from "../pi-packages/mpi-ask-user-question/index.ts" with { type: "text" };
+import askUserSchemaJson from "../pi-packages/mpi-ask-user-question/mpi-ask-user-question.schema.json" with {
+  type: "text",
+};
 import askUserPackageJson from "../pi-packages/mpi-ask-user-question/package.json" with {
   type: "text",
 };
 import askUserReadmeMd from "../pi-packages/mpi-ask-user-question/README.md" with { type: "text" };
 import askUserReadmeZhMd from "../pi-packages/mpi-ask-user-question/README.zh.md" with {
+  type: "text",
+};
+import askUserSkillMd from "../pi-packages/mpi-ask-user-question/skills/mpi-ask-user-question/SKILL.md" with {
   type: "text",
 };
 import askUserState from "../pi-packages/mpi-ask-user-question/state.ts" with { type: "text" };
@@ -648,6 +658,10 @@ if (!(await tryFastMixcodeCliSubcommand())) {
     builtinPackages: {
       "mpi-ask-user-question": {
         "index.ts": askUserIndex,
+        "config.ts": askUserConfig,
+        "config-overlay.ts": askUserConfigOverlay,
+        "mpi-ask-user-question.schema.json": askUserSchemaJson,
+        "skills/mpi-ask-user-question/SKILL.md": askUserSkillMd,
         "types.ts": askUserTypes,
         "state.ts": askUserState,
         "dialog.ts": askUserDialog,

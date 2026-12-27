@@ -1,10 +1,12 @@
-import type {
-  AskUserQuestionDetails,
-  NormalizedQuestion,
-  NormalizedQuestionnaire,
-  QuestionAnswer,
-  QuestionnaireResult,
-  SerializedQuestionAnswer,
+import type { TimeoutFallbackMode } from "./config.js";
+import {
+  type AskUserQuestionDetails,
+  isRecommendedOptionLabel,
+  type NormalizedQuestion,
+  type NormalizedQuestionnaire,
+  type QuestionAnswer,
+  type QuestionnaireResult,
+  type SerializedQuestionAnswer,
 } from "./types.js";
 
 const MAX_UNDO_HISTORY = 32;
@@ -389,41 +391,99 @@ export class QuestionnaireStore {
     return parts.length > 0 ? parts.join(", ") : "(unanswered)";
   }
 
+  private extractDraftAnswer(questionIndex: number): QuestionAnswer {
+    const q = this.questions[questionIndex]!;
+    const draft = this.drafts[questionIndex]!;
+    const selectedOptions: string[] = [];
+    let customText: string | undefined;
+
+    if (q.multiSelect) {
+      const sorted = [...draft.checkedOptions].sort((a, b) => a - b);
+      for (const idx of sorted) {
+        const opt = q.options[idx];
+        if (opt) selectedOptions.push(opt.label);
+      }
+      const trimmed = draft.customText.trim();
+      if (trimmed) customText = trimmed;
+    } else if (draft.useCustom) {
+      const trimmed = draft.customText.trim();
+      if (trimmed) customText = trimmed;
+    } else if (draft.selectedOption !== undefined) {
+      const opt = q.options[draft.selectedOption];
+      if (opt) selectedOptions.push(opt.label);
+    }
+
+    const trimmedNotes = draft.notes.trim();
+    return {
+      questionIndex,
+      header: q.header,
+      question: q.question,
+      selectedOptions,
+      ...(customText ? { customText } : {}),
+      ...(trimmedNotes ? { notes: trimmedNotes } : {}),
+    };
+  }
+
+  /**
+   * Resolve unanswered questions on timeout using `(Recommended)` options and `fallback`.
+   * Already-answered questions keep the user's selections intact.
+   * Returns a cancelled timeout result if any unanswered question has no recommendation and `fallback === "cancel"`.
+   */
+  buildTimeoutResult(fallback: TimeoutFallbackMode, timeoutSeconds: number): QuestionnaireResult {
+    const filledAnswers: QuestionAnswer[] = [];
+
+    for (let qi = 0; qi < this.questions.length; qi++) {
+      if (this.isQuestionAnswered(qi)) {
+        filledAnswers.push(this.extractDraftAnswer(qi));
+        continue;
+      }
+
+      const q = this.questions[qi]!;
+      const draft = this.drafts[qi]!;
+      const trimmedNotes = draft.notes.trim();
+      const recommendedIndexes = q.options
+        .map((opt, oi) => (isRecommendedOptionLabel(opt.label) ? oi : -1))
+        .filter((oi) => oi >= 0);
+
+      let chosenIndexes: number[];
+      if (recommendedIndexes.length > 0) {
+        chosenIndexes = q.multiSelect ? recommendedIndexes : [recommendedIndexes[0]!];
+      } else if (fallback === "first" && q.options.length > 0) {
+        chosenIndexes = [0];
+      } else {
+        return {
+          cancelled: true,
+          answers: [],
+          timedOut: true,
+          timeoutSeconds,
+        };
+      }
+
+      filledAnswers.push({
+        questionIndex: qi,
+        header: q.header,
+        question: q.question,
+        selectedOptions: chosenIndexes.map((idx) => q.options[idx]!.label),
+        ...(trimmedNotes ? { notes: trimmedNotes } : {}),
+      });
+    }
+
+    const trimmedGlobal = this.globalNote.trim();
+    return {
+      cancelled: false,
+      answers: filledAnswers,
+      autoSubmitted: true,
+      timedOut: true,
+      timeoutSeconds,
+      ...(trimmedGlobal ? { globalNote: trimmedGlobal } : {}),
+    };
+  }
+
   buildResult(cancelled = false): QuestionnaireResult {
     if (cancelled) {
       return { cancelled: true, answers: [] };
     }
-    const answers: QuestionAnswer[] = this.questions.map((q, qi) => {
-      const draft = this.drafts[qi]!;
-      const selectedOptions: string[] = [];
-      let customText: string | undefined;
-
-      if (q.multiSelect) {
-        const sorted = [...draft.checkedOptions].sort((a, b) => a - b);
-        for (const idx of sorted) {
-          const opt = q.options[idx];
-          if (opt) selectedOptions.push(opt.label);
-        }
-        const trimmed = draft.customText.trim();
-        if (trimmed) customText = trimmed;
-      } else if (draft.useCustom) {
-        const trimmed = draft.customText.trim();
-        if (trimmed) customText = trimmed;
-      } else if (draft.selectedOption !== undefined) {
-        const opt = q.options[draft.selectedOption];
-        if (opt) selectedOptions.push(opt.label);
-      }
-
-      const trimmedNotes = draft.notes.trim();
-      return {
-        questionIndex: qi,
-        header: q.header,
-        question: q.question,
-        selectedOptions,
-        ...(customText ? { customText } : {}),
-        ...(trimmedNotes ? { notes: trimmedNotes } : {}),
-      };
-    });
+    const answers: QuestionAnswer[] = this.questions.map((_q, qi) => this.extractDraftAnswer(qi));
 
     const trimmedGlobal = this.globalNote.trim();
     return {
@@ -448,6 +508,28 @@ export function formatQuestionnaireToolResult(result: QuestionnaireResult): Form
     };
   }
   if (result.cancelled) {
+    if (result.timedOut) {
+      const waitLabel =
+        typeof result.timeoutSeconds === "number" && result.timeoutSeconds > 0
+          ? ` after ${result.timeoutSeconds}s`
+          : "";
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Questionnaire timed out${waitLabel} with no user response and no recommended default to auto-select (cancelled by fallback policy).`,
+          },
+        ],
+        details: {
+          cancelled: true,
+          answers: [],
+          timedOut: true,
+          ...(typeof result.timeoutSeconds === "number"
+            ? { timeoutSeconds: result.timeoutSeconds }
+            : {}),
+        },
+      };
+    }
     return {
       content: [{ type: "text", text: "User declined the questionnaire without answering." }],
       details: { cancelled: true, answers: [] },
@@ -455,6 +537,15 @@ export function formatQuestionnaireToolResult(result: QuestionnaireResult): Form
   }
 
   const lines: string[] = [];
+  if (result.autoSubmitted) {
+    const waitLabel =
+      typeof result.timeoutSeconds === "number" && result.timeoutSeconds > 0
+        ? ` after ${result.timeoutSeconds}s`
+        : "";
+    lines.push(
+      `[Auto-selected on timeout${waitLabel} — not confirmed by the user; treat as policy default]`,
+    );
+  }
   const serializedAnswers: SerializedQuestionAnswer[] = [];
 
   for (const answer of result.answers) {
@@ -491,6 +582,11 @@ export function formatQuestionnaireToolResult(result: QuestionnaireResult): Form
     details: {
       cancelled: false,
       answers: serializedAnswers,
+      ...(result.autoSubmitted ? { autoSubmitted: true } : {}),
+      ...(result.timedOut ? { timedOut: true } : {}),
+      ...(typeof result.timeoutSeconds === "number"
+        ? { timeoutSeconds: result.timeoutSeconds }
+        : {}),
       ...(result.globalNote ? { globalNote: result.globalNote } : {}),
     },
   };
