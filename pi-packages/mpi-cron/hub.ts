@@ -7,9 +7,10 @@
  */
 
 import { nextRun } from "./cron-engine.js";
+import { evaluateGate, formatGatedPrompt, type GateRunner } from "./gate.js";
 import type { CronStore } from "./storage.js";
 import { CronStorageError } from "./storage.js";
-import type { CronInstance, CronJob } from "./types.js";
+import type { CronInstance, CronJob, CronJobPatch } from "./types.js";
 
 /** Minimal clock/timer seam so tests can drive firing without real timers. */
 export interface HubClock {
@@ -32,7 +33,7 @@ export interface CronHubOptions {
   /** Called after each run finishes; used to write transcript markers. */
   onRunFinished?: (event: {
     job: CronJob;
-    status: "ok" | "error";
+    status: "ok" | "error" | "skipped";
     detail: string;
     delivered: boolean;
     /** Session the run was delivered to, when one was found. */
@@ -40,6 +41,8 @@ export interface CronHubOptions {
   }) => void;
   /** Minimum delay before a re-planned timer; guards against tight loops. */
   minDelayMs?: number;
+  /** Override pre-flight gate runner; used by tests for deterministic gating. */
+  gateRunner?: GateRunner;
 }
 
 interface ScheduledJob {
@@ -77,6 +80,7 @@ export class CronHub {
   private readonly onChange?: CronHubOptions["onChange"];
   private readonly onRunFinished?: CronHubOptions["onRunFinished"];
   private readonly minDelayMs: number;
+  private readonly gateRunner: GateRunner;
 
   /** Live instances keyed by session id: delivery targets and widget owners. */
   private readonly instances = new Map<string, CronInstance>();
@@ -96,6 +100,7 @@ export class CronHub {
     this.onChange = options.onChange;
     this.onRunFinished = options.onRunFinished;
     this.minDelayMs = options.minDelayMs ?? DEFAULT_MIN_DELAY_MS;
+    this.gateRunner = options.gateRunner ?? evaluateGate;
   }
 
   // ── instances ────────────────────────────────────────────────────────────
@@ -255,7 +260,11 @@ export class CronHub {
    * Timer runs use the planned fire time as the token (same across processes).
    * Manual runs use a unique token so they cannot duplicate a pending timer run.
    */
-  async fire(jobId: string, planToken?: number, manual = false): Promise<"done" | "skipped"> {
+  async fire(
+    jobId: string,
+    planToken?: number,
+    manual = false,
+  ): Promise<"done" | "skipped" | "gated" | "error"> {
     if (this.running.has(jobId)) return "skipped";
     const job = await this.store.get(jobId);
     if (!job) return "skipped";
@@ -277,23 +286,55 @@ export class CronHub {
 
     this.running.add(jobId);
     const startedAt = this.clock.now();
-    const runCount = claimed.runCount + 1;
-    let status: "ok" | "error" = "ok";
+    let runCount = claimed.runCount;
+    let status: "ok" | "error" | "skipped" = "ok";
     let detail = "";
     let delivered = false;
     let deliveredTo: string | undefined;
+    let lastGateHash = claimed.lastGateHash;
+    let gateSkippedCount = claimed.gateSkippedCount;
+    let fireResult: "done" | "skipped" | "gated" | "error" = "done";
 
     try {
-      const outcome = this.deliverPrompt(claimed);
-      delivered = outcome.delivered;
-      deliveredTo = outcome.sessionId;
-      if (!delivered) {
-        status = "error";
-        detail = "no active session to deliver the prompt to";
+      let promptToDeliver = claimed.prompt;
+      let shouldDeliver = true;
+
+      if (claimed.gate) {
+        const gateOutcome = await this.gateRunner(claimed.gate, {
+          cwd: this.store.cwd ?? process.cwd(),
+          previousHash: claimed.lastGateHash,
+        });
+        if (gateOutcome.hash !== undefined) lastGateHash = gateOutcome.hash;
+        if (gateOutcome.decision === "closed") {
+          shouldDeliver = false;
+          status = "skipped";
+          detail = gateOutcome.reason;
+          gateSkippedCount = (claimed.gateSkippedCount ?? 0) + 1;
+          fireResult = "gated";
+        } else if (gateOutcome.decision === "error") {
+          shouldDeliver = false;
+          status = "error";
+          detail = gateOutcome.reason;
+          fireResult = "error";
+        } else {
+          promptToDeliver = formatGatedPrompt(claimed.prompt, claimed.gate, gateOutcome);
+        }
+      }
+
+      if (shouldDeliver) {
+        runCount = claimed.runCount + 1;
+        const outcome = this.deliverPrompt(claimed, promptToDeliver);
+        delivered = outcome.delivered;
+        deliveredTo = outcome.sessionId;
+        if (!delivered) {
+          status = "error";
+          detail = "no active session to deliver the prompt to";
+        }
       }
     } catch (error) {
       status = "error";
       detail = error instanceof Error ? error.message : String(error);
+      fireResult = "error";
     } finally {
       this.running.delete(jobId);
     }
@@ -316,6 +357,8 @@ export class CronHub {
       runCount,
       lastRun: finishedAt,
       nextRun: nextAt ?? null,
+      ...(lastGateHash !== undefined ? { lastGateHash } : {}),
+      ...(gateSkippedCount !== undefined ? { gateSkippedCount } : {}),
       ...(nextAt === undefined && claimed.enabled ? { enabled: false } : {}),
       // Remove only the exhausted job atomically so unrelated paused jobs in
       // this or other tabs are preserved.
@@ -323,11 +366,18 @@ export class CronHub {
     });
 
     this.onRunFinished?.({
-      job: { ...claimed, runCount, lastRun: finishedAt, lastStatus: status },
+      job: {
+        ...claimed,
+        runCount,
+        lastRun: finishedAt,
+        lastStatus: status,
+        ...(lastGateHash !== undefined ? { lastGateHash } : {}),
+        ...(gateSkippedCount !== undefined ? { gateSkippedCount } : {}),
+      },
       status,
       detail,
       delivered,
-      sessionId: deliveredTo,
+      sessionId: deliveredTo ?? claimed.createdBy,
     });
 
     if (nextAt !== undefined) {
@@ -339,7 +389,7 @@ export class CronHub {
     // Notify the tabs only after the store holds the post-run state, so a
     // repaint cannot render the job that pruning just dropped.
     this.emit({ kind: "jobs" });
-    return "done";
+    return fireResult;
   }
 
   /**
@@ -347,12 +397,15 @@ export class CronHub {
    * their creating session and never spill into another tab; unowned jobs pick
    * an interactive tab and fall back on a stale context.
    */
-  private deliverPrompt(job: CronJob): { delivered: boolean; sessionId?: string } {
+  private deliverPrompt(
+    job: CronJob,
+    prompt = job.prompt,
+  ): { delivered: boolean; sessionId?: string } {
     if (job.createdBy !== undefined) {
       const owner = this.instances.get(job.createdBy);
       if (!owner) return { delivered: false };
       try {
-        return { delivered: owner.deliver(job.prompt), sessionId: owner.sessionId };
+        return { delivered: owner.deliver(prompt), sessionId: owner.sessionId };
       } catch {
         this.instances.delete(owner.sessionId);
         return { delivered: false };
@@ -361,7 +414,7 @@ export class CronHub {
     const instance = this.pickInstance();
     if (!instance) return { delivered: false };
     try {
-      return { delivered: instance.deliver(job.prompt), sessionId: instance.sessionId };
+      return { delivered: instance.deliver(prompt), sessionId: instance.sessionId };
     } catch {
       // The tab's context is stale: drop it and try the next interactive one
       // rather than losing the run.
@@ -369,7 +422,7 @@ export class CronHub {
       const fallback = this.pickInstance();
       if (!fallback) return { delivered: false };
       try {
-        return { delivered: fallback.deliver(job.prompt), sessionId: fallback.sessionId };
+        return { delivered: fallback.deliver(prompt), sessionId: fallback.sessionId };
       } catch {
         this.instances.delete(fallback.sessionId);
         return { delivered: false };
@@ -399,12 +452,14 @@ export class CronHub {
   }
 
   /** Patch a job, re-planning its timer when the schedule or enabled flag moved. */
-  async update(id: string, patch: Partial<CronJob>): Promise<CronJob> {
+  async update(id: string, patch: CronJobPatch): Promise<CronJob> {
     const current = await this.store.get(id);
     if (!current) throw new CronStorageError(`No cron job with id "${id}".`);
     // Always re-plan here: the caller may have moved the schedule, re-enabled the
     // job, or cleared a stuck claim, and the prompt/name edits do not change it.
-    const merged: CronJob = { ...current, ...patch };
+    const merged: CronJob = { ...current, ...patch } as CronJob;
+    if (patch.gate === null) delete merged.gate;
+    if (patch.lastGateHash === null) delete merged.lastGateHash;
     const nextAt = merged.enabled ? this.computeNext(merged, this.clock.now()) : undefined;
     const updated = await this.store.update(id, { ...patch, nextRun: nextAt ?? null });
     await this.refresh();
@@ -422,7 +477,7 @@ export class CronHub {
   }
 
   /** Fire a job immediately, bypassing its schedule but not its claim. */
-  async fireNow(id: string): Promise<"done" | "skipped"> {
+  async fireNow(id: string): Promise<"done" | "skipped" | "gated" | "error"> {
     const result = await this.fire(id, undefined, true);
     await this.refresh();
     return result;

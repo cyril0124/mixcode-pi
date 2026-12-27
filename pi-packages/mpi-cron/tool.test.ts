@@ -43,15 +43,18 @@ function makeHub(initial: CronJob[] = []) {
           prompt: String(input.prompt),
           schedule: input.schedule as CronJob["schedule"],
           createdBy: input.createdBy as string | undefined,
+          gate: input.gate as CronJob["gate"],
         });
         created.nextRun = Date.now() + 60_000;
         state.jobs.push(created);
         return created;
       },
-      update: async (id: string, patch: Partial<CronJob>) => {
+      update: async (id: string, patch: Record<string, unknown>) => {
         calls.push(`update:${id}`);
         const index = state.jobs.findIndex((entry) => entry.id === id);
-        const updated: CronJob = { ...state.jobs[index]!, ...patch };
+        const updated: CronJob = { ...state.jobs[index]!, ...(patch as Partial<CronJob>) };
+        if (patch.gate === null) delete updated.gate;
+        if (patch.lastGateHash === null) delete updated.lastGateHash;
         state.jobs[index] = updated;
         return updated;
       },
@@ -354,5 +357,37 @@ describe("cron tool", () => {
     );
     expect(removeCrossTab.details?.error).toContain("tab-a-job");
     expect(state.jobs.some((entry) => entry.id === "tab-a-job")).toBe(true);
+  });
+
+  test("adds, updates, validates, and clears Smart Gate configuration", async () => {
+    const { hub } = makeHub();
+    const invalid = await callTool(hub, {
+      action: "add",
+      schedule: "2m",
+      prompt: "check build",
+      gateWhen: "changed",
+    });
+    expect(invalid.details?.error).toContain("gateCmd");
+
+    const added = await callTool(hub, {
+      action: "add",
+      schedule: "2m",
+      prompt: "check build",
+      gateCmd: "git status -s",
+      gateWhen: "changed",
+      gateTimeoutMs: 5_000,
+    });
+    expect(added.details?.error).toBeUndefined();
+    expect(added.text).toContain("Gate: [changed] git status -s");
+    expect(Value.Check(added.outputSchema!, added.structuredContent)).toBe(true);
+    const id = added.details!.jobId!;
+
+    const cleared = await callTool(hub, {
+      action: "update",
+      jobId: id,
+      gateCmd: "",
+    });
+    expect(cleared.details?.error).toBeUndefined();
+    expect(cleared.details?.jobs[0]?.gate).toBeUndefined();
   });
 });

@@ -164,6 +164,8 @@ export default function mpiCron(pi: ExtensionAPI) {
     getCronHub({
       store: new CronStore({ cwd }),
       onRunFinished: ({ job, status, detail, sessionId }) => {
+        // Gate-skipped ticks stay silent so polling jobs do not flood the transcript.
+        if (status === "skipped") return;
         // The marker belongs in the session that received the prompt, so it sits
         // next to what it reports on. When that session has exited, the first
         // interactive tab takes it instead.

@@ -13,7 +13,8 @@ import * as fs from "node:fs/promises";
 import { hostname } from "node:os";
 import * as path from "node:path";
 import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
-import type { CronJob, CronJobInput, RunStatus } from "./types.js";
+import { GATE_WHEN_VALUES, MAX_GATE_TIMEOUT_MS, MIN_GATE_TIMEOUT_MS } from "./gate.js";
+import type { CronJob, CronJobInput, CronJobPatch, GateWhen, RunStatus } from "./types.js";
 
 export interface CronStoreOptions {
   /** Working directory whose `<cwd>/.pi/cron/jobs.json` holds the jobs. */
@@ -55,7 +56,7 @@ export const LOCK_STALE_MS = 30_000;
  */
 const CLAIM_STALE_MS = 30 * 60 * 1000;
 
-const RUN_STATUSES: readonly RunStatus[] = ["ok", "error", "running"];
+const RUN_STATUSES: readonly RunStatus[] = ["ok", "error", "running", "skipped"];
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => {
@@ -141,6 +142,27 @@ function validateSchedule(file: string, where: string, value: unknown): void {
  * a hand-edited or truncated file must surface as a load-time error instead of
  * silently running a job with invented defaults.
  */
+function validateGate(file: string, where: string, value: unknown): void {
+  if (value === undefined) return;
+  if (!isRecord(value)) fail(file, `${where}.gate must be an object`);
+  requireNonEmptyString(file, `${where}.gate`, "cmd", value.cmd);
+  if (value.when !== undefined && !GATE_WHEN_VALUES.includes(value.when as GateWhen)) {
+    fail(file, `${where}.gate.when must be one of ${GATE_WHEN_VALUES.join("|")}`);
+  }
+  if (value.timeoutMs !== undefined) {
+    const timeoutMs = requireFiniteNumber(file, `${where}.gate`, "timeoutMs", value.timeoutMs);
+    if (timeoutMs < MIN_GATE_TIMEOUT_MS || timeoutMs > MAX_GATE_TIMEOUT_MS) {
+      fail(
+        file,
+        `${where}.gate.timeoutMs must be between ${MIN_GATE_TIMEOUT_MS} and ${MAX_GATE_TIMEOUT_MS}`,
+      );
+    }
+  }
+  if (value.injectOutput !== undefined && typeof value.injectOutput !== "boolean") {
+    fail(file, `${where}.gate.injectOutput must be a boolean`);
+  }
+}
+
 function validateJob(file: string, index: number, value: unknown): CronJob {
   const where = `jobs[${index}]`;
   if (!isRecord(value)) fail(file, `${where} must be an object`);
@@ -173,6 +195,14 @@ function validateJob(file: string, index: number, value: unknown): CronJob {
   requireOptionalNonEmptyString(file, where, "description", value.description);
   requireOptionalNonEmptyString(file, where, "claim", value.claim);
   requireOptionalNonEmptyString(file, where, "createdBy", value.createdBy);
+  validateGate(file, where, value.gate);
+  requireOptionalNonEmptyString(file, where, "lastGateHash", value.lastGateHash);
+  if (
+    value.gateSkippedCount !== undefined &&
+    (!Number.isInteger(value.gateSkippedCount) || (value.gateSkippedCount as number) < 0)
+  ) {
+    fail(file, `${where}.gateSkippedCount must be a non-negative integer`);
+  }
 
   return value as unknown as CronJob;
 }
@@ -196,11 +226,13 @@ function parseJobsFile(file: string, raw: string): CronJob[] {
 }
 
 export class CronStore {
+  readonly cwd: string;
   readonly file: string;
   private readonly lockFile: string;
   private readonly tmpFile: string;
 
   constructor(options: CronStoreOptions) {
+    this.cwd = options.cwd;
     this.file = options.file ?? storePathFor(options.cwd);
     this.lockFile = `${this.file}.lock`;
     this.tmpFile = `${this.file}.tmp`;
@@ -245,6 +277,7 @@ export class CronStore {
     if (input.description !== undefined) job.description = input.description;
     if (input.createdBy !== undefined) job.createdBy = input.createdBy;
     if (input.expiresAt !== undefined) job.expiresAt = input.expiresAt;
+    if (input.gate !== undefined) job.gate = input.gate;
     if (nextRun !== undefined) job.nextRun = nextRun;
 
     await this.mutate((jobs) => {
@@ -259,10 +292,7 @@ export class CronStore {
    * the stored value; unknown ids are an error so callers cannot silently patch
    * a job that a concurrent prune already removed.
    */
-  async update(
-    id: string,
-    patch: Partial<Omit<CronJob, "nextRun">> & { nextRun?: number | null },
-  ): Promise<CronJob> {
+  async update(id: string, patch: CronJobPatch): Promise<CronJob> {
     let updated: CronJob | undefined;
     await this.mutate((jobs) => {
       const index = jobs.findIndex((job) => job.id === id);
@@ -271,6 +301,8 @@ export class CronStore {
       const current = jobs[index] as CronJob;
       const merged: CronJob = { ...current, ...patch } as CronJob;
       if (patch.nextRun === null) delete merged.nextRun;
+      if (patch.gate === null) delete merged.gate;
+      if (patch.lastGateHash === null) delete merged.lastGateHash;
 
       updated = merged;
       const next = [...jobs];
@@ -349,6 +381,8 @@ export class CronStore {
       nextRun?: number | null;
       enabled?: boolean;
       remove?: boolean;
+      lastGateHash?: string;
+      gateSkippedCount?: number;
     },
   ): Promise<void> {
     await this.mutate((jobs) => {
@@ -372,6 +406,8 @@ export class CronStore {
       if (result.enabled !== undefined) merged.enabled = result.enabled;
       if (result.nextRun === null) delete merged.nextRun;
       else if (result.nextRun !== undefined) merged.nextRun = result.nextRun;
+      if (result.lastGateHash !== undefined) merged.lastGateHash = result.lastGateHash;
+      if (result.gateSkippedCount !== undefined) merged.gateSkippedCount = result.gateSkippedCount;
 
       const next = [...jobs];
       next[index] = merged;

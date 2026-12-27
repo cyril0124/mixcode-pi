@@ -63,13 +63,25 @@ Agent 使用 `cron` 处理用户要求的提醒、未来执行和周期检查，
 
 | 动作 | 必填参数 | 说明 |
 |---|---|---|
-| `add` | `schedule`、`prompt` | 可选 `name`、`description`。在被触发执行的提示词内部会被拒绝，避免任务自行串联成链。 |
+| `add` | `schedule`、`prompt` | 可选 `name`、`description` 及 Smart Gate 参数（`gateCmd`、`gateWhen`、`gateTimeoutMs`、`gateInjectOutput`）。在被触发执行的提示词内部会被拒绝，避免任务自行串联成链。 |
 | `list` | 无 | 汇总当前 tab 的任务（含无归属任务）。 |
-| `update` | `jobId` | 可改 `name`、`description`、`prompt`、`schedule`、`enabled`。 |
+| `update` | `jobId` | 可改 `name`、`description`、`prompt`、`schedule`、`enabled`、`gateCmd`（传 `""` 清除门控）、`gateWhen`、`gateTimeoutMs`、`gateInjectOutput`。 |
 | `remove` | `jobId` | 删除任务。 |
 | `enable` / `disable` | `jobId` | 恢复或暂停，不删除。 |
-| `fire` | `jobId` | 立即执行；仍然走认领，因此手动触发不会与待执行的一次重复。 |
+| `fire` | `jobId` | 立即执行；仍然走认领并执行已配置的门控，因此手动触发不会与待执行的一次重复。 |
 | `cleanup` | 无 | 删除当前 tab 中已暂停的任务（含无归属的已暂停任务）。 |
+
+## Smart Gate 前置门控
+
+为轮询任务挂载轻量 Shell 探针，仅在条件命中时唤醒 agent，未命中时零 token 消耗且不在对话中写入 `scheduled_prompt` 刷屏：
+
+- `gateCmd`：在原子认领后、投递提示词前于工作目录执行的前置命令。
+- `gateWhen`：
+  - `exit_zero`（默认）：退出码为 `0` 时触发，非 `0` 静默跳过。
+  - `exit_nonzero`：退出码非 `0` 时触发（适合健康检查），为 `0` 静默跳过。
+  - `changed`：对 `exitCode + stdout + stderr` 做 SHA-256 哈希；首次触发静默记录基线哈希，后续仅在哈希变化时唤醒。
+- `gateTimeoutMs`：探针超时毫秒数（`100`–`60000`，默认 `10000`）；超时会按进程组清理并记为 `error`，不唤醒 agent 也不覆盖 `lastGateHash`。
+- `gateInjectOutput`：默认 `true`，将截断后的探针输出（上限 4 KB）追加到 `prompt` 尾部，保留开头的 `/command` 或 `$skill` 展开。
 
 `jobId` 接受精确 id、唯一名称或唯一 id 前缀。调度已耗尽的任务（一次性任务已执行，或 cron 表达式再也不会命中）会自动停用，而不是无限触发。
 

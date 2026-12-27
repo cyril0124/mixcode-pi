@@ -11,8 +11,9 @@ import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { CronParseError, describeSchedule, formatUntil, parseSchedule } from "./cron-engine.js";
 import type { TspNode } from "./cron-widget.js";
+import { MAX_GATE_TIMEOUT_MS, MIN_GATE_TIMEOUT_MS, resolveGateWhen } from "./gate.js";
 import { type CronHub, isJobVisibleToSession } from "./hub.js";
-import type { CronJob } from "./types.js";
+import type { CronJob, CronJobPatch, GateWhen, JobGate } from "./types.js";
 
 /** Custom-entry type used to mark a fired prompt; also blocks recursive scheduling. */
 export const SCHEDULED_PROMPT_TYPE = "scheduled_prompt";
@@ -58,6 +59,28 @@ const cronToolSchema = Type.Object({
   enabled: Type.Optional(
     Type.Boolean({ description: "For update: set the enabled state explicitly." }),
   ),
+  gateCmd: Type.Optional(
+    Type.String({
+      description:
+        "Smart Gate: lightweight shell command run before waking the agent. On update, pass an empty string to remove the gate.",
+    }),
+  ),
+  gateWhen: Type.Optional(
+    Type.Union([Type.Literal("exit_zero"), Type.Literal("exit_nonzero"), Type.Literal("changed")], {
+      description:
+        "Smart Gate trigger condition: exit_zero (default), exit_nonzero (alert on failure), or changed (wake only when exit code or output changes).",
+    }),
+  ),
+  gateTimeoutMs: Type.Optional(
+    Type.Number({
+      description: `Smart Gate probe timeout in ms (${MIN_GATE_TIMEOUT_MS}-${MAX_GATE_TIMEOUT_MS}, default 10000).`,
+    }),
+  ),
+  gateInjectOutput: Type.Optional(
+    Type.Boolean({
+      description: "Append truncated gate stdout/stderr to the delivered prompt (default: true).",
+    }),
+  ),
 });
 
 export type CronToolDetails = {
@@ -89,13 +112,34 @@ const cronJobOutputSchema = Type.Object({
   runCount: Type.Number(),
   lastRun: Type.Optional(Type.Number()),
   lastStatus: Type.Optional(
-    Type.Union([Type.Literal("ok"), Type.Literal("error"), Type.Literal("running")]),
+    Type.Union([
+      Type.Literal("ok"),
+      Type.Literal("error"),
+      Type.Literal("running"),
+      Type.Literal("skipped"),
+    ]),
   ),
   nextRun: Type.Optional(Type.Number()),
   claim: Type.Optional(Type.String()),
   createdAt: Type.Number(),
   createdBy: Type.Optional(Type.String()),
   expiresAt: Type.Optional(Type.Number()),
+  gate: Type.Optional(
+    Type.Object({
+      cmd: Type.String(),
+      when: Type.Optional(
+        Type.Union([
+          Type.Literal("exit_zero"),
+          Type.Literal("exit_nonzero"),
+          Type.Literal("changed"),
+        ]),
+      ),
+      timeoutMs: Type.Optional(Type.Number()),
+      injectOutput: Type.Optional(Type.Boolean()),
+    }),
+  ),
+  lastGateHash: Type.Optional(Type.String()),
+  gateSkippedCount: Type.Optional(Type.Number()),
 });
 
 const cronToolOutputSchema = Type.Object({
@@ -166,13 +210,54 @@ export function isInsideScheduledRun(ctx: ExtensionContext): boolean {
   return false;
 }
 
+function validateGateTimeout(timeoutMs: number | undefined): number | undefined {
+  if (timeoutMs === undefined) return undefined;
+  if (!Number.isFinite(timeoutMs) || !Number.isInteger(timeoutMs)) {
+    throw new Error("`gateTimeoutMs` must be an integer.");
+  }
+  if (timeoutMs < MIN_GATE_TIMEOUT_MS || timeoutMs > MAX_GATE_TIMEOUT_MS) {
+    throw new Error(
+      `\`gateTimeoutMs\` must be between ${MIN_GATE_TIMEOUT_MS} and ${MAX_GATE_TIMEOUT_MS}.`,
+    );
+  }
+  return timeoutMs;
+}
+
+function buildGateFromAdd(params: {
+  gateCmd?: string;
+  gateWhen?: GateWhen;
+  gateTimeoutMs?: number;
+  gateInjectOutput?: boolean;
+}): JobGate | undefined {
+  const hasAnyOption =
+    params.gateWhen !== undefined ||
+    params.gateTimeoutMs !== undefined ||
+    params.gateInjectOutput !== undefined;
+  if (params.gateCmd === undefined) {
+    if (hasAnyOption) {
+      throw new Error("`gateCmd` is required when setting gate options.");
+    }
+    return undefined;
+  }
+  const cmd = params.gateCmd.trim();
+  if (!cmd) throw new Error("`gateCmd` must be a non-empty shell command.");
+  const timeoutMs = validateGateTimeout(params.gateTimeoutMs);
+  return {
+    cmd,
+    ...(params.gateWhen !== undefined ? { when: params.gateWhen } : {}),
+    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+    ...(params.gateInjectOutput !== undefined ? { injectOutput: params.gateInjectOutput } : {}),
+  };
+}
+
 function summarizeJob(job: CronJob, now: number): string {
   const state = job.claim !== undefined ? "running" : job.enabled ? "enabled" : "paused";
   const next =
     job.nextRun !== undefined && job.enabled && job.claim === undefined
       ? `next ${formatUntil(job.nextRun, now)}`
       : "no pending run";
-  return `${job.id}  ${job.name}  [${state}]  ${describeSchedule(job.schedule)}  ${next}  runs=${job.runCount}`;
+  const skipped = job.gateSkippedCount ? `  skipped=${job.gateSkippedCount}` : "";
+  return `${job.id}  ${job.name}  [${state}]  ${describeSchedule(job.schedule)}  ${next}  runs=${job.runCount}${skipped}`;
 }
 
 export function createCronTool(
@@ -223,21 +308,27 @@ export function createCronTool(
                 `A job named "${name}" already exists. Pick another name or remove it first.`,
               );
             }
+            const gate = buildGateFromAdd(params);
             const job = await hub.add({
               name,
               description: params.description,
               prompt: params.prompt,
               schedule,
               createdBy: ownerId,
+              ...(gate ? { gate } : {}),
             });
             details.jobs = [job];
             details.jobId = job.id;
             details.jobName = job.name;
+            const gateLine = job.gate
+              ? `Gate: [${resolveGateWhen(job.gate)}] ${job.gate.cmd}\n`
+              : "";
             return cronToolResult(
               details,
               `Created cron job "${job.name}" (${job.id})\n` +
                 `Schedule: ${describeSchedule(job.schedule)}\n` +
                 `Next run: ${job.nextRun !== undefined ? new Date(job.nextRun).toLocaleString() : "none"}\n` +
+                gateLine +
                 `Prompt: ${job.prompt}`,
             );
           }
@@ -251,6 +342,9 @@ export function createCronTool(
             const lines = [`Cron jobs (${jobs.length}):`, ""];
             for (const job of jobs) {
               lines.push(summarizeJob(job, now));
+              if (job.gate) {
+                lines.push(`  gate: [${resolveGateWhen(job.gate)}] ${job.gate.cmd}`);
+              }
               lines.push(`  prompt: ${job.prompt.replace(/[\r\n]+/g, " ").slice(0, 120)}`);
             }
             return cronToolResult(details, lines.join("\n"));
@@ -261,12 +355,42 @@ export function createCronTool(
             const jobs = await visibleJobs();
             const job = findJob(jobs, params.jobId);
             if (!job) throw new Error(`No cron job matching "${params.jobId}".`);
-            const patch: Partial<CronJob> = {};
+            const patch: CronJobPatch = {};
             if (params.name !== undefined) patch.name = params.name;
             if (params.description !== undefined) patch.description = params.description;
             if (params.prompt !== undefined) patch.prompt = params.prompt;
             if (params.enabled !== undefined) patch.enabled = params.enabled;
             if (params.schedule !== undefined) patch.schedule = parseSchedule(params.schedule, now);
+            const touchesGate =
+              params.gateCmd !== undefined ||
+              params.gateWhen !== undefined ||
+              params.gateTimeoutMs !== undefined ||
+              params.gateInjectOutput !== undefined;
+            if (touchesGate) {
+              if (params.gateCmd !== undefined && params.gateCmd.trim() === "") {
+                patch.gate = null;
+                patch.lastGateHash = null;
+              } else {
+                const baseGate = job.gate;
+                const cmd = params.gateCmd !== undefined ? params.gateCmd.trim() : baseGate?.cmd;
+                if (!cmd) throw new Error("`gateCmd` is required to add a gate to this job.");
+                const timeoutMs = validateGateTimeout(params.gateTimeoutMs);
+                const nextGate: JobGate = {
+                  ...baseGate,
+                  cmd,
+                  ...(params.gateWhen !== undefined ? { when: params.gateWhen } : {}),
+                  ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+                  ...(params.gateInjectOutput !== undefined
+                    ? { injectOutput: params.gateInjectOutput }
+                    : {}),
+                };
+                patch.gate = nextGate;
+                // Reset baseline hash whenever the probe command or mode changes.
+                if (params.gateCmd !== undefined || params.gateWhen !== undefined) {
+                  patch.lastGateHash = null;
+                }
+              }
+            }
             const updated = await hub.update(job.id, patch);
             details.jobs = [updated];
             details.jobId = updated.id;
@@ -310,15 +434,20 @@ export function createCronTool(
             const job = findJob(jobs, params.jobId);
             if (!job) throw new Error(`No cron job matching "${params.jobId}".`);
             const outcome = await hub.fireNow(job.id);
-            details.jobs = [job];
+            const after = (await visibleJobs()).find((entry) => entry.id === job.id) ?? job;
+            details.jobs = [after];
             details.jobId = job.id;
             details.jobName = job.name;
-            details.skipped = outcome === "skipped";
+            details.skipped = outcome === "skipped" || outcome === "gated";
             return cronToolResult(
               details,
               outcome === "done"
                 ? `Fired cron job "${job.name}" (${job.id}).`
-                : `Cron job "${job.name}" (${job.id}) was already running or is disabled; nothing fired.`,
+                : outcome === "gated"
+                  ? `Gate condition not met for "${job.name}" (${job.id}); prompt skipped.`
+                  : outcome === "error"
+                    ? `Gate probe failed for "${job.name}" (${job.id}); prompt not delivered.`
+                    : `Cron job "${job.name}" (${job.id}) was already running or is disabled; nothing fired.`,
             );
           }
 
@@ -389,6 +518,15 @@ export function createCronTool(
                     id: "sched",
                     k: "badge",
                     p: { text: args.schedule, tone: "neutral" },
+                  } satisfies TspNode,
+                ]
+              : []),
+            ...(args.gateCmd
+              ? [
+                  {
+                    id: "gate",
+                    k: "badge",
+                    p: { text: `gate:${args.gateWhen ?? "exit_zero"}`, tone: "info" },
                   } satisfies TspNode,
                 ]
               : []),

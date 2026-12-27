@@ -311,4 +311,48 @@ describe("mpi-cron native TSP", () => {
     await new Promise((resolve) => setTimeout(resolve, 1_150));
     expect(renders).toBe(countAfterDispose);
   });
+
+  test("CronManagementView renders Smart Gate metadata in detail TSP view", () => {
+    const now = Date.now();
+    const gatedJob: CronJob = {
+      id: "gated-1",
+      name: "watch-ci",
+      prompt: "inspect CI failure",
+      schedule: { kind: "interval", intervalMs: 120_000, source: "2m" },
+      enabled: true,
+      runCount: 1,
+      gateSkippedCount: 4,
+      lastRun: now - 30_000,
+      lastStatus: "skipped",
+      nextRun: now + 90_000,
+      createdAt: now - 600_000,
+      gate: { cmd: "gh run list -L 1", when: "changed" },
+    };
+    const view = new CronManagementView(
+      mockTheme,
+      () => {},
+      () => {},
+      () => 30,
+      {
+        getJobs: () => [gatedJob],
+        add: () => gatedJob,
+        setEnabled: () => {},
+        fireNow: () => {},
+        remove: () => {},
+        cleanup: () => 0,
+      },
+      "gated-1",
+    );
+
+    const tree = view.renderTsp({ cols: 120, rows: 36 });
+    let items: Array<{ k: string; v: unknown }> | undefined;
+    walk(tree, (n) => {
+      if (n.id === "mpi.cron.ov.detail.kv") {
+        items = n.p?.items as Array<{ k: string; v: unknown }> | undefined;
+      }
+    });
+    expect(items?.some((item) => item.k === "Gate")).toBe(true);
+    expect(String(items?.find((item) => item.k === "Runs")?.v ?? "")).toContain("4 gated");
+    view.dispose();
+  });
 });

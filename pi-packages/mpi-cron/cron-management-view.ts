@@ -740,7 +740,8 @@ export class CronManagementView implements Component {
       ` State: ${job.enabled ? "enabled" : "paused"}`,
       ` Schedule: ${describeSchedule(job.schedule)}`,
       ` Next: ${next}`,
-      ` Runs: ${job.runCount}  Last: ${lastRunLabel(job, Date.now())}`,
+      ` Runs: ${job.runCount}${job.gateSkippedCount ? ` (${job.gateSkippedCount} gated)` : ""}  Last: ${lastRunLabel(job, Date.now())}`,
+      ...(job.gate ? [` Gate: [${job.gate.when ?? "exit_zero"}] ${job.gate.cmd}`] : []),
       ...(job.description ? [` Notes: ${job.description}`] : []),
     ];
     const promptBoxWidth = Math.max(4, innerWidth - 2);
@@ -1371,7 +1372,18 @@ export class CronManagementView implements Component {
           },
           { k: "Schedule", v: [{ t: describeSchedule(job.schedule), s: "code" }] },
           { k: "Next run", v: next },
-          { k: "Runs", v: `${job.runCount} · Last: ${lastRunLabel(job, now)}` },
+          {
+            k: "Runs",
+            v: `${job.runCount}${job.gateSkippedCount ? ` (${job.gateSkippedCount} gated)` : ""} · Last: ${lastRunLabel(job, now)}`,
+          },
+          ...(job.gate
+            ? [
+                {
+                  k: "Gate",
+                  v: [{ t: `[${job.gate.when ?? "exit_zero"}] ${job.gate.cmd}`, s: "code" }],
+                },
+              ]
+            : []),
           ...(job.description ? [{ k: "Notes", v: job.description }] : []),
         ],
       },

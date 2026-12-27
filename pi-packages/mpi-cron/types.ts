@@ -12,8 +12,23 @@ export type JobSchedule =
   | { kind: "once"; atMs: number; source: string }
   | { kind: "relative"; delayMs: number; source: string };
 
+/** Condition checked against a lightweight shell probe before waking the agent. */
+export type GateWhen = "exit_zero" | "exit_nonzero" | "changed";
+
+/** Pre-flight shell gate: runs at fire time and skips prompt delivery when unmet. */
+export type JobGate = {
+  /** Shell command executed in the job's working directory before delivering the prompt. */
+  cmd: string;
+  /** When the gate opens and wakes the agent (default: "exit_zero"). */
+  when?: GateWhen;
+  /** Probe timeout in milliseconds (default: 10_000, max: 60_000). */
+  timeoutMs?: number;
+  /** Append truncated probe output to the delivered prompt (default: true). */
+  injectOutput?: boolean;
+};
+
 /** Terminal state of the most recent run. */
-export type RunStatus = "ok" | "error" | "running";
+export type RunStatus = "ok" | "error" | "running" | "skipped";
 
 export type CronJob = {
   id: string;
@@ -39,6 +54,19 @@ export type CronJob = {
   createdBy?: string;
   /** Absolute epoch ms after which the job stops without being explicitly disabled. */
   expiresAt?: number;
+  /** Optional pre-flight shell probe that gates prompt delivery. */
+  gate?: JobGate;
+  /** SHA-256 hex digest of the last probe output (used by `when: "changed"`). */
+  lastGateHash?: string;
+  /** Number of scheduled ticks skipped silently because the gate stayed closed. */
+  gateSkippedCount?: number;
+};
+
+/** Patch accepted by store/hub updates; null clears optional fields explicitly. */
+export type CronJobPatch = Partial<Omit<CronJob, "nextRun" | "gate" | "lastGateHash">> & {
+  nextRun?: number | null;
+  gate?: JobGate | null;
+  lastGateHash?: string | null;
 };
 
 /** Fields a caller may set when creating a job; the store fills the rest. */
@@ -49,6 +77,7 @@ export interface CronJobInput {
   schedule: JobSchedule;
   createdBy?: string;
   expiresAt?: number;
+  gate?: JobGate;
 }
 
 /** One tab/session that can receive a fired prompt and render the widget. */

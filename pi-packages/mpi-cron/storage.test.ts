@@ -402,3 +402,35 @@ test("reclaims an abandoned lock past LOCK_STALE_MS or owned by a dead same-host
   const jobs = await store.list();
   expect(jobs.map((entry) => entry.prompt)).toEqual(["recovered by age", "recovered by dead pid"]);
 });
+
+test("persists and validates Smart Gate config, hash, skipped count, and clearing", async () => {
+  const store = newStore();
+  const created = await store.add({
+    prompt: "inspect CI",
+    schedule: { kind: "interval", intervalMs: 60_000, source: "1m" },
+    gate: { cmd: "gh run list -L 1", when: "changed", timeoutMs: 5_000, injectOutput: true },
+  });
+  expect(created.gate).toEqual({
+    cmd: "gh run list -L 1",
+    when: "changed",
+    timeoutMs: 5_000,
+    injectOutput: true,
+  });
+
+  expect(await store.claim(created.id, "tok-1")).toBeDefined();
+  await store.release(created.id, "tok-1", {
+    status: "skipped",
+    runCount: 0,
+    lastRun: Date.now(),
+    lastGateHash: "abc123",
+    gateSkippedCount: 1,
+  });
+  const afterSkip = await store.get(created.id);
+  expect(afterSkip?.lastStatus).toBe("skipped");
+  expect(afterSkip?.lastGateHash).toBe("abc123");
+  expect(afterSkip?.gateSkippedCount).toBe(1);
+
+  const cleared = await store.update(created.id, { gate: null, lastGateHash: null });
+  expect(cleared.gate).toBeUndefined();
+  expect(cleared.lastGateHash).toBeUndefined();
+});

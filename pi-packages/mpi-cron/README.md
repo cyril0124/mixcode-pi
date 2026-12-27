@@ -63,13 +63,25 @@ Agents use `cron` for user-requested reminders, future work, and recurring check
 
 | Action | Required parameters | Notes |
 |---|---|---|
-| `add` | `schedule`, `prompt` | Optional `name`, `description`. Refused from inside a fired prompt, which prevents a job from scheduling its own chain. |
+| `add` | `schedule`, `prompt` | Optional `name`, `description`, and Smart Gate options (`gateCmd`, `gateWhen`, `gateTimeoutMs`, `gateInjectOutput`). Refused from inside a fired prompt, which prevents a job from scheduling its own chain. |
 | `list` | none | Summarises this tab's jobs (plus unowned jobs). |
-| `update` | `jobId` | Any of `name`, `description`, `prompt`, `schedule`, `enabled`. |
+| `update` | `jobId` | Any of `name`, `description`, `prompt`, `schedule`, `enabled`, `gateCmd` (`""` removes the gate), `gateWhen`, `gateTimeoutMs`, `gateInjectOutput`. |
 | `remove` | `jobId` | Deletes the job. |
 | `enable` / `disable` | `jobId` | Resumes or pauses without deleting. |
-| `fire` | `jobId` | Runs now; still claims, so a manual fire cannot duplicate a pending run. |
+| `fire` | `jobId` | Runs now; still claims and evaluates any configured gate, so a manual fire cannot duplicate a pending run. |
 | `cleanup` | none | Deletes this tab's paused jobs (plus unowned paused jobs). |
+
+## Smart Gate
+
+Attach a lightweight pre-flight shell probe to a polling job so the agent wakes only when a condition is met (zero tokens and no transcript noise on closed ticks):
+
+- `gateCmd`: shell command run in the workspace (`store.cwd`) after the store claim and before prompt delivery.
+- `gateWhen`:
+  - `exit_zero` (default): open on exit code `0`, skip silently otherwise.
+  - `exit_nonzero`: open on non-zero exit code (useful for health checks), skip silently on `0`.
+  - `changed`: hash `exitCode + stdout + stderr` (SHA-256); the first tick silently records the baseline hash, and later ticks open only when the hash changes.
+- `gateTimeoutMs`: probe timeout in ms (`100`–`60000`, default `10000`); timed-out probes are killed by process group and recorded as `error` without waking the agent or overwriting `lastGateHash`.
+- `gateInjectOutput`: defaults to `true`, appending up to 4 KB of probe output after `prompt` so leading `/command` or `$skill` templates still expand.
 
 `jobId` accepts an exact id, a unique name, or a unique id prefix. A job with an exhausted schedule (a spent one-shot, or a cron form that will never match again) disables itself instead of firing forever.
 

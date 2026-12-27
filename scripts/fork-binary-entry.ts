@@ -106,6 +106,7 @@ import cronCronManagementView from "../pi-packages/mpi-cron/cron-management-view
   type: "text",
 };
 import cronCronWidget from "../pi-packages/mpi-cron/cron-widget.ts" with { type: "text" };
+import cronGate from "../pi-packages/mpi-cron/gate.ts" with { type: "text" };
 import cronHub from "../pi-packages/mpi-cron/hub.ts" with { type: "text" };
 import cronIndex from "../pi-packages/mpi-cron/index.ts" with { type: "text" };
 import cronPackageJson from "../pi-packages/mpi-cron/package.json" with { type: "text" };
@@ -743,6 +744,7 @@ if (!(await tryFastMixcodeCliSubcommand())) {
       "mpi-cron": {
         "index.ts": cronIndex,
         "cron-engine.ts": cronCronEngine,
+        "gate.ts": cronGate,
         "storage.ts": cronStorage,
         "hub.ts": cronHub,
         "types.ts": cronTypes,

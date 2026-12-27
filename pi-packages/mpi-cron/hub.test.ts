@@ -5,6 +5,7 @@
  */
 
 import { describe, expect, test } from "bun:test";
+import type { GateRunner } from "./gate.js";
 import { CronHub, type HubClock, MAX_TIMEOUT_MS, resetCronHubForTests } from "./hub.js";
 import { CronStorageError } from "./storage.js";
 import type { CronInstance, CronJob, JobSchedule } from "./types.js";
@@ -105,10 +106,14 @@ class FakeStore {
   async update(id: string, patch: Partial<CronJob> & { nextRun?: number | null }) {
     const job = this.jobs.get(id);
     if (!job) throw new CronStorageError(`No cron job with id "${id}".`);
-    const { nextRun, ...rest } = patch;
-    const merged: CronJob = { ...job, ...rest };
+    const { nextRun, gate, lastGateHash, ...rest } = patch as Record<string, unknown>;
+    const merged: CronJob = { ...job, ...(rest as Partial<CronJob>) };
     if (nextRun === null) delete merged.nextRun;
-    else if (nextRun !== undefined) merged.nextRun = nextRun;
+    else if (nextRun !== undefined) merged.nextRun = nextRun as number;
+    if (gate === null) delete merged.gate;
+    else if (gate !== undefined) merged.gate = gate as CronJob["gate"];
+    if (lastGateHash === null) delete merged.lastGateHash;
+    else if (lastGateHash !== undefined) merged.lastGateHash = lastGateHash as string;
     this.jobs.set(id, merged);
     return { ...merged };
   }
@@ -139,6 +144,8 @@ class FakeStore {
       nextRun?: number | null;
       enabled?: boolean;
       remove?: boolean;
+      lastGateHash?: string;
+      gateSkippedCount?: number;
     },
   ): Promise<void> {
     const job = this.jobs.get(id);
@@ -158,6 +165,8 @@ class FakeStore {
     if (result.nextRun === null || result.nextRun === undefined) delete merged.nextRun;
     else merged.nextRun = result.nextRun;
     if (result.enabled !== undefined) merged.enabled = result.enabled;
+    if (result.lastGateHash !== undefined) merged.lastGateHash = result.lastGateHash;
+    if (result.gateSkippedCount !== undefined) merged.gateSkippedCount = result.gateSkippedCount;
     this.jobs.set(id, merged);
   }
 
@@ -187,11 +196,17 @@ function makeInstance(overrides: Partial<CronInstance> & { sessionId: string }):
   };
 }
 
-function makeHub(options: { store: FakeStore; clock: FakeClock }) {
+function makeHub(options: {
+  store: FakeStore;
+  clock: FakeClock;
+  gateRunner?: GateRunner;
+  onRunFinished?: ConstructorParameters<typeof CronHub>[0]["onRunFinished"];
+}) {
   return new CronHub({
     store: options.store as never,
     clock: options.clock,
-
+    gateRunner: options.gateRunner,
+    onRunFinished: options.onRunFinished,
     minDelayMs: 0,
   });
 }
@@ -584,6 +599,106 @@ describe("CronHub delivery", () => {
     expect(await hub.fireNow(job.id)).toBe("done");
     expect(instance.delivered).toEqual(["seeded"]);
     expect((await store.get(job.id))?.runCount).toBe(1);
+  });
+});
+
+describe("CronHub Smart Gate", () => {
+  test("closed gate skips delivery, increments gateSkippedCount, and persists baseline hash", async () => {
+    const clock = new FakeClock();
+    const store = new FakeStore();
+    store.seed({
+      id: "gated",
+      prompt: "check commits",
+      schedule: { kind: "interval", intervalMs: 60_000, source: "1m" },
+      gate: { cmd: "git rev-parse HEAD", when: "changed" },
+    });
+    const observed: string[] = [];
+    const seenHashes: Array<string | undefined> = [];
+    let tick = 0;
+    const hub = makeHub({
+      store,
+      clock,
+      onRunFinished: (e) => observed.push(e.status),
+      gateRunner: async (_gate, ctx) => {
+        seenHashes.push(ctx.previousHash);
+        tick += 1;
+        if (tick === 1) {
+          return {
+            decision: "closed",
+            exitCode: 0,
+            output: "aaa",
+            hash: "hash-a",
+            reason: "gate baseline recorded",
+          };
+        }
+        return {
+          decision: "open",
+          exitCode: 0,
+          output: "bbb",
+          hash: "hash-b",
+          reason: "gate output changed",
+        };
+      },
+    });
+    const instance = makeInstance({ sessionId: "tab-a" });
+    hub.register(instance);
+
+    await hub.refresh();
+    await clock.advance(60_000);
+    await Bun.sleep(0);
+
+    expect(instance.delivered).toEqual([]);
+    let stored = await store.get("gated");
+    expect(stored?.runCount).toBe(0);
+    expect(stored?.gateSkippedCount).toBe(1);
+    expect(stored?.lastStatus).toBe("skipped");
+    expect(stored?.lastGateHash).toBe("hash-a");
+
+    await clock.advance(60_000);
+    await Bun.sleep(0);
+
+    expect(seenHashes).toEqual([undefined, "hash-a"]);
+    expect(instance.delivered).toHaveLength(1);
+    expect(instance.delivered[0]).toContain("check commits");
+    expect(instance.delivered[0]).toContain("bbb");
+    stored = await store.get("gated");
+    expect(stored?.runCount).toBe(1);
+    expect(stored?.lastStatus).toBe("ok");
+    expect(stored?.lastGateHash).toBe("hash-b");
+    expect(observed).toEqual(["skipped", "ok"]);
+  });
+
+  test("gate error records error status without delivering prompt or mutating lastGateHash", async () => {
+    const clock = new FakeClock();
+    const store = new FakeStore();
+    store.seed({
+      id: "timeout-job",
+      schedule: { kind: "interval", intervalMs: 60_000, source: "1m" },
+      gate: { cmd: "sleep 30", when: "changed", timeoutMs: 200 },
+      lastGateHash: "prev-hash",
+    });
+    const hub = makeHub({
+      store,
+      clock,
+      gateRunner: async () => ({
+        decision: "error",
+        exitCode: null,
+        output: "",
+        reason: "gate timed out after 200ms",
+      }),
+    });
+    const instance = makeInstance({ sessionId: "tab-a" });
+    hub.register(instance);
+
+    await hub.refresh();
+    await clock.advance(60_000);
+    await Bun.sleep(0);
+
+    expect(instance.delivered).toEqual([]);
+    const stored = await store.get("timeout-job");
+    expect(stored?.runCount).toBe(0);
+    expect(stored?.lastStatus).toBe("error");
+    expect(stored?.lastGateHash).toBe("prev-hash");
   });
 });
 
