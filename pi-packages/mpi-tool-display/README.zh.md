@@ -101,6 +101,10 @@ diff 使用 bars 指示；宽度不小于 120 列时左右分栏，低于 120 �
 
 原生定义继续负责 cwd、shell path/prefix、permission wrapper 和 bash 子进程环境（`PI_SESSION_ID`、`PI_SESSION_FILE`、`PI_PROVIDER`、`PI_MODEL`、`PI_REASONING_LEVEL`）。公开 `tool_call` 事件只为显示而捕获 write 执行前的文件内容，不 block、不修改工具输入。
 
+## Tern TSP 行为
+
+当 MixCode 通过 Tern Surface Protocol（TSP）渲染时，`mpi-tool-display` 自动停用：tool renderer resolver 直接透传 `next()`，后台定时器、`write` 预读、紧凑分组和 Thinking 标签钩子均不执行，`/mpi-tool-display config` 会提示当前为 TSP 原生工具卡片模式。这样可以避免吞掉扩展工具的 `renderTsp()`（如 `cron`、`ask_user_question`）和普通 MCP 工具的原生渲染。普通终端与纯上游 Pi 保持原样 TUI 渲染不变。
+
 ## 许可证声明
 
 参见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

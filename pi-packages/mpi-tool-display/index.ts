@@ -515,12 +515,21 @@ async function openToolDisplayConfig(
   );
 }
 
+function isTspUi(ctx: ExtensionContext | undefined): boolean {
+  return (ctx?.ui as { isTsp?: unknown } | undefined)?.isTsp === true;
+}
+
+function isTspResolveContext(context: unknown): boolean {
+  return (context as { isTsp?: unknown } | undefined)?.isTsp === true;
+}
+
 export default function toolDisplayExtension(pi: ExtensionAPI): void {
   // Initialize cleanup at extension activation because MixCode may load after session_start
   // registry immediately. MixCode can load an extension after session_start.
   const epoch = resetDisposed();
   const agentDir = getAgentDir();
   let runtimeConfig = loadRuntimeConfigOrThrow(agentDir);
+  let tspActive = false;
   const writeExecutionMetaByToolCallId = new Map<string, WriteExecutionMeta>();
   const activeBashToolCallIds = new Set<string>();
   const clearActiveBashSpinners = (): void => {
@@ -543,26 +552,59 @@ export default function toolDisplayExtension(pi: ExtensionAPI): void {
     }
   };
   const catalog = createToolDisplayRenderers(writeExecutionMetaByToolCallId, () => runtimeConfig);
-  pi.registerToolRenderer((toolName, next): ToolRenderers => {
-    const native = next();
-    const full: ToolRenderers = {
-      renderCall: wrapToolCallRenderer(
-        toolName,
-        selectCallRenderer(catalog, toolName, native?.renderCall),
-        () => runtimeConfig.showRawToolArguments,
-      ),
-      renderResult:
-        selectResultRenderer(catalog, toolName, native?.renderResult) ??
-        (native === undefined ? renderUnregisteredToolResult : undefined),
-      renderShell: toolName === "edit" ? "default" : native?.renderShell,
-    };
-    return wrapCompactToolRenderers(toolName, full, compactGroups, () => runtimeConfig.compactMode);
-  });
-
   let appliedCompactThinkingLabel = false;
+  const syncTspState = (ctx: ExtensionContext | undefined): boolean => {
+    const nextTsp = isTspUi(ctx);
+    if (nextTsp && !tspActive) {
+      clearActiveTimers();
+      compactGroups.reset();
+      writeExecutionMetaByToolCallId.clear();
+      if (appliedCompactThinkingLabel) {
+        ctx?.ui?.setHiddenThinkingLabel?.(undefined);
+        appliedCompactThinkingLabel = false;
+      }
+    }
+    tspActive = nextTsp;
+    return tspActive;
+  };
+  pi.registerToolRenderer(
+    (toolName, next, resolveContext?: { readonly isTsp?: boolean }): ToolRenderers | undefined => {
+      // TSP renders built-in tools and extension `renderTsp()` cards natively; wrapping here
+      // would hide extension `renderTsp()` methods and degrade cards into raw ANSI rows.
+      if (tspActive || isTspResolveContext(resolveContext)) {
+        return next();
+      }
+      const native = next();
+      const full: ToolRenderers = {
+        renderCall: wrapToolCallRenderer(
+          toolName,
+          selectCallRenderer(catalog, toolName, native?.renderCall),
+          () => runtimeConfig.showRawToolArguments,
+        ),
+        renderResult:
+          selectResultRenderer(catalog, toolName, native?.renderResult) ??
+          (native === undefined ? renderUnregisteredToolResult : undefined),
+        renderShell: toolName === "edit" ? "default" : native?.renderShell,
+      };
+      return wrapCompactToolRenderers(
+        toolName,
+        full,
+        compactGroups,
+        () => runtimeConfig.compactMode,
+      );
+    },
+  );
+
   const syncHiddenThinkingLabel = (ctx: ExtensionContext | undefined): void => {
     const setLabel = ctx?.ui?.setHiddenThinkingLabel;
     if (typeof setLabel !== "function") return;
+    if (tspActive) {
+      if (appliedCompactThinkingLabel) {
+        setLabel(undefined);
+        appliedCompactThinkingLabel = false;
+      }
+      return;
+    }
     if (runtimeConfig.compactMode) {
       setLabel(COMPACT_HIDDEN_THINKING_LABEL);
       appliedCompactThinkingLabel = true;
@@ -608,22 +650,52 @@ export default function toolDisplayExtension(pi: ExtensionAPI): void {
         ctx.ui.notify("Usage: /mpi-tool-display config", "error");
         return;
       }
+      if (syncTspState(ctx)) {
+        ctx.ui.notify(
+          "mpi-tool-display is inactive in Tern TSP mode (TSP uses native tool cards)",
+          "info",
+        );
+        return;
+      }
       await openToolDisplayConfig(ctx, agentDir, (next) => applyRuntimeConfig(next, ctx));
     },
   });
 
   pi.on("session_start", (_event, ctx) => {
+    if (syncTspState(ctx)) return;
     refreshRuntimeConfig(ctx);
     syncCompactGroupsFromBranch(ctx);
   });
-  pi.on("session_tree", (_event, ctx) => syncCompactGroupsFromBranch(ctx));
-  pi.on("session_compact", (_event, ctx) => syncCompactGroupsFromBranch(ctx));
-  pi.on("before_agent_start", (_event, ctx) => refreshRuntimeConfig(ctx));
-  pi.on("message_start", (event) => compactGroups.onMessageStart(event.message));
-  pi.on("message_update", (event) => compactGroups.onMessageUpdate(event.message));
-  pi.on("message_end", (event) => compactGroups.onMessageEnd(event.message));
-  pi.on("agent_end", () => compactGroups.onAgentEnd());
+  pi.on("session_tree", (_event, ctx) => {
+    if (syncTspState(ctx)) return;
+    syncCompactGroupsFromBranch(ctx);
+  });
+  pi.on("session_compact", (_event, ctx) => {
+    if (syncTspState(ctx)) return;
+    syncCompactGroupsFromBranch(ctx);
+  });
+  pi.on("before_agent_start", (_event, ctx) => {
+    if (syncTspState(ctx)) return;
+    refreshRuntimeConfig(ctx);
+  });
+  pi.on("message_start", (event) => {
+    if (tspActive) return;
+    compactGroups.onMessageStart(event.message);
+  });
+  pi.on("message_update", (event) => {
+    if (tspActive) return;
+    compactGroups.onMessageUpdate(event.message);
+  });
+  pi.on("message_end", (event) => {
+    if (tspActive) return;
+    compactGroups.onMessageEnd(event.message);
+  });
+  pi.on("agent_end", () => {
+    if (tspActive) return;
+    compactGroups.onAgentEnd();
+  });
   pi.on("tool_call", (event, ctx) => {
+    if (syncTspState(ctx)) return;
     if (event.toolName === "bash") {
       activeBashToolCallIds.add(event.toolCallId);
       return;
@@ -638,6 +710,7 @@ export default function toolDisplayExtension(pi: ExtensionAPI): void {
     }
   });
   pi.on("tool_execution_end", (event) => {
+    if (tspActive) return;
     stopCompactTimer(event.toolCallId);
     if (event.toolName === "bash") {
       activeBashToolCallIds.delete(event.toolCallId);
@@ -645,6 +718,7 @@ export default function toolDisplayExtension(pi: ExtensionAPI): void {
     }
   });
   pi.on("agent_settled", () => {
+    if (tspActive) return;
     clearActiveTimers();
     compactGroups.onAgentEnd();
   });
@@ -656,7 +730,8 @@ export default function toolDisplayExtension(pi: ExtensionAPI): void {
       ctx?.ui?.setHiddenThinkingLabel?.(undefined);
       appliedCompactThinkingLabel = false;
     }
+    tspActive = false;
     if (event.reason === "reload") disposeAll(epoch);
   });
-  registerThinkingLabeling(pi);
+  registerThinkingLabeling(pi, { isDisabled: () => tspActive });
 }

@@ -158,14 +158,28 @@ function handleThinkingContextEvent(
   }
 }
 
-export function registerThinkingLabeling(pi: ExtensionAPI): void {
+function isTspUi(ctx: ExtensionContext | undefined): boolean {
+  return (ctx?.ui as { isTsp?: unknown } | undefined)?.isTsp === true;
+}
+
+export function registerThinkingLabeling(
+  pi: ExtensionAPI,
+  options?: { isDisabled?: () => boolean },
+): void {
   if (registeredThinkingApis.has(pi)) {
     return;
   }
   registeredThinkingApis.add(pi);
 
   let activeTheme: ThemeLike | undefined;
+  let tspActive = false;
+  const isDisabled = (): boolean => tspActive || options?.isDisabled?.() === true;
   const captureTheme = (ctx: ExtensionContext | undefined): void => {
+    tspActive = isTspUi(ctx);
+    if (isDisabled()) {
+      activeTheme = undefined;
+      return;
+    }
     if (ctx?.ui?.theme) {
       activeTheme = ctx.ui.theme;
     }
@@ -173,6 +187,7 @@ export function registerThinkingLabeling(pi: ExtensionAPI): void {
 
   onReloadShutdown(pi, () => {
     activeTheme = undefined;
+    tspActive = false;
     registeredThinkingApis.delete(pi);
   });
 
@@ -182,7 +197,7 @@ export function registerThinkingLabeling(pi: ExtensionAPI): void {
   if (typeof pi.registerMarkdownTransformer === "function") {
     pi.registerMarkdownTransformer(
       (markdown, context) => {
-        if (context.messageType !== "assistant-thinking") {
+        if (isDisabled() || context.messageType !== "assistant-thinking") {
           return markdown;
         }
         return prefixThinkingMarkdown(markdown, activeTheme);
@@ -203,6 +218,9 @@ export function registerThinkingLabeling(pi: ExtensionAPI): void {
   // themed Thinking: prefixes in stored assistant messages.
   pi.on("context", async (event, ctx) => {
     captureTheme(ctx);
+    if (isDisabled()) {
+      return undefined;
+    }
     const messages = handleThinkingContextEvent(event, ctx);
     return messages === undefined ? undefined : { messages };
   });

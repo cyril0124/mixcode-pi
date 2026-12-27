@@ -109,6 +109,10 @@ The package does not call `registerTool`, create tool definitions, wrap `execute
 
 Native definitions preserve cwd, shell path/prefix, permission wrappers, and the bash child environment (`PI_SESSION_ID`, `PI_SESSION_FILE`, `PI_PROVIDER`, `PI_MODEL`, `PI_REASONING_LEVEL`). The public `tool_call` event captures write's previous file content for display only; it does not block or mutate tool input.
 
+## Tern TSP behavior
+
+When MixCode renders through Tern Surface Protocol (TSP), `mpi-tool-display` stays inactive: the tool renderer resolver passes through `next()` unchanged, background timers, `write` pre-capture, compact grouping, and thinking-label hooks do not run, and `/mpi-tool-display config` notifies that TSP uses native tool cards. This lets TSP render built-in tools, extension `renderTsp()` cards (such as `cron` and `ask_user_question`), and MCP tools natively. Plain terminals and upstream Pi keep standard TUI rendering unchanged.
+
 ## License notices
 
 See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
