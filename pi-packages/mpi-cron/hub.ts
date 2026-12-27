@@ -6,10 +6,10 @@
  * top-level state. Per-tab data is keyed by session id.
  */
 
-import type { CronJob, CronInstance } from "./types.js";
+import { nextRun } from "./cron-engine.js";
 import type { CronStore } from "./storage.js";
 import { CronStorageError } from "./storage.js";
-import { nextRun } from "./cron-engine.js";
+import type { CronInstance, CronJob } from "./types.js";
 
 /** Minimal clock/timer seam so tests can drive firing without real timers. */
 export interface HubClock {
@@ -49,6 +49,8 @@ interface ScheduledJob {
 }
 
 const DEFAULT_MIN_DELAY_MS = 250;
+/** Node/Bun clamp setTimeout delays above 2^31 - 1 ms (~24.85 days) to 1 ms. */
+export const MAX_TIMEOUT_MS = 2_147_483_647;
 
 /**
  * Whether `job` belongs to `sessionId`, or is unowned (legacy jobs stored before
@@ -216,7 +218,17 @@ export class CronHub {
   }
 
   private plan(jobId: string, atMs: number): void {
-    const delay = Math.max(this.minDelayMs, atMs - this.clock.now());
+    const remaining = atMs - this.clock.now();
+    if (remaining > MAX_TIMEOUT_MS) {
+      const handle = this.clock.setTimeout(() => {
+        this.timers.delete(jobId);
+        if (this.clock.now() >= atMs) void this.fire(jobId, atMs);
+        else this.plan(jobId, atMs);
+      }, MAX_TIMEOUT_MS);
+      this.timers.set(jobId, { handle, plannedFor: atMs });
+      return;
+    }
+    const delay = Math.max(this.minDelayMs, remaining);
     const handle = this.clock.setTimeout(() => {
       this.timers.delete(jobId);
       void this.fire(jobId, atMs);
@@ -305,6 +317,9 @@ export class CronHub {
       lastRun: finishedAt,
       nextRun: nextAt ?? null,
       ...(nextAt === undefined && claimed.enabled ? { enabled: false } : {}),
+      // Remove only the exhausted job atomically so unrelated paused jobs in
+      // this or other tabs are preserved.
+      ...(nextAt === undefined ? { remove: true } : {}),
     });
 
     this.onRunFinished?.({
@@ -315,11 +330,7 @@ export class CronHub {
       sessionId: deliveredTo,
     });
 
-    // A one-shot run is finished; drop it so the store does not accumulate
-    // dead jobs. Disabled jobs are kept for the user to inspect and clean up.
-    if (nextAt === undefined) {
-      await this.store.pruneFinished(finishedAt);
-    } else {
+    if (nextAt !== undefined) {
       this.plan(jobId, nextAt);
     }
     // Re-read before the next tick so a job changed in another tab, or expired

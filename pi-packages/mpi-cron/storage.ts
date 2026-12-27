@@ -10,6 +10,7 @@
 
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs/promises";
+import { hostname } from "node:os";
 import * as path from "node:path";
 import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
 import type { CronJob, CronJobInput, RunStatus } from "./types.js";
@@ -41,6 +42,11 @@ export class CronStorageError extends Error {
 const LOCK_ATTEMPTS = 10;
 const LOCK_BACKOFF_MIN_MS = 20;
 const LOCK_BACKOFF_MAX_MS = 60;
+/**
+ * A sidecar lock older than this window is treated as abandoned by a crashed
+ * process; normal store mutations complete in a few milliseconds.
+ */
+export const LOCK_STALE_MS = 30_000;
 
 /**
  * A claim is treated as abandoned after this window, measured from the run's
@@ -329,6 +335,9 @@ export class CronStore {
    * Clears the claim and records the outcome. Idempotent for a stale caller: a
    * mismatched token means the run was already reclaimed by someone else, so
    * the late writer must not clobber the newer claim or its counters.
+   *
+   * When `remove` is true, the claimed job is removed atomically instead of
+   * being written back disabled, leaving unrelated paused jobs untouched.
    */
   async release(
     id: string,
@@ -339,6 +348,7 @@ export class CronStore {
       lastRun: number;
       nextRun?: number | null;
       enabled?: boolean;
+      remove?: boolean;
     },
   ): Promise<void> {
     await this.mutate((jobs) => {
@@ -347,6 +357,10 @@ export class CronStore {
 
       const current = jobs[index] as CronJob;
       if (current.claim !== token) return jobs;
+
+      if (result.remove) {
+        return jobs.filter((_, i) => i !== index);
+      }
 
       const merged: CronJob = {
         ...current,
@@ -389,12 +403,12 @@ export class CronStore {
    * released, including when `change` throws.
    */
   private async mutate(change: (jobs: CronJob[]) => CronJob[]): Promise<void> {
-    await this.acquireLock();
+    const lockToken = await this.acquireLock();
     try {
       const current = await this.list();
       await this.write(change(current));
     } finally {
-      await this.releaseLock();
+      await this.releaseLock(lockToken);
     }
   }
 
@@ -408,19 +422,34 @@ export class CronStore {
 
   /**
    * Takes the exclusive lock by creating the sidecar with O_EXCL, retrying with
-   * jittered backoff for up to ~2s. Failing to acquire raises: proceeding
-   * unlocked would let two processes rewrite the same jobs array and drop a
-   * mutation.
+   * jittered backoff for up to ~2s. Abandoned locks left by a crashed process
+   * are reclaimed by age or dead-PID check so the store cannot wedge permanently.
    */
-  private async acquireLock(): Promise<void> {
+  private async acquireLock(): Promise<string> {
     await fs.mkdir(path.dirname(this.file), { recursive: true });
+    const lockToken = randomUUID();
+    const lockPayload = JSON.stringify({ pid: process.pid, host: hostname(), token: lockToken });
+    let reclaimAttempts = 0;
+
     for (let attempt = 0; attempt < LOCK_ATTEMPTS; attempt += 1) {
       try {
         const handle = await fs.open(this.lockFile, "wx");
+        try {
+          await handle.writeFile(lockPayload, "utf8");
+        } catch (writeError) {
+          await handle.close().catch(() => {});
+          await fs.unlink(this.lockFile).catch(() => {});
+          throw writeError;
+        }
         await handle.close();
-        return;
+        return lockToken;
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        if (reclaimAttempts < 2 && (await this.tryReclaimStaleLock())) {
+          reclaimAttempts += 1;
+          attempt -= 1;
+          continue;
+        }
         if (attempt === LOCK_ATTEMPTS - 1) break;
         const backoff =
           LOCK_BACKOFF_MIN_MS + Math.random() * (LOCK_BACKOFF_MAX_MS - LOCK_BACKOFF_MIN_MS);
@@ -432,14 +461,87 @@ export class CronStore {
     );
   }
 
-  private async releaseLock(): Promise<void> {
+  /**
+   * Removes the sidecar lock when it is provably abandoned (older than
+   * `LOCK_STALE_MS`, or owned by a dead process on the same host). Returns true
+   * when an unlink occurred or the lock disappeared underneath us.
+   */
+  private async tryReclaimStaleLock(): Promise<boolean> {
+    let stat: Awaited<ReturnType<typeof fs.stat>>;
     try {
+      stat = await fs.stat(this.lockFile);
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === "ENOENT";
+    }
+
+    let stale = Date.now() - stat.mtimeMs > LOCK_STALE_MS;
+    if (!stale) {
+      try {
+        const raw = await fs.readFile(this.lockFile, "utf8");
+        const meta = parseLockMetadata(raw);
+        if (meta && meta.host === hostname() && isProcessDead(meta.pid)) {
+          stale = true;
+        }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return true;
+      }
+    }
+    if (!stale) return false;
+
+    try {
+      await fs.unlink(this.lockFile);
+      return true;
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === "ENOENT";
+    }
+  }
+
+  private async releaseLock(lockToken: string): Promise<void> {
+    try {
+      // Only remove the lock if it still belongs to us; a lock reclaimed while
+      // we were stalled belongs to another writer now.
+      const raw = await fs.readFile(this.lockFile, "utf8");
+      const meta = parseLockMetadata(raw);
+      if (meta?.token !== lockToken) return;
       await fs.unlink(this.lockFile);
     } catch (error) {
       // ENOENT: the lock was already removed (e.g. by the holder's own crash
       // recovery). Cleanup must never mask the mutation's real outcome.
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
+  }
+}
+
+interface LockMetadata {
+  pid: number;
+  host: string;
+  token: string;
+}
+
+function parseLockMetadata(raw: string): LockMetadata | undefined {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!isRecord(parsed)) return undefined;
+    if (
+      typeof parsed.pid !== "number" ||
+      typeof parsed.host !== "string" ||
+      typeof parsed.token !== "string"
+    ) {
+      return undefined;
+    }
+    return { pid: parsed.pid, host: parsed.host, token: parsed.token };
+  } catch {
+    return undefined;
+  }
+}
+
+function isProcessDead(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ESRCH";
   }
 }
 

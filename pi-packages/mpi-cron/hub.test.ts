@@ -5,13 +5,14 @@
  */
 
 import { describe, expect, test } from "bun:test";
-import { CronHub, resetCronHubForTests, type HubClock } from "./hub.js";
-import type { CronJob, CronInstance, JobSchedule } from "./types.js";
+import { CronHub, type HubClock, MAX_TIMEOUT_MS, resetCronHubForTests } from "./hub.js";
 import { CronStorageError } from "./storage.js";
+import type { CronInstance, CronJob, JobSchedule } from "./types.js";
 
 /** Deterministic clock: timers only run when the test advances time. */
 class FakeClock implements HubClock {
   nowMs = 1_000_000;
+  readonly observedDelays: number[] = [];
   private scheduled = new Map<number, { fn: () => void; at: number }>();
   private nextId = 1;
 
@@ -20,6 +21,7 @@ class FakeClock implements HubClock {
   }
 
   setTimeout(fn: () => void, delayMs: number): unknown {
+    this.observedDelays.push(delayMs);
     const id = this.nextId++;
     this.scheduled.set(id, { fn, at: this.nowMs + delayMs });
     return id;
@@ -136,10 +138,15 @@ class FakeStore {
       lastRun: number;
       nextRun?: number | null;
       enabled?: boolean;
+      remove?: boolean;
     },
   ): Promise<void> {
     const job = this.jobs.get(id);
     if (!job || job.claim !== token) return;
+    if (result.remove) {
+      this.jobs.delete(id);
+      return;
+    }
     const merged: CronJob = {
       ...job,
       claim: undefined,
@@ -281,12 +288,25 @@ describe("CronHub scheduling", () => {
     expect(clock.pendingCount).toBe(0);
   });
 
-  test("a one-shot job fires once and leaves no timer or store entry behind", async () => {
+  test("a one-shot job fires once and preserves paused jobs across tabs", async () => {
     const clock = new FakeClock();
     const store = new FakeStore();
     store.seed({
       id: "once",
+      createdBy: "tab-a",
       schedule: { kind: "once", atMs: 1_002_000, source: "2026-01-01T00:00:02" },
+    });
+    store.seed({
+      id: "paused-same-tab",
+      createdBy: "tab-a",
+      enabled: false,
+      schedule: { kind: "interval", intervalMs: 60_000, source: "1m" },
+    });
+    store.seed({
+      id: "paused-other-tab",
+      createdBy: "tab-b",
+      enabled: false,
+      schedule: { kind: "interval", intervalMs: 60_000, source: "1m" },
     });
     const hub = makeHub({ store, clock });
     const instance = makeInstance({ sessionId: "tab-a" });
@@ -298,7 +318,64 @@ describe("CronHub scheduling", () => {
 
     expect(instance.delivered).toEqual(["seeded"]);
     expect(await store.get("once")).toBeUndefined();
+    expect(await store.get("paused-same-tab")).toBeDefined();
+    expect(await store.get("paused-other-tab")).toBeDefined();
     expect(clock.pendingCount).toBe(0);
+  });
+
+  test("chunks setTimeout delays exceeding MAX_TIMEOUT_MS and fires at the target time", async () => {
+    const clock = new FakeClock();
+    const store = new FakeStore();
+    const farDelay = MAX_TIMEOUT_MS * 2 + 500_000;
+    const targetAt = clock.nowMs + farDelay;
+    store.seed({
+      id: "far-once",
+      schedule: { kind: "once", atMs: targetAt, source: "2026-03-01T00:00:00Z" },
+      nextRun: targetAt,
+    });
+    const hub = makeHub({ store, clock });
+    const instance = makeInstance({ sessionId: "tab-a" });
+    hub.register(instance);
+
+    await hub.refresh();
+    expect(clock.pendingCount).toBe(1);
+    expect(Math.max(...clock.observedDelays)).toBeLessThanOrEqual(MAX_TIMEOUT_MS);
+
+    // Advance past the first chunk: still waiting, must not fire early.
+    await clock.advance(MAX_TIMEOUT_MS + 1000);
+    expect(instance.delivered).toEqual([]);
+    expect(clock.pendingCount).toBe(1);
+    expect(Math.max(...clock.observedDelays)).toBeLessThanOrEqual(MAX_TIMEOUT_MS);
+
+    // Advance past the target: fires once and removes itself.
+    await clock.advance(MAX_TIMEOUT_MS + 500_000);
+    await Bun.sleep(0);
+    expect(instance.delivered).toEqual(["seeded"]);
+    expect(await store.get("far-once")).toBeUndefined();
+    expect(clock.pendingCount).toBe(0);
+  });
+
+  test("cancelling a far-future chunked timer stops it before firing", async () => {
+    const clock = new FakeClock();
+    const store = new FakeStore();
+    const targetAt = clock.nowMs + MAX_TIMEOUT_MS * 2 + 10_000;
+    store.seed({
+      id: "far-cancel",
+      schedule: { kind: "once", atMs: targetAt, source: "2026-03-01T00:00:00Z" },
+      nextRun: targetAt,
+    });
+    const hub = makeHub({ store, clock });
+    const instance = makeInstance({ sessionId: "tab-a" });
+    hub.register(instance);
+
+    await hub.refresh();
+    await clock.advance(MAX_TIMEOUT_MS);
+    await hub.remove("far-cancel");
+    expect(clock.pendingCount).toBe(0);
+
+    await clock.advance(MAX_TIMEOUT_MS * 2);
+    await Bun.sleep(0);
+    expect(instance.delivered).toEqual([]);
   });
 
   test("a tab's last repaint shows the pruned store, never the spent job", async () => {

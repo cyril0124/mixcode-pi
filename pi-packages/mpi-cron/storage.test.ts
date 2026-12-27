@@ -3,7 +3,13 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { CronStorageError, CronStore, STORE_DIR_NAME, storePathFor } from "./storage.js";
+import {
+  CronStorageError,
+  CronStore,
+  LOCK_STALE_MS,
+  STORE_DIR_NAME,
+  storePathFor,
+} from "./storage.js";
 import type { CronJob } from "./types.js";
 
 let cwd: string;
@@ -315,4 +321,84 @@ test("pruneFinished drops spent once-jobs and disabled jobs only", async () => {
 
   const remaining = await store.list();
   expect(remaining.map((entry) => entry.prompt).sort()).toEqual(["future", "ticker"]);
+});
+
+test("release with remove deletes only the claimed job and ignores stale tokens", async () => {
+  const store = newStore();
+  const once = await store.add({
+    prompt: "one shot",
+    schedule: { kind: "relative", delayMs: 1_000, source: "+1s" },
+  });
+  const paused = await store.add({
+    prompt: "paused job",
+    schedule: { kind: "interval", intervalMs: 60_000, source: "1m" },
+  });
+  await store.update(paused.id, { enabled: false });
+
+  expect(await store.claim(once.id, "t1")).toBeDefined();
+  // Stale token must not remove the job.
+  await store.release(once.id, "wrong-token", {
+    status: "ok",
+    runCount: 1,
+    lastRun: Date.now(),
+    remove: true,
+  });
+  expect(await store.get(once.id)).toBeDefined();
+
+  // Matching token removes only the claimed job, leaving paused jobs intact.
+  await store.release(once.id, "t1", {
+    status: "ok",
+    runCount: 1,
+    lastRun: Date.now(),
+    remove: true,
+  });
+  expect(await store.get(once.id)).toBeUndefined();
+  expect(await store.get(paused.id)).toBeDefined();
+});
+
+test("reclaims an abandoned lock past LOCK_STALE_MS or owned by a dead same-host PID", async () => {
+  const store = newStore();
+  await fs.mkdir(path.dirname(file), { recursive: true });
+
+  // 1. Stale by mtime (arbitrary non-JSON content left behind past LOCK_STALE_MS).
+  await fs.writeFile(`${file}.lock`, "abandoned", "utf8");
+  const past = new Date(Date.now() - LOCK_STALE_MS - 5_000);
+  await fs.utimes(`${file}.lock`, past, past);
+
+  await store.add({
+    prompt: "recovered by age",
+    schedule: { kind: "interval", intervalMs: 1_000, source: "1s" },
+  });
+  expect(await exists(`${file}.lock`)).toBe(false);
+
+  // 2. Fresh mtime, but owned by a dead PID on the same host.
+  await fs.writeFile(
+    `${file}.lock`,
+    JSON.stringify({ pid: 999_999_999, host: os.hostname(), token: "dead-owner" }),
+    "utf8",
+  );
+  await store.add({
+    prompt: "recovered by dead pid",
+    schedule: { kind: "interval", intervalMs: 1_000, source: "1s" },
+  });
+  expect(await exists(`${file}.lock`)).toBe(false);
+
+  // 3. Fresh lock owned by a live PID on this host still blocks.
+  await fs.writeFile(
+    `${file}.lock`,
+    JSON.stringify({ pid: process.pid, host: os.hostname(), token: "live-owner" }),
+    "utf8",
+  );
+  const error = await caughtError(
+    store.add({
+      prompt: "still blocked",
+      schedule: { kind: "interval", intervalMs: 1_000, source: "1s" },
+    }),
+  );
+  expect(error).toBeInstanceOf(CronStorageError);
+  expect(error.message.toLowerCase()).toContain("busy");
+  await fs.unlink(`${file}.lock`);
+
+  const jobs = await store.list();
+  expect(jobs.map((entry) => entry.prompt)).toEqual(["recovered by age", "recovered by dead pid"]);
 });
