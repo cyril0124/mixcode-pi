@@ -8,11 +8,15 @@ import { formatBoardWakePrompt, SwarmHub } from "./hub.js";
 import { parseBoardMentions, resolveSwarmRootCwd, validateWorkerName } from "./store.js";
 import type { SwarmModelChoice } from "./types.js";
 
+function configureTestGitIdentity(dir: string): void {
+  execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: dir });
+  execFileSync("git", ["config", "user.name", "Test"], { cwd: dir });
+}
+
 function initTempGitRepo(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mpi-swarm-test-"));
   execFileSync("git", ["init", "-q", "-b", "main"], { cwd: dir });
-  execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: dir });
-  execFileSync("git", ["config", "user.name", "Test"], { cwd: dir });
+  configureTestGitIdentity(dir);
   fs.writeFileSync(path.join(dir, "README.md"), "# demo\n", "utf-8");
   execFileSync("git", ["add", "README.md"], { cwd: dir });
   execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: dir });
@@ -654,6 +658,7 @@ describe("mpi-swarm store & hub", () => {
       workspace: "branch",
     });
     const cloner = branchAdded.added[0]!;
+    configureTestGitIdentity(cloner.workdir);
 
     // Worker commits inside its isolated clone
     fs.writeFileSync(path.join(cloner.workdir, "clone-feature.ts"), "export const c = 1;\n");
