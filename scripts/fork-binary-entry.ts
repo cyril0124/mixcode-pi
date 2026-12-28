@@ -387,6 +387,18 @@ import subagentWatchdogReadme from "../pi-packages/mpi-subagent-watchdog/README.
 import subagentWatchdogReadmeZh from "../pi-packages/mpi-subagent-watchdog/README.zh.md" with {
   type: "text",
 };
+import swarmBoardView from "../pi-packages/mpi-swarm/board-view.ts" with { type: "text" };
+import swarmCtlBridge from "../pi-packages/mpi-swarm/ctl-bridge.ts" with { type: "text" };
+import swarmHub from "../pi-packages/mpi-swarm/hub.ts" with { type: "text" };
+import swarmIndex from "../pi-packages/mpi-swarm/index.ts" with { type: "text" };
+import swarmPackageJson from "../pi-packages/mpi-swarm/package.json" with { type: "text" };
+import swarmReadmeMd from "../pi-packages/mpi-swarm/README.md" with { type: "text" };
+import swarmReadmeZhMd from "../pi-packages/mpi-swarm/README.zh.md" with { type: "text" };
+import swarmStore from "../pi-packages/mpi-swarm/store.ts" with { type: "text" };
+import swarmTools from "../pi-packages/mpi-swarm/tools.ts" with { type: "text" };
+import swarmTypes from "../pi-packages/mpi-swarm/types.ts" with { type: "text" };
+import swarmWidget from "../pi-packages/mpi-swarm/widget.ts" with { type: "text" };
+import swarmWorkspace from "../pi-packages/mpi-swarm/workspace.ts" with { type: "text" };
 import systemInspectEditor from "../pi-packages/mpi-system-inspect/editor.ts" with { type: "text" };
 import systemInspectIndex from "../pi-packages/mpi-system-inspect/index.ts" with { type: "text" };
 import systemInspectPackageJson from "../pi-packages/mpi-system-inspect/package.json" with {
@@ -911,6 +923,20 @@ if (!(await tryFastMixcodeCliSubcommand())) {
       "mpi-session-sync": {
         "index.ts": sessionSyncIndex,
         "package.json": sessionSyncPackageJson,
+      },
+      "mpi-swarm": {
+        "index.ts": swarmIndex,
+        "types.ts": swarmTypes,
+        "store.ts": swarmStore,
+        "workspace.ts": swarmWorkspace,
+        "ctl-bridge.ts": swarmCtlBridge,
+        "hub.ts": swarmHub,
+        "tools.ts": swarmTools,
+        "widget.ts": swarmWidget,
+        "board-view.ts": swarmBoardView,
+        "package.json": swarmPackageJson,
+        "README.md": swarmReadmeMd,
+        "README.zh.md": swarmReadmeZhMd,
       },
       "mpi-system-inspect": {
         "index.ts": systemInspectIndex,

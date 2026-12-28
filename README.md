@@ -111,6 +111,7 @@ Install community Pi packages directly through `mpi install` or `settings.json` 
 - [`mpi-skill-refs`](pi-packages/mpi-skill-refs/README.md): Inline `$skill` autocomplete and prompt expansion.
 - [`mpi-subagent-watchdog`](pi-packages/mpi-subagent-watchdog/README.md): Alerts the parent after five minutes of background subagent inactivity without stopping the task.
 - [`mpi-stuck-guard`](pi-packages/mpi-stuck-guard/README.md): Guards oversized recursive searches, non-progressing repeated tool calls, stalled provider streams, and repeated parameter-validation failures (`/stuck-guard`).
+- [`mpi-swarm`](pi-packages/mpi-swarm/README.md): Coordinate agents through a shared message board, manage isolated workspaces, and monitor workers with `/swarm`.
 - [`mpi-system-inspect`](pi-packages/mpi-system-inspect/README.md): Inspect the effective system prompt and active tool definitions with token breakdowns (`/system-prompt`, `/system-tools`).
 - [`mpi-tool-display`](pi-packages/mpi-tool-display/README.md): Compact terminal presentation and grouping presets for tool calls and thinking blocks.
 - [`mpi-tool-toggle`](pi-packages/mpi-tool-toggle/README.md): Selectively hide or restore tools from model context (`/tool-toggle`).
