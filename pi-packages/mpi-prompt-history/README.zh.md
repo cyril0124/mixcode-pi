@@ -85,13 +85,13 @@ Workdir 和 Global 在首次切入时加载，读取期间显示加载提示。W
 ```jsonc
 {
   "$schema": "./mpi-prompt-history.schema.json",
-  "maxBytes": 15728640
+  "maxBytes": 52428800
 }
 ```
 
 | 键 | 类型 | 默认值 | 含义 |
 | --- | --- | --- | --- |
-| `maxBytes` | 正整数 | `15728640`（15 MiB） | `history.jsonl` 的字节预算。超出后从最旧的行开始裁剪。 |
+| `maxBytes` | 正整数 | `52428800`（50 MiB） | `history.jsonl` 的字节预算。超出后从最旧的行开始裁剪。 |
 | `$schema` | 字符串 | 无 | 仅供编辑器提示，运行时忽略。 |
 
 文件缺失或未写 `maxBytes` 时使用默认值。非法 JSON、根不是对象、未知键或 `maxBytes` 不是正整数，都会产生包含配置文件路径的错误。

@@ -25,7 +25,7 @@ const HISTORY_LOCK_POLL_MS = 20;
 const SESSION_PARSE_TIME_SLICE_MS = 10;
 
 /** Trim budget when the config file is absent or omits `maxBytes`. */
-export const DEFAULT_HISTORY_MAX_BYTES = 15 * 1024 * 1024;
+export const DEFAULT_HISTORY_MAX_BYTES = 50 * 1024 * 1024;
 export const DEFAULT_HISTORY_BACKFILL_DAYS = 30;
 
 export interface PromptHistoryPaths {

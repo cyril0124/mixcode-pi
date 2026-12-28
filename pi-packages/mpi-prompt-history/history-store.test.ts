@@ -60,15 +60,15 @@ test("prompt history files and config are both package-owned", () => {
   assert.equal(paths.configFile, "/agent/mpi-prompt-history.json");
 });
 
-test("maxBytes defaults to 15MB when the config file or key is absent", async () => {
+test("maxBytes defaults to 50MB when the config file or key is absent", async () => {
   const dir = await tempDir("config-default");
   try {
     const file = nodePath.join(dir, CONFIG_FILENAME);
-    assert.equal(DEFAULT_HISTORY_MAX_BYTES, 15 * MB);
-    assert.equal(await readHistoryMaxBytes(file), 15 * MB);
+    assert.equal(DEFAULT_HISTORY_MAX_BYTES, 50 * MB);
+    assert.equal(await readHistoryMaxBytes(file), 50 * MB);
 
     await fsPromises.writeFile(file, JSON.stringify({ $schema: "./x.json" }), "utf8");
-    assert.equal(await readHistoryMaxBytes(file), 15 * MB);
+    assert.equal(await readHistoryMaxBytes(file), 50 * MB);
 
     await fsPromises.writeFile(file, JSON.stringify({ maxBytes: 4096 }), "utf8");
     assert.equal(await readHistoryMaxBytes(file), 4096);

@@ -85,13 +85,13 @@ Subagent prompts are not recorded. Subagents can inherit the history file paths 
 ```jsonc
 {
   "$schema": "./mpi-prompt-history.schema.json",
-  "maxBytes": 15728640
+  "maxBytes": 52428800
 }
 ```
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `maxBytes` | positive integer | `15728640` (15 MiB) | Byte budget for `history.jsonl`. Oldest rows are trimmed once the file exceeds it. |
+| `maxBytes` | positive integer | `52428800` (50 MiB) | Byte budget for `history.jsonl`. Oldest rows are trimmed once the file exceeds it. |
 | `$schema` | string | none | Optional editor hint; ignored at runtime. |
 
 A missing file or missing `maxBytes` uses the default. Invalid JSON, a non-object root, an unknown key, or a `maxBytes` that is not a positive integer produces an error naming the configuration file.

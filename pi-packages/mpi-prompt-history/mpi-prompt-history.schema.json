@@ -13,7 +13,7 @@
     "maxBytes": {
       "type": "integer",
       "exclusiveMinimum": 0,
-      "default": 15728640,
+      "default": 52428800,
       "description": "Maximum size, in bytes, kept in history.jsonl. Oldest entries are trimmed once the file exceeds this size."
     }
   }

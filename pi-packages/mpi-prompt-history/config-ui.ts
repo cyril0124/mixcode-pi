@@ -1,6 +1,6 @@
 // `/prompt-history config` — read/edit <agentDir>/mpi-prompt-history.json.
 //
-// Byte sizes are entered and shown with unit suffixes because a raw 15728640
+// Byte sizes are entered and shown with unit suffixes because a raw 52428800
 // is unreadable; the file itself always stores plain bytes.
 import * as fs from "node:fs/promises";
 import {
@@ -17,7 +17,7 @@ const UNITS: ReadonlyArray<[suffix: string, factor: number]> = [
   ["b", 1],
 ];
 
-/** Render a byte count as the most readable whole-ish unit, e.g. 15728640 -> "15 MB". */
+/** Render a byte count as the most readable whole-ish unit, e.g. 52428800 -> "50 MB". */
 export function formatBytes(bytes: number): string {
   for (const [suffix, factor] of UNITS) {
     if (bytes >= factor) {

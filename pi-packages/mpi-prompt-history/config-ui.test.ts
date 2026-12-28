@@ -27,7 +27,7 @@ test("parseByteSize accepts plain bytes and unit suffixes, rejects the rest", ()
 });
 
 test("formatBytes renders the largest whole unit", () => {
-  assert.equal(formatBytes(DEFAULT_HISTORY_MAX_BYTES), "15 MB");
+  assert.equal(formatBytes(DEFAULT_HISTORY_MAX_BYTES), "50 MB");
   assert.equal(formatBytes(512 * 1024), "512 KB");
   assert.equal(formatBytes(1023), "1023 B");
   assert.equal(formatBytes(1024 * MB), "1 GB");
