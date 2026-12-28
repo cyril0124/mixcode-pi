@@ -56,6 +56,8 @@ mpi ctl --tab <title> wait --timeout 90 --json
 
 **Dynamic extension loading (`load-extension`).** Use `mpi ctl [--tab <title>] load-extension <path...> [--continue <prompt>] [--json]` to temporarily load local file/directory extensions into one tab without touching `settings.json` or stealing focus. When writing a temporary extension for this, prefer a single self-contained file for easier management and cleanup, and do **not** put it inside `.pi/` (project `.pi/` or `~/.pi/`) unless the user explicitly asks, so Pi does not auto-discover it across other tabs or sessions. If the target tab is currently busy (including loading an extension into **your own** tab via `--tab "$MIXCODE_TAB_TITLE"`), `load-extension` returns immediately with `queued: true`; pass `--continue <prompt>` and **end your turn immediately** (never run `wait` on yourself) so the host reloads the tab at the turn boundary and resumes you with the new extension's tools and skills active.
 
+**Tab lifecycle (`create-tab`, `clone-tab`, `close-tab`).** Prefer native ctl subcommands over `/new-session` or `/close-session` when creating, cloning, or closing tabs: all three keep UI focus unchanged by default (`--focus` switches to the created/cloned tab), and `create-tab` / `clone-tab` accept `[title]` or `--title <title>` (not both), `--cwd <path>` (existing directory), and `--after-session <id>` for placement. `create-tab` rejects `--tab`/`--session`; `close-tab` requires `--tab` or `--session` and refuses Home, the last remaining tab, or a busy tab. Confirm with the user before closing a tab you did not create.
+
 **STOP: confirm with the user before sending destructive commands.** They affect a live tab a human may be watching and cannot be undone: `/delete-session yes`, `/delete-all-sessions`, `/close-all-sessions`, and `--focus send-keys C-q` + `y` (quits the whole TUI). Re-read the target from `mpi status --json` and get an explicit OK in the same turn. Plain prompts, reads, `wait`, `/model`, and `/thinking` need no confirmation.
 
 ## Flow B: you received a prompt via ctl (receiver)
@@ -119,8 +121,8 @@ agentDir = $PI_CODING_AGENT_DIR   # if set, non-empty; leading ~ is expanded
 ## Targeting and focus
 
 - `--tab <title>` and `--session <id>` (`home` for Home) are mutually exclusive and **do not switch UI focus** by default.
-- Add `--focus` alongside `--tab` or `--session` to switch UI focus before executing (`--focus` alone is an error).
-- Omit `--tab` and `--session` to target the live UI focus (output notes `live focus` / `reason`).
+- Add `--focus` alongside `--tab` or `--session` to switch UI focus before executing (`--focus` alone is an error except on `create-tab` and `clone-tab`, where it focuses the new tab).
+- Omit `--tab` and `--session` to target the live UI focus (output notes `live focus` / `reason`). Exceptions: `create-tab` rejects `--tab`/`--session` (use `--after-session <id>` for placement), and `close-tab` requires `--tab` or `--session`.
 - Duplicate tab titles require `--session <id>`.
 - A tab still loading extensions has status `Not Ready` and rejects ctl commands until ready.
 
@@ -135,6 +137,9 @@ agentDir = $PI_CODING_AGENT_DIR   # if set, non-empty; leading ~ is expanded
 | `send-keys` | `mpi ctl [--tab <title>] [--focus] send-keys [-l\|--literal] [key...] [--json]` |
 | `send-prompt` | `mpi ctl [--tab <title>] [--focus] send-prompt [--expect-response] [text...] [--json]` (omit text or pass `-` to read stdin) |
 | `load-extension` | `mpi ctl [--tab <title>] [--focus] load-extension <path...> [--continue <prompt>] [--json]` (local paths only; queues until turn end when busy) |
+| `create-tab` | `mpi ctl [--focus] create-tab [title] [--title <title>] [--cwd <path>] [--after-session <id>] [--json]` (background by default; rejects `--tab`/`--session`) |
+| `close-tab` | `mpi ctl (--tab <title> \| --session <id>) close-tab [--json]` (background; refuses Home, last tab, or busy tab) |
+| `clone-tab` | `mpi ctl [--tab <title> \| --session <id>] [--focus] clone-tab [title] [--title <title>] [--cwd <path>] [--after-session <id>] [--json]` (clones into sibling tab; background by default; rejects Home / `Not Ready`) |
 
 ## Output truncation & `--json`
 
@@ -175,4 +180,6 @@ Common envelope: `{ "ok", "op", "pid", "tab", "session", "reason"?, ... }` (plus
 - `wait --json`: adds `status`, `timeout`, `timedOut`.
 - `dump-screen --json`: adds `width`, `text` (ANSI stripped unless `--ansi`).
 - `load-extension --json`: adds `status` (`"loaded" | "queued"`), `paths`, `queued`, `continued`.
+- `create-tab --json` / `clone-tab --json`: `tab` and `session` identify the newly created/cloned tab; adds `workdir`.
+- `close-tab --json`: adds `workdir`, `closed: true`.
 - `send-prompt --json` / `send-keys --json`: envelope only (`ok: true`).

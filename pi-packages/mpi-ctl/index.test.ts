@@ -137,6 +137,10 @@ describe("mpi-ctl skill and @tab references", () => {
     expect(content).toContain("--focus");
     expect(content).toContain("last-message --role");
     expect(content).toContain("--json");
+    expect(content).toContain("create-tab");
+    expect(content).toContain("close-tab");
+    expect(content).toContain("clone-tab");
+    expect(content).toContain("--after-session");
     expect(content).not.toContain("last-assistant-message");
     expect(content).not.toContain("last-user-message");
     expect(content).not.toContain("--focus-tab");
