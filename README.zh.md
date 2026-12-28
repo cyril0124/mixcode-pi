@@ -22,7 +22,7 @@
 
 - **单文件安装。** `install.sh` 只在 `<prefix>/bin/` 安装一个可执行文件（默认名为 `mpi`）；Bun 和 Node/npm 仅在构建时需要，运行时无外部依赖。
 - **直接使用 fork 的多 Tab 工作区。** Tab、MixCode Home、会话、主题与批处理全部由锁定的 [Pi fork](vendor/pi) 原生提供，不再维护第二套宿主 UI。
-- **Tern 原生界面（TSP），覆盖桌面与手机端。** 普通终端默认走经典 TUI；在 Tern（含 Tern 内的 tmux 窗格与移动端）中自动握手升级为原生渲染界面，支持比例字体排版、深浅色实时同步、鼠标/触控点击、原生选择器与设置面板，以及手机端底部 Status Sheet 和全屏草稿编辑器。
+- **Tern 原生界面（TSP），覆盖桌面与手机端。** 普通终端默认走经典 TUI；在 [Tern](https://github.com/stencil-hq/tern)（含 Tern 内的 tmux 窗格与移动端）中自动握手升级为原生渲染界面，支持比例字体排版、深浅色实时同步、鼠标/触控点击、原生选择器与设置面板，以及手机端底部 Status Sheet 和全屏草稿编辑器。
 - **多标签页协作。** 支持 `@tab` 补全存活的同伴标签页并注入隐藏引用上下文，配合 `mpi status` / `mpi ctl` 跨 Tab 或跨实例通信，并提供 `/copy-session-info` 复制当前会话摘要。[详情](pi-packages/mpi-ctl/README.zh.md)。
 - **内置 26 个第一方扩展。** 单文件内嵌全部 `mpi-*` 扩展（同样兼容原生 [Pi](https://pi.dev)）、配套 Skill 以及 fork 的运行期文档与示例。
 - **Zen、Compact 与灵活挂件布局。** 可隐藏顶部 Tab 栏保留后台状态标记，或在窄屏下折叠顶栏、底栏与边框为单行输入框，也支持把扩展挂件放进对话流尾部或右侧分栏。
@@ -69,7 +69,7 @@ cd mixcode-pi
 
 ### 3. Tern 原生界面（TSP）：桌面与手机触控
 
-在 Tern（含 Tern 内的 tmux 窗格）中启动时，`mpi` 会自动完成 Tern Surface Protocol（TSP）握手，无需额外配置即可从字符网格切换为原生界面：比例字体 Markdown 排版、折叠工具卡片、可点击的模型与思考档位胶囊、原生模型选择器 / 命令面板 / 设置面板，以及随系统实时切换的深浅色外观。在普通终端里则继续运行经典 TUI。
+在 [Tern](https://github.com/stencil-hq/tern)（含 Tern 内的 tmux 窗格）中启动时，`mpi` 会自动完成 Tern Surface Protocol（TSP）握手，无需额外配置即可从字符网格切换为原生界面：比例字体 Markdown 排版、折叠工具卡片、可点击的模型与思考档位胶囊、原生模型选择器 / 命令面板 / 设置面板，以及随系统实时切换的深浅色外观。在普通终端里则继续运行经典 TUI。
 
 <p align="center">
   <img src="assets/readme-tsp-desktop.gif" alt="MixCode Pi Tern TSP 桌面端对话、原生选择器与深浅色同步" width="900">
@@ -324,3 +324,4 @@ mpi ctl --tab Agent-01 wait && mpi ctl --tab Agent-01 last-message
 ## 致谢
 
 - [Pi](https://pi.dev)（Mario Zechner，[earendil-works/pi](https://github.com/earendil-works/pi)）。MixCode 构建在 Pi 的 Agent 内核、扩展系统与 TUI 工具链（`pi-coding-agent`、`pi-tui`、`pi-ai`、`pi-agent-core`）之上。
+- [Tern](https://github.com/stencil-hq/tern)（Stencil）。MixCode 的桌面与手机端原生界面基于 Tern 与 Tern Surface Protocol（TSP）实现。

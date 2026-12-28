@@ -22,7 +22,7 @@ A **multi-tab**, terminal-native AI coding agent powered by the pinned [Pi fork]
 
 - **Single standalone executable.** `install.sh` installs one executable (named `mpi` by default) in `<prefix>/bin/`; Bun and Node/npm are build-only prerequisites, not runtime dependencies.
 - **Fork-native multi-tab workspace.** Tabs, MixCode Home, sessions, themes, and batch execution run directly in the pinned [Pi fork](vendor/pi) rather than a separate UI layer.
-- **Tern Native UI (TSP) for desktop & mobile.** Runs classic TUI in any terminal and automatically upgrades inside Tern (including tmux panes in Tern and mobile viewports) to native GPU-rendered surfaces: proportional typography, dark/light theme sync, clickable composer pills, native pickers/preferences, Agents Board, and touch-friendly mobile Status Sheet and fullscreen Draft Editor.
+- **Tern Native UI (TSP) for desktop & mobile.** Runs classic TUI in any terminal and automatically upgrades inside [Tern](https://github.com/stencil-hq/tern) (including tmux panes in Tern and mobile viewports) to native GPU-rendered surfaces: proportional typography, dark/light theme sync, clickable composer pills, native pickers/preferences, Agents Board, and touch-friendly mobile Status Sheet and fullscreen Draft Editor.
 - **Agent Tab collaboration.** `@tab` mentions autocomplete live peer tabs and inject hidden reference context paired with `mpi status` / `mpi ctl`, plus `/copy-session-info` to copy the current session summary. [Details](pi-packages/mpi-ctl/README.md).
 - **26 built-in extensions.** Embeds first-party `mpi-*` packages (also usable on plain [Pi](https://pi.dev)), their bundled skills, and the fork's runtime docs and examples.
 - **Zen, compact & inline widget modes.** Hide the tab bar while keeping live peer status markers on the top rule, collapse all chrome into a single-row borderless bar for narrow terminals, or render widgets inline in the chat tail or right-hand side panel.
@@ -69,7 +69,7 @@ Tabs communicate within the same `mpi` instance or across instances without stea
 
 ### 3. Tern Native UI (TSP) — desktop & mobile
 
-Inside Tern (including tmux panes inside Tern), `mpi` detects Tern Surface Protocol (TSP) at startup with zero configuration and upgrades from the ANSI grid to native surfaces: proportional chat typography, syntax-highlighted tool folds, clickable model/thinking pills, native Model Picker / Command Palette / Settings sheets, and live dark/light appearance sync. In plain terminals it stays classic TUI unchanged.
+Inside [Tern](https://github.com/stencil-hq/tern) (including tmux panes inside Tern), `mpi` detects Tern Surface Protocol (TSP) at startup with zero configuration and upgrades from the ANSI grid to native surfaces: proportional chat typography, syntax-highlighted tool folds, clickable model/thinking pills, native Model Picker / Command Palette / Settings sheets, and live dark/light appearance sync. In plain terminals it stays classic TUI unchanged.
 
 <p align="center">
   <img src="assets/readme-tsp-desktop.gif" alt="MixCode Pi Tern TSP desktop chat, native pickers, and dark/light sync" width="900">
@@ -324,3 +324,4 @@ Licensed under the [MIT License](LICENSE).
 ## Acknowledgements
 
 - [Pi](https://pi.dev) by Mario Zechner ([earendil-works/pi](https://github.com/earendil-works/pi)). MixCode builds on Pi's agent core, extension system, and TUI toolkit (`pi-coding-agent`, `pi-tui`, `pi-ai`, `pi-agent-core`).
+- [Tern](https://github.com/stencil-hq/tern) by Stencil. MixCode's native desktop and mobile UI runs on Tern and the Tern Surface Protocol (TSP).
