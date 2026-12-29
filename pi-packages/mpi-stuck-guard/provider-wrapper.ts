@@ -77,6 +77,57 @@ function terminalError(
   };
 }
 
+function invokeProviderErrorObserver(
+  observer: StreamOptions["onProviderError"],
+  error: unknown,
+  model: Model<Api>,
+): void {
+  if (!observer) return;
+  try {
+    const result: unknown = observer(error, model);
+    // A `void` callback may still be implemented by an async function.
+    const then = (result as { then?: unknown } | null)?.then;
+    if (typeof then === "function") {
+      void Promise.resolve(result).catch(() => {});
+    }
+  } catch {
+    // Observer failures are isolated so diagnostics never replace the provider's terminal result.
+  }
+}
+
+function isAbortLikeError(error: unknown, abortReason: unknown): boolean {
+  const seen = new Set<object>();
+  let current: unknown = error;
+  while (current !== undefined && current !== null) {
+    if (abortReason !== undefined && current === abortReason) return true;
+    if (typeof current !== "object") return false;
+    if (seen.has(current)) return false;
+    seen.add(current);
+    const record = current as {
+      name?: unknown;
+      code?: unknown;
+      message?: unknown;
+      cause?: unknown;
+    };
+    if (
+      record.name === "AbortError" ||
+      record.name === "APIUserAbortError" ||
+      record.code === "ABORT_ERR"
+    ) {
+      return true;
+    }
+    if (
+      record.name === "Error" &&
+      typeof record.message === "string" &&
+      (record.message === "Request was aborted" || record.message === "Request was aborted.")
+    ) {
+      return true;
+    }
+    current = record.cause;
+  }
+  return false;
+}
+
 function wrapStream(
   provider: Provider,
   model: Model<Api>,
@@ -125,20 +176,24 @@ function wrapStream(
       );
     }
   };
+  let watchdogAbortReason: Error | undefined;
   const watchdog = new ProviderWatchdog({
     providerId: provider.id,
     modelId: model.id,
     ...watchdogOptions,
     signal: parentSignal,
-    onTimeout: (kind) => {
-      requestController.abort(new Error(`provider stream ${kind} timeout`));
+    onTimeout: (kind, timeoutMs) => {
+      watchdogAbortReason = new Error(`provider stream ${kind} timeout`);
+      requestController.abort(watchdogAbortReason);
       closeIterator();
       watchdogOptions.onTimeout?.(provider.id, model.id, kind);
       finish(
         terminalError(
           model,
           "error",
-          `Provider stream ${kind} timeout for ${provider.id}/${model.id}`,
+          timeoutMs > 0
+            ? `Provider stream ${kind} timeout for ${provider.id}/${model.id} after ${timeoutMs}ms`
+            : `Provider stream ${kind} timeout for ${provider.id}/${model.id}`,
           partial,
         ),
       );
@@ -157,8 +212,21 @@ function wrapStream(
     }
     if (!watchdog.beginAttempt()) return;
     try {
+      const callerOnProviderError = options?.onProviderError;
+      const onProviderError = callerOnProviderError
+        ? (error: unknown, errorModel: Model<Api>): void => {
+            if (watchdogAbortReason !== undefined && isAbortLikeError(error, watchdogAbortReason)) {
+              return;
+            }
+            invokeProviderErrorObserver(callerOnProviderError, error, errorModel);
+          }
+        : undefined;
       const forwardedOptions = options
-        ? { ...options, signal: requestController.signal }
+        ? {
+            ...options,
+            signal: requestController.signal,
+            ...(onProviderError ? { onProviderError } : {}),
+          }
         : { signal: requestController.signal };
       const source = open(forwardedOptions);
       iterator = source[Symbol.asyncIterator]();

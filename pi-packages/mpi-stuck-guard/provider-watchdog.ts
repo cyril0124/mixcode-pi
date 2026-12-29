@@ -85,7 +85,7 @@ export interface ProviderWatchdogOptions {
   knownTimeoutCooldownMs: number;
   cooldowns: ProviderCooldownStore;
   signal?: AbortSignal;
-  onTimeout?: (kind: ProviderWatchdogTimeoutKind) => void;
+  onTimeout?: (kind: ProviderWatchdogTimeoutKind, timeoutMs: number) => void;
   onUserAbort?: () => void;
   onStateChange?: (state: ProviderWatchdogState) => void;
 }
@@ -149,8 +149,15 @@ export class ProviderWatchdog {
     this.dispose();
   }
 
-  timeout(kind: ProviderWatchdogTimeoutKind): void {
+  timeout(kind: ProviderWatchdogTimeoutKind, timeoutMs?: number): void {
     if (this.disposed || (this._state !== "idle" && this._state !== "streaming")) return;
+    const resolvedTimeoutMs =
+      timeoutMs ??
+      (kind === "start"
+        ? this.onCooldownAtStart
+          ? this.options.streamRetryStartTimeoutMs
+          : this.options.streamStartTimeoutMs
+        : this.options.streamIdleTimeoutMs);
     this.clearRequestTimers();
     this.options.cooldowns.set(
       this.options.providerId,
@@ -158,11 +165,19 @@ export class ProviderWatchdog {
       this.options.knownTimeoutCooldownMs,
     );
     this.setState("timed_out");
-    this.options.onTimeout?.(kind);
+    this.dispose();
+    this.options.onTimeout?.(kind, resolvedTimeoutMs);
   }
 
   userAbort(): void {
-    if (this.disposed || this._state === "completed" || this._state === "provider_error") return;
+    if (
+      this.disposed ||
+      this._state === "completed" ||
+      this._state === "provider_error" ||
+      this._state === "timed_out"
+    ) {
+      return;
+    }
     this.clearRequestTimers();
     this.setState("user_aborted");
     this.options.onUserAbort?.();
@@ -180,7 +195,7 @@ export class ProviderWatchdog {
     if (durationMs === 0 || this.disposed) return;
     const timer = setTimeout(() => {
       this.timers.delete(timer);
-      this.timeout(kind);
+      this.timeout(kind, durationMs);
     }, durationMs);
     timer.unref?.();
     this.timers.add(timer);

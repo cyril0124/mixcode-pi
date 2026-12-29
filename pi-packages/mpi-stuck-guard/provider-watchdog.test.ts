@@ -74,3 +74,31 @@ test("cooldown store is instance-local", () => {
   a.clearAll();
   b.clearAll();
 });
+
+test("timeout disposes the watchdog and ignores re-entrant userAbort from onTimeout", () => {
+  const controller = new AbortController();
+  const states: string[] = [];
+  let userAbortCount = 0;
+  let observedTimeoutMs = -1;
+  const watchdog = new ProviderWatchdog(
+    options({
+      streamStartTimeoutMs: 75,
+      signal: controller.signal,
+      onStateChange: (state) => states.push(state),
+      onTimeout: (_kind, timeoutMs) => {
+        observedTimeoutMs = timeoutMs;
+        controller.abort();
+        watchdog.userAbort();
+      },
+      onUserAbort: () => {
+        userAbortCount += 1;
+      },
+    }),
+  );
+  watchdog.beginAttempt();
+  watchdog.timeout("start");
+  assert.equal(watchdog.state, "timed_out");
+  assert.equal(observedTimeoutMs, 75);
+  assert.equal(userAbortCount, 0);
+  assert.deepEqual(states, ["idle", "timed_out"]);
+});

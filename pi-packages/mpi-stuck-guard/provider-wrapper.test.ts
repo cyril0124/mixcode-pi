@@ -216,3 +216,114 @@ test("provider wrapper keeps user abort distinct from watchdog timeout", async (
   assert.equal(result.stopReason, "aborted");
   assert.match(result.errorMessage ?? "", /aborted by user/);
 });
+
+test("provider wrapper suppresses watchdog-induced async AbortError in onProviderError and includes timeoutMs", async () => {
+  const observed: unknown[] = [];
+  const provider = makeProvider((providerOptions) => {
+    const source = createAssistantMessageEventStream();
+    providerOptions?.signal?.addEventListener(
+      "abort",
+      () => {
+        queueMicrotask(() => {
+          const abortError = new Error("Request aborted");
+          abortError.name = "AbortError";
+          providerOptions.onProviderError?.(abortError, modelOf(provider));
+        });
+      },
+      { once: true },
+    );
+    return source;
+  });
+  const wrapped = wrapProvider(provider, options({ streamStartTimeoutMs: 25 }));
+  const result = await wrapped
+    .streamSimple(modelOf(provider), context, {
+      onProviderError: (error) => observed.push(error),
+    })
+    .result();
+  await Bun.sleep(5);
+  assert.equal(result.stopReason, "error");
+  assert.match(result.errorMessage ?? "", /start timeout for watchdog-test\/alpha after 25ms/);
+  assert.deepEqual(observed, []);
+});
+
+test("provider wrapper forwards concurrent non-abort upstream errors even after watchdog timeout", async () => {
+  const observed: unknown[] = [];
+  const upstreamError = Object.assign(new Error("502 Upstream request failed"), { status: 502 });
+  const provider = makeProvider((providerOptions) => {
+    const source = createAssistantMessageEventStream();
+    providerOptions?.signal?.addEventListener(
+      "abort",
+      () => {
+        queueMicrotask(() => {
+          providerOptions.onProviderError?.(upstreamError, modelOf(provider));
+        });
+      },
+      { once: true },
+    );
+    return source;
+  });
+  const wrapped = wrapProvider(provider, options({ streamStartTimeoutMs: 20 }));
+  const result = await wrapped
+    .streamSimple(modelOf(provider), context, {
+      onProviderError: (error) => observed.push(error),
+    })
+    .result();
+  await Bun.sleep(5);
+  assert.equal(result.stopReason, "error");
+  assert.deepEqual(observed, [upstreamError]);
+});
+
+test("provider wrapper isolates rejecting async onProviderError observers", async () => {
+  let called = 0;
+  const upstreamError = Object.assign(new Error("Connection reset"), { code: "ECONNRESET" });
+  const provider = makeProvider((providerOptions) => {
+    const source = createAssistantMessageEventStream();
+    providerOptions?.onProviderError?.(upstreamError, modelOf(provider));
+    source.push({
+      type: "done",
+      reason: "stop",
+      message: fauxAssistantMessage("ok", { stopReason: "stop" }),
+    });
+    return source;
+  });
+  const wrapped = wrapProvider(provider, options({ streamStartTimeoutMs: 100 }));
+  const result = await wrapped
+    .streamSimple(modelOf(provider), context, {
+      onProviderError: async () => {
+        called += 1;
+        throw new Error("observer failure");
+      },
+    })
+    .result();
+  await Bun.sleep(5);
+  assert.equal(result.stopReason, "stop");
+  assert.equal(called, 1);
+});
+
+test("provider wrapper forwards user abort errors unchanged to onProviderError", async () => {
+  const controller = new AbortController();
+  const observed: unknown[] = [];
+  const abortError = Object.assign(new Error("Request aborted"), { name: "AbortError" });
+  const provider = makeProvider((providerOptions) => {
+    const source = createAssistantMessageEventStream();
+    providerOptions?.signal?.addEventListener(
+      "abort",
+      () => {
+        providerOptions.onProviderError?.(abortError, modelOf(provider));
+      },
+      { once: true },
+    );
+    return source;
+  });
+  const wrapped = wrapProvider(provider, options({ streamStartTimeoutMs: 100 }));
+  const resultPromise = wrapped
+    .streamSimple(modelOf(provider), context, {
+      signal: controller.signal,
+      onProviderError: (error) => observed.push(error),
+    })
+    .result();
+  controller.abort();
+  const result = await resultPromise;
+  assert.equal(result.stopReason, "aborted");
+  assert.deepEqual(observed, [abortError]);
+});
