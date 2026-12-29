@@ -1,15 +1,7 @@
-/**
- * mpi-cron: the always-visible widget below the editor.
- *
- * Shows this directory's cron jobs, including jobs created in another tab, by a
- * subagent, or before a restart.
- */
-
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { DynamicBorder } from "@earendil-works/pi-coding-agent";
 import {
   type Component,
-  Spacer,
   Text,
   type TUI,
   type TuiMouseEvent,
@@ -123,6 +115,7 @@ export function statusGlyph(job: CronJob): {
   glyph: string;
   tone: "success" | "warning" | "error" | "dim";
 } {
+  if (job.pending) return { glyph: "~", tone: "warning" };
   if (job.claim !== undefined) return { glyph: "~", tone: "warning" };
   if (!job.enabled) return { glyph: "x", tone: "dim" };
   if (job.lastStatus === "error") return { glyph: "!", tone: "error" };
@@ -138,6 +131,23 @@ function pad(text: string, width: number): string {
 function leftPad(text: string, width: number): string {
   const clipped = visibleWidth(text) <= width ? text : truncateToWidth(text, width, "…");
   return " ".repeat(Math.max(0, width - visibleWidth(clipped))) + clipped;
+}
+
+function jobNext(job: CronJob, now: number) {
+  if (job.claim) return "running";
+  if (!job.enabled) return "paused";
+  if (job.pending) return "waiting";
+  if (job.nextRun === undefined) return "—";
+  return formatUntil(job.nextRun, now);
+}
+
+export function jobLabel(job: CronJob): string {
+  const name = job.displayName ?? job.name;
+  return job.displayId ? `#${job.displayId} ${name}` : name;
+}
+
+function widgetLabel(job: CronJob): string {
+  return jobLabel(job) + (job.ephemeral ? " · temp" : "");
 }
 
 function buildCronWidget(
@@ -165,23 +175,54 @@ function buildCronWidget(
   append(new DynamicBorder(borderColor));
   append(
     new Text(
-      theme.fg("accent", theme.bold("Cron")) +
-        theme.fg("dim", ` (${jobs.length})`) +
-        theme.fg("dim", "  ·  click or /cron to manage"),
+      truncateToWidth(
+        theme.fg("accent", theme.bold("Cron")) +
+          theme.fg("dim", " (" + jobs.length + ")  ·  click or /cron to manage"),
+        Math.max(1, width - 2),
+        "",
+      ),
       1,
       0,
     ),
   );
-  append(new Spacer(1));
-
-  // Column budget: status(1) + name + schedule + next + runs. Name and schedule
-  // share the flexible space; the numeric columns keep fixed widths so CJK
-  // names cannot shift them.
-  const contentWidth = Math.max(24, width - 6);
-  const fixed = 1 + 1 + 11 + RUNS_WIDTH + 2;
-  const flexible = Math.max(10, contentWidth - fixed);
-  const nameWidth = Math.min(24, Math.max(8, Math.floor(flexible * 0.45)));
-  const scheduleWidth = Math.max(8, flexible - nameWidth);
+  const inner = Math.max(1, width - 2);
+  const showMode = inner >= 64;
+  const showSchedule = inner >= 52;
+  const showRuns = inner >= 38;
+  const scheduleWidth = inner >= 85 ? 16 : 12;
+  const availableNameWidth = Math.max(
+    1,
+    inner -
+      14 -
+      (showMode ? 9 : 0) -
+      (showSchedule ? scheduleWidth + 1 : 0) -
+      (showRuns ? RUNS_WIDTH + 1 : 0),
+  );
+  const nameWidth = Math.min(
+    availableNameWidth,
+    Math.max(24, ...shown.map((job) => visibleWidth(widgetLabel(job)) + 2)),
+  );
+  const row = (
+    status: string,
+    mode: string,
+    label: string,
+    schedule: string,
+    next: string,
+    runs: string,
+  ) =>
+    truncateToWidth(
+      [
+        status,
+        pad(label, nameWidth),
+        ...(showSchedule ? [pad(schedule, scheduleWidth)] : []),
+        ...(showMode ? [pad(mode, 8)] : []),
+        pad(next, 11),
+        ...(showRuns ? [leftPad(runs, RUNS_WIDTH)] : []),
+      ].join(" "),
+      inner,
+      "",
+    );
+  append(new Text(theme.fg("dim", row(" ", "MODE", "TASK", "SCHEDULE", "NEXT", "RUNS")), 1, 0));
 
   const bgFor = (key: string) =>
     hoveredKey === key && typeof theme.bg === "function"
@@ -191,25 +232,14 @@ function buildCronWidget(
   for (const job of shown) {
     const { glyph, tone } = statusGlyph(job);
     const status = theme.fg(tone, pad(glyph, 1));
-    const name = theme.fg(job.enabled ? "text" : "dim", pad(job.name, nameWidth));
-    const schedule = theme.fg("dim", pad(describeSchedule(job.schedule), scheduleWidth));
-    // A published next run can outlive the plan it came from (a one-shot that
-    // just fired is disabled but keeps its old value in the view model), so the
-    // disabled state wins over any timestamp.
-    const next =
-      job.claim !== undefined
-        ? "running"
-        : !job.enabled
-          ? "paused"
-          : job.nextRun !== undefined
-            ? formatUntil(job.nextRun, now)
-            : "—";
-    const nextCell = theme.fg(
-      job.enabled && job.claim === undefined ? "accent" : "dim",
-      pad(next, 11),
+    const rowLine = row(
+      status,
+      job.whenBusy ?? "followUp",
+      widgetLabel(job),
+      describeSchedule(job.schedule),
+      theme.fg(job.pending ? "warning" : job.enabled ? "accent" : "dim", jobNext(job, now)),
+      formatRunCount(job.runCount, job.maxRuns),
     );
-    const runs = theme.fg("dim", leftPad(formatRunCount(job.runCount, job.maxRuns), RUNS_WIDTH));
-    const rowLine = ` ${status} ${name} ${schedule} ${nextCell} ${runs}`.trimEnd();
     const { start, height } = append(new Text(rowLine, 1, 0, bgFor(job.id)));
     hits.push({ start, height, key: job.id, jobId: job.id });
   }
@@ -311,7 +341,7 @@ export class CronWidgetComponent implements Component {
     const shown = sorted.slice(0, MAX_ROWS);
     const hidden = sorted.length - shown.length;
     const activeCount = sorted.filter((job) => job.enabled).length;
-    const hasRunning = sorted.some((job) => job.claim !== undefined);
+    const hasRunning = sorted.some((job) => job.pending || job.claim !== undefined);
     const hasError = sorted.some((job) => job.enabled && job.lastStatus === "error");
     const mark = hasError ? "error" : hasRunning ? "warning" : activeCount > 0 ? "live" : "idle";
 
@@ -324,18 +354,12 @@ export class CronWidgetComponent implements Component {
             : job.lastStatus === "error"
               ? "error"
               : "success";
-      const next =
-        job.claim !== undefined
-          ? "running"
-          : !job.enabled
-            ? "paused"
-            : job.nextRun !== undefined
-              ? formatUntil(job.nextRun, now)
-              : "—";
+      const next = jobNext(job, now);
       return {
         id: job.id,
         cells: {
-          name: { text: job.name, dot: stateDot },
+          name: { text: widgetLabel(job), dot: job.pending ? "warning" : stateDot },
+          mode: job.whenBusy ?? "followUp",
           schedule: describeSchedule(job.schedule),
           next,
           runs: formatRunCount(job.runCount, job.maxRuns),
@@ -350,8 +374,9 @@ export class CronWidgetComponent implements Component {
         p: {
           selectable: true,
           cols: [
-            { id: "name", head: "Job", grow: 1, truncate: "end", priority: 5 },
+            { id: "name", head: "Task", grow: 1, truncate: "end", priority: 5 },
             { id: "schedule", head: "Schedule", mono: true, priority: 2 },
+            { id: "mode", head: "Mode", priority: 1 },
             { id: "next", head: "Next", align: "end", mono: true, priority: 4 },
             { id: "runs", head: "Runs", align: "end", mono: true, priority: 1 },
           ],
@@ -415,6 +440,7 @@ export function sortJobs(jobs: CronJob[]): CronJob[] {
     const aNext = a.nextRun ?? Number.POSITIVE_INFINITY;
     const bNext = b.nextRun ?? Number.POSITIVE_INFINITY;
     if (aNext !== bNext) return aNext - bNext;
+    if (a.displayId && b.displayId) return Number(a.displayId) - Number(b.displayId);
     return a.name.localeCompare(b.name);
   });
 }

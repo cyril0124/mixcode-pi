@@ -2,7 +2,7 @@
 
 [中文文档](README.zh.md)
 
-Schedule prompts per MixCode tab. Jobs are persisted under `<cwd>/.pi/cron/jobs.json` and bound to the creating tab's session (`createdBy`), so each tab has its own `cron` tool scope, `/cron` list, timers, and widget, while restoring automatically when that tab is resumed or reopened. Unowned jobs (created by a subagent or stored before `createdBy` existed) remain visible across interactive tabs.
+`/cron` and `/loop` share one manager and dock widget. Persistent jobs live in `<cwd>/.pi/cron/jobs.json` and resume with their creating tab’s session (`createdBy`). Unowned jobs (subagent-created or legacy) remain visible across interactive tabs.
 
 
 ## Surfaces
@@ -17,6 +17,49 @@ Schedule prompts per MixCode tab. Jobs are persisted under `<cwd>/.pi/cron/jobs.
 
 The widget and the list share one set of run-state glyphs: `~` running, `!` the last run failed, `*` enabled, `x` paused.
 
+## Temporary loops: /loop
+
+`/loop 5m --max-runs 3 /review` runs now and twice more at five-minute intervals. Intervals default to `10m`, have a `10s` minimum, and accept decimals with `s`, `m`, `h`, or `d`. Loops default to `defer`, expire after seven days, and disappear when the tab closes. They live in memory, never in `jobs.json`.
+
+Bare `/loop` and `/cron` open the same list. The widget and manager share tab-local display numbers. Loop numbers also work in `/loop` subcommands; those commands and their completions target only this tab's loops. Other display numbers can change when a loop reserves a number. Use the job name or UUID for `/cron stop`. Prompts can span multiple lines.
+
+```text
+/loop help | --help | -h
+/loop [interval] [--max-runs N] [--] <prompt>
+/loop interval <id|name> <interval>
+/loop prompt <id|name> <prompt>
+/loop max-runs <id|name> <N|unlimited>
+/loop stop <id|name>
+```
+
+Only successful creation emits `mpi:prompt-history:record` with `{ text: "/loop <args>" }`. Management commands and invalid input stay out of prompt history.
+
+### Loop run limits
+
+```bash
+/loop 2h --max-runs 3 check deploy status
+/loop --max-runs 3 check deploy status
+/loop max-runs 1 5
+/loop max-runs 1 unlimited
+```
+
+`--max-runs N` sets the total at creation. Place it before the prompt; the interval may appear before or after it, so `30m --max-runs 3 x` and `--max-runs 3 30m x` are equivalent. Omitting the option means unlimited runs. `N` must be a decimal positive safe integer, at most `9007199254740991`. Missing values, invalid counts, and duplicate options before the prompt report `Error:` without creating a loop.
+
+The immediate first run and subsequent timer or deferred deliveries count toward the total. Reaching the limit removes the loop and cancels its timers. Skipped ticks and manual `f` fires do not change the counter. A limit of `1` delivers only the immediate first run.
+
+`/loop max-runs <id|name> <N|unlimited>` changes an active loop's total, not its remaining runs. It preserves the executed count, interval, next run time, and pending state, without firing. A total below the executed count reports `Error:`; a total equal to it stops the loop and discards any pending delivery. `unlimited` removes the count limit. Existing expiry and conflict rules still apply.
+
+The detail view uses the same validation: open `/loop`, select a loop, press `Enter`, then `c`. Enter a total, or leave it blank to remove the limit. Both interfaces update the same limit shown as `1/3`.
+
+Options are parsed only before the prompt; `check --max-runs 3` remains literal prompt text. Use `--` to make everything after it literal, including a trailing `every` clause:
+
+```bash
+/loop 2h -- --max-runs 3
+/loop --max-runs 3 -- check every 2h
+```
+
+Without `--`, the default-interval form can use a trailing interval clause, such as `/loop --max-runs 3 check every 2 hours`. An interval token right after `--max-runs N`, or an explicit leading interval, takes precedence.
+
 ## Schedule formats
 
 Times are local; a 5-field expression means second 0.
@@ -25,11 +68,11 @@ Times are local; a 5-field expression means second 0.
 |---|---|---|
 | Cron, 5 fields | `0 9 * * *`, `*/15 * * * *`, `0 9-17 * * MON-FRI` | `*`, `n`, `n-m`, `n-m/s`, `*/s`, comma lists, month and day names. Day-of-month and day-of-week are OR'ed when both are restricted, as in cron. |
 | Cron, 6 fields | `0 */5 * * * *`, `*/10 * * * * *` | Leading seconds field. |
-| Interval | `5m`, `every 2h`, `90s` | Anchored to the epoch grid: fire times are multiples of the interval, so a restart or another tab does not shift them. |
+| Interval | `5m`, `every 2h`, `90s` | By default, anchored to the epoch grid: fire times are multiples of the interval, so a restart or another tab does not shift them. |
 | Relative | `+30s`, `+5m`, `+2h`, `+1d` | Fires once, then the job disables itself. |
 | ISO timestamp | `2026-09-23T09:00:00Z`, `2026-09-23 09:00` | A value without a timezone designator is local time. Fires once, then disables. |
 
-## Job ownership and the exactly-once claim
+## Persistent job ownership and claims
 
 ```text
 tab A ─┐
@@ -49,9 +92,9 @@ child ─┘         │
 ## Delivery
 
 - The prompt is injected with `expandPromptTemplates`, so a job may hold `/command`, `$skill`, or a prompt template, exactly like typed input.
-- A busy agent receives the prompt as a follow-up instead of losing it.
-- Delivery sends a session-owned job strictly to the tab that created it. While that tab is closed or deleted, its jobs stay inert in the store instead of firing into an unrelated tab, and resume automatically if the session is restored. Unowned jobs (subagent-created or legacy) deliver to the first interactive tab. A subagent session is never a delivery target, because subagent sessions do not register.
-- One run reaches one session: the store claim picks the delivering process first, and that process picks the target above.
+- `whenBusy`: `followUp` queues the prompt, `skip` drops the tick, and `defer` combines missed ticks into one `waiting` delivery. An aborted `agent_settled` leaves it pending until a normal settlement or an idle timer tick.
+- Delivery sends a session-owned job strictly to the tab that created it. While that tab is closed or deleted, its persistent jobs stay inert in the store instead of firing into an unrelated tab, and resume automatically if the session is restored. Unowned jobs (subagent-created or legacy) deliver to the first interactive tab. A subagent session is never a delivery target, because subagent sessions do not register.
+- Each persistent run reaches one session: the store claim picks the delivering process first, and that process picks the target above.
 
 ## Subagent sessions
 
@@ -69,7 +112,9 @@ Agents use `cron` for user-requested reminders, future work, and recurring check
 | `remove` | `jobId` | Deletes the job. |
 | `enable` / `disable` | `jobId` | Resumes or pauses without deleting. |
 | `fire` | `jobId` | Runs now; still claims and evaluates any configured gate, so a manual fire cannot duplicate a pending run. |
-| `cleanup` | none | Deletes this tab's paused jobs (plus unowned paused jobs). |
+| `cleanup` | none | Removes paused jobs visible to this tab, excluding loops created with `/loop`. |
+
+`add` accepts `ephemeral: true` (memory only) and `runImmediately: true` (fire on creation). Both default to `false`. `add` and `update` accept `whenBusy` (default `followUp`) and `intervalAnchor` (default `aligned`). For a `5m` job created at 12:03, the next tick is 12:05 with `aligned` or 12:08 with `relative`. `/loop` uses `relative`.
 
 ## Stop limits and run history
 
@@ -98,6 +143,7 @@ Every action returns the same data as `details` and `structuredContent`, with a 
 | Key | Action |
 |---|---|
 | `↑` `↓`, `j` `k` | Move the selection |
+| `h` / `l` | Switch between All, Active, Paused and Failed. Failed includes jobs whose last run failed, even if paused. |
 | `Enter` | Open the job; the detail view shows metadata, `lastError`, recent runs, and scrolls the prompt with `↑`/`↓`, `j`/`k`, `Ctrl+D`/`Ctrl+U`, `g`/`G` |
 | `n` | Create a job: schedule (with live next-3-run preview), prompt, optional name, and for repeating schedules optional `maxRuns` and `expiresAt` |
 | `e` | Edit the selected or open job in place (schedule, prompt, name, `maxRuns`, `expiresAt`) |
@@ -105,7 +151,8 @@ Every action returns the same data as `details` and `structuredContent`, with a 
 | `space` | Pause or resume the selected job |
 | `f` | Fire the selected job now |
 | `d` | Remove the selected job. Asks for `y` first |
-| `c` | Clean up paused jobs. Asks for `y` first |
+| `c` | In the list, confirm cleanup of paused jobs with `y` (excludes `/loop`). In details, set total runs; leave blank for unlimited. |
+| `i`, `p`, `m`, `x` (details) | Edit schedule, edit prompt, cycle busy policy, or remove the job. |
 | printable characters | Filter; `Ctrl+U` clears the filter |
 | `q`, `Esc`, `Ctrl+C` | Close (in the detail view `Esc` returns to the list) |
 

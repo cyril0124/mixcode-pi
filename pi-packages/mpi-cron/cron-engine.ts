@@ -1,14 +1,3 @@
-/**
- * mpi-cron: schedule parsing, evaluation, and display.
- *
- * Pure and environment-free: every entry point takes the current time as an
- * argument instead of reading a clock, so the job store, the scheduler hub, the
- * tool, and the widget all agree on when a job fires. Cron expressions and
- * interval alignment are evaluated in the host's local time; intervals snap to
- * the epoch grid (a fixed multiple of the interval) rather than to the first
- * run, so a job keeps its fire times across restarts and across tabs.
- */
-
 import type { JobSchedule } from "./types.js";
 
 const SECOND_MS = 1_000;
@@ -148,7 +137,11 @@ export function isValidCronExpression(expr: string): boolean {
 }
 
 /** Smallest epoch ms strictly greater than `from` at which `schedule` fires. */
-export function nextRun(schedule: JobSchedule, from: number): number {
+export function nextRun(
+  schedule: JobSchedule,
+  from: number,
+  anchor: "aligned" | "relative" = "aligned",
+): number {
   switch (schedule.kind) {
     case "cron":
       return nextCronRun(parseCronExpression(schedule.expr), from);
@@ -156,6 +149,7 @@ export function nextRun(schedule: JobSchedule, from: number): number {
       if (!Number.isSafeInteger(schedule.intervalMs) || schedule.intervalMs <= 0) {
         throw new CronParseError("Interval must be one of Ns/Nm/Nh/Nd and greater than zero");
       }
+      if (anchor === "relative") return from + schedule.intervalMs;
       return Math.floor(from / schedule.intervalMs) * schedule.intervalMs + schedule.intervalMs;
     }
     case "once": {
@@ -204,7 +198,12 @@ export function nextRuns(
   schedule: JobSchedule,
   from: number,
   count: number,
-  options?: { expiresAt?: number; maxRuns?: number; runCount?: number },
+  options?: {
+    expiresAt?: number;
+    maxRuns?: number;
+    runCount?: number;
+    intervalAnchor?: "aligned" | "relative";
+  },
 ): number[] {
   if (count <= 0) return [];
   const remainingRuns =
@@ -219,7 +218,7 @@ export function nextRuns(
   for (let i = 0; i < limit; i += 1) {
     let candidate: number;
     try {
-      candidate = nextRun(schedule, cursor);
+      candidate = nextRun(schedule, cursor, options?.intervalAnchor);
     } catch {
       break;
     }

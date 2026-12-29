@@ -1,11 +1,3 @@
-/**
- * mpi-cron: the `cron` tool.
- *
- * The tool is the primary surface: an agent can schedule, inspect, pause, and
- * fire jobs without a slash command. It writes through the shared hub, so a job
- * created from a subagent session appears in every tab's widget for this cwd.
- */
-
 import type { ExtensionContext, Theme, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
@@ -40,7 +32,22 @@ const cronActionSchema = Type.Union(
   { description: "Operation to perform" },
 );
 
+const whenBusy = Type.Union(
+  [Type.Literal("followUp"), Type.Literal("skip"), Type.Literal("defer")],
+  { description: "Busy timer ticks: queue a follow-up (default), skip, or defer one until idle." },
+);
+const intervalAnchor = Type.Union([Type.Literal("relative"), Type.Literal("aligned")], {
+  description: "Intervals: count from now, or align to epoch boundaries (default).",
+});
 const cronToolSchema = Type.Object({
+  ephemeral: Type.Optional(
+    Type.Boolean({ description: "Add only: keep in memory until this tab closes." }),
+  ),
+  runImmediately: Type.Optional(
+    Type.Boolean({ description: "Add only: fire now as the first counted run." }),
+  ),
+  whenBusy: Type.Optional(whenBusy),
+  intervalAnchor: Type.Optional(intervalAnchor),
   action: cronActionSchema,
   schedule: Type.Optional(
     Type.String({
@@ -114,6 +121,11 @@ export type CronToolDetails = {
 };
 
 const cronJobOutputSchema = Type.Object({
+  loopId: Type.Optional(Type.String()),
+  ephemeral: Type.Optional(Type.Boolean()),
+  pending: Type.Optional(Type.Boolean()),
+  whenBusy: Type.Optional(whenBusy),
+  intervalAnchor: Type.Optional(intervalAnchor),
   id: Type.String(),
   name: Type.String(),
   description: Type.Optional(Type.String()),
@@ -321,7 +333,13 @@ function parseExpiresAtParam(
 }
 
 function summarizeJob(job: CronJob, now: number): string {
-  const state = job.claim !== undefined ? "running" : job.enabled ? "enabled" : "paused";
+  const state = job.pending
+    ? "waiting"
+    : job.claim !== undefined
+      ? "running"
+      : job.enabled
+        ? "enabled"
+        : "paused";
   const next =
     job.nextRun !== undefined && job.enabled && job.claim === undefined
       ? `next ${formatUntil(job.nextRun, now)}`
@@ -332,7 +350,7 @@ function summarizeJob(job: CronJob, now: number): string {
     job.expiresAt !== undefined
       ? `  expires ${job.expiresAt > now ? formatUntil(job.expiresAt, now) : "expired"}`
       : "";
-  return `${job.id}  ${job.name}  [${state}]  ${describeSchedule(job.schedule)}  ${next}  ${runs}${skipped}${expires}`;
+  return `${job.id}  ${job.ephemeral ? "[temporary] " : ""}${job.name}  [${state}]  ${describeSchedule(job.schedule)}  ${next}  ${runs}${skipped}${expires}`;
 }
 
 export function createCronTool(
@@ -363,6 +381,11 @@ export function createCronTool(
       const now = Date.now();
 
       try {
+        if (
+          params.action !== "add" &&
+          (params.ephemeral !== undefined || params.runImmediately !== undefined)
+        )
+          throw new Error("ephemeral and runImmediately are creation options.");
         switch (params.action) {
           case "add": {
             if (!params.schedule) throw new Error("`schedule` is required for add.");
@@ -377,8 +400,12 @@ export function createCronTool(
             const schedule = parseSchedule(params.schedule, now);
             const expiresAt = parseExpiresAtParam(params.expiresAt, now, "add") ?? undefined;
             const maxRuns = validateMaxRuns(params.maxRuns, "add") ?? undefined;
-            if (expiresAt !== undefined) {
-              const firstRun = nextRun(schedule, now);
+            if (params.intervalAnchor && schedule.kind !== "interval")
+              throw new Error("intervalAnchor requires an interval.");
+            if (params.runImmediately && (schedule.kind === "once" || schedule.kind === "relative"))
+              throw new Error("runImmediately requires a repeating schedule.");
+            if (expiresAt !== undefined && !params.runImmediately) {
+              const firstRun = nextRun(schedule, now, params.intervalAnchor);
               if (firstRun > expiresAt) {
                 throw new Error(
                   `Job would never fire before \`expiresAt\` (${formatLocalStamp(expiresAt)}).`,
@@ -400,6 +427,10 @@ export function createCronTool(
               prompt: params.prompt,
               schedule,
               createdBy: ownerId,
+              ephemeral: params.ephemeral,
+              whenBusy: params.whenBusy,
+              intervalAnchor: params.intervalAnchor,
+              runImmediately: params.runImmediately,
               ...(expiresAt !== undefined ? { expiresAt } : {}),
               ...(maxRuns !== undefined ? { maxRuns } : {}),
               ...(gate ? { gate } : {}),
@@ -452,6 +483,8 @@ export function createCronTool(
             const job = findJob(jobs, params.jobId);
             if (!job) throw new Error(`No cron job matching "${params.jobId}".`);
             const patch: CronJobPatch = {};
+            if (params.whenBusy) patch.whenBusy = params.whenBusy;
+            if (params.intervalAnchor) patch.intervalAnchor = params.intervalAnchor;
             if (params.name !== undefined) patch.name = params.name;
             if (params.description !== undefined) patch.description = params.description;
             if (params.prompt !== undefined) patch.prompt = params.prompt;
@@ -464,12 +497,22 @@ export function createCronTool(
 
             const effectiveEnabled = patch.enabled ?? job.enabled;
             const effectiveSchedule = patch.schedule ?? job.schedule;
+            if (params.intervalAnchor && effectiveSchedule.kind !== "interval")
+              throw new Error("intervalAnchor requires an interval.");
             const effectiveExpiresAt =
               patch.expiresAt === null ? undefined : (patch.expiresAt ?? job.expiresAt);
             const effectiveMaxRuns =
               patch.maxRuns === null ? undefined : (patch.maxRuns ?? job.maxRuns);
             if (effectiveEnabled && effectiveExpiresAt !== undefined) {
-              const firstRun = nextRun(effectiveSchedule, now);
+              const keepPlan =
+                patch.schedule === undefined &&
+                patch.enabled === undefined &&
+                patch.intervalAnchor === undefined &&
+                (job.ephemeral || (patch.expiresAt === undefined && patch.maxRuns === undefined));
+              const firstRun =
+                keepPlan && job.nextRun !== undefined
+                  ? job.nextRun
+                  : nextRun(effectiveSchedule, now, params.intervalAnchor ?? job.intervalAnchor);
               if (firstRun > effectiveExpiresAt) {
                 throw new Error(
                   `Job would never fire before \`expiresAt\` (${formatLocalStamp(effectiveExpiresAt)}).`,
@@ -580,7 +623,7 @@ export function createCronTool(
             // Cleanup drops jobs the hub already stopped (a finished one-shot, or
             // an exhausted schedule). A job the user paused on purpose is removed
             // here too; the view asks for confirmation before calling this.
-            const disabled = jobs.filter((job) => !job.enabled);
+            const disabled = jobs.filter((job) => !job.enabled && !job.loopId);
             for (const job of disabled) await hub.remove(job.id);
             details.jobs = disabled;
             return cronToolResult(

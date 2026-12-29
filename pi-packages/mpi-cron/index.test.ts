@@ -19,8 +19,10 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import type { Component, TuiMouseEvent } from "@earendil-works/pi-tui";
 import { CRON_WIDGET_ID } from "./cron-widget.js";
-import { resetCronHubForTests } from "./hub.js";
+import { getCronHub, resetCronHubForTests } from "./hub.js";
 import mpiCron from "./index.js";
+import { CronStore } from "./storage.js";
+import type { CronToolDetails } from "./tool.js";
 
 const plainTheme = {
   fg: (_color: string, text: string) => text,
@@ -37,6 +39,10 @@ interface FakeTabHarness {
   readonly sessionId: string;
   readonly cwd: string;
   readonly notices: Array<{ message: string; type?: string }>;
+  sent: string[];
+  loop(args: string): Promise<void>;
+  settle(aborted: boolean): Promise<void>;
+  idle(value: boolean): void;
   widgetLines(): string[] | undefined;
   start(): Promise<void>;
   shutdown(): Promise<void>;
@@ -55,6 +61,9 @@ function createFakeTab(cwd: string, sessionId: string): FakeTabHarness {
       }
     | undefined;
 
+  let loopCommand: NonNullable<typeof cronCommand>;
+  let idle = true;
+  const sent: string[] = [];
   let currentWidget: string[] | undefined;
   const notices: Array<{ message: string; type?: string }> = [];
 
@@ -68,10 +77,14 @@ function createFakeTab(cwd: string, sessionId: string): FakeTabHarness {
       if (tool.name === "cron") cronTool = tool;
     },
     registerCommand(name: string, def: typeof cronCommand) {
+      if (name === "loop" && def) loopCommand = def;
       if (name === "cron") cronCommand = def;
     },
     registerEntryRenderer() {},
-    sendUserMessage() {},
+    events: { emit() {} },
+    sendUserMessage(text: string) {
+      sent.push(text);
+    },
     appendEntry() {},
   } as unknown as ExtensionAPI;
 
@@ -79,7 +92,7 @@ function createFakeTab(cwd: string, sessionId: string): FakeTabHarness {
 
   const ctx = {
     cwd,
-    isIdle: () => true,
+    isIdle: () => idle,
     sessionManager: {
       getSessionId: () => sessionId,
       getSessionFile: () => undefined,
@@ -98,7 +111,15 @@ function createFakeTab(cwd: string, sessionId: string): FakeTabHarness {
           currentWidget = content;
           return;
         }
-        currentWidget = content({}, plainTheme).render(100);
+        const widget = content(
+          {
+            requestRender: () => {
+              currentWidget = widget.render(100);
+            },
+          },
+          plainTheme,
+        );
+        currentWidget = widget.render(100);
       },
       notify(message: string, type?: string) {
         notices.push({ message, type });
@@ -114,6 +135,14 @@ function createFakeTab(cwd: string, sessionId: string): FakeTabHarness {
     sessionId,
     cwd,
     notices,
+    sent,
+    loop: (args) => loopCommand.handler(args, ctx),
+    idle: (value) => {
+      idle = value;
+    },
+    async settle(aborted) {
+      for (const h of handlers.get("agent_settled") ?? []) await h({ aborted }, ctx);
+    },
     widgetLines: () => currentWidget,
     async start() {
       for (const handler of handlers.get("session_start") ?? []) {
@@ -214,6 +243,143 @@ describe("mpiCron multi-tab isolation", () => {
 
     await tab1.shutdown();
     await tab2.shutdown();
+  });
+
+  async function listJobs(tab: FakeTabHarness) {
+    const result = await tab.callCron({ action: "list" });
+    return (result.details as CronToolDetails).jobs;
+  }
+
+  test("display IDs reserve loop numbers without renumbering unrelated jobs or changing stored names", async () => {
+    const tab = createFakeTab(dirA, "display");
+    await tab.start();
+    const widget = () => tab.widgetLines()?.join("\n");
+    for (const name of ["audit", "cleanup"]) {
+      await tab.callCron({ action: "add", name, schedule: "1h", prompt: name });
+    }
+    expect(widget()).toContain("#1 audit");
+    expect(widget()).toContain("#2 cleanup");
+    await tab.loop("1h /review latest changes");
+    expect(widget()).toContain("#1 /review latest changes");
+    expect(widget()).toContain("#3 audit");
+    expect(widget()).not.toContain("TYPE");
+    const hub = getCronHub({ store: new CronStore({ cwd: dirA }) });
+    const loop = hub.loopsFor(tab.sessionId)[0]!;
+    expect(loop.name).toBe("review");
+    hub.updateTemporary(loop.id, { name: "custom", whenBusy: "skip" });
+    expect(widget()).toContain("#1 custom");
+    expect(widget()).toContain("skip");
+    await tab.loop("stop 1");
+    await tab.callCron({ action: "disable", jobId: "audit" });
+    expect(widget()).toContain("#3 audit");
+    expect(widget()).toContain("#2 cleanup");
+    expect(widget()).toContain("paused");
+    expect(JSON.stringify(hub.cachedJobs())).not.toContain("displayId");
+    const stored = await fs.readFile(path.join(dirA, ".pi", "cron", "jobs.json"), "utf8");
+    expect(stored).not.toMatch(/displayId|displayName|cleanupEligible|minIntervalMs/);
+    await tab.shutdown();
+  });
+
+  test("tool validates edits against the retained tick unless the interval changes", async () => {
+    const tab = createFakeTab(dirA, "retained");
+    await tab.start();
+    await tab.loop("10m check");
+    const hub = getCronHub({ store: new CronStore({ cwd: dirA }) });
+    const job = hub.loopsFor(tab.sessionId)[0]!;
+    const nextRun = Date.now() + 120_000;
+    job.nextRun = nextRun;
+    hub.updateTemporary(job.id, { expiresAt: Date.now() + 240_000 });
+    const edit = { action: "update", jobId: job.id };
+    const saved = await tab.callCron({ ...edit, prompt: "updated" });
+    expect(saved.text).not.toContain("Error:");
+    expect((await listJobs(tab))[0]?.nextRun).toBe(nextRun);
+    const invalid = await tab.callCron({ ...edit, schedule: "15m" });
+    expect(invalid.text).toContain("never fire");
+    await tab.shutdown();
+  });
+
+  test("mixed schedules isolate numeric IDs, defer busy ticks and only restore disk jobs", async () => {
+    const a = createFakeTab(dirA, "a");
+    const b = createFakeTab(dirA, "b");
+    await a.start();
+    await b.start();
+    await a.loop("1h --max-runs 2 first");
+    await b.loop("1h second");
+    expect(a.sent).toEqual(["first"]);
+    expect(b.sent).toEqual(["second"]);
+    expect(await fs.readdir(dirA)).toEqual([]);
+    await a.callCron({
+      action: "add",
+      schedule: "1h",
+      name: "disk",
+      prompt: "keep",
+      whenBusy: "defer",
+    });
+    const list = () => listJobs(a);
+    const jobs = await list();
+    expect(jobs).toHaveLength(2);
+    const disk = jobs.find((j) => j.name === "disk")!;
+    const loop = jobs.find((j) => j.loopId === "1")!;
+    expect(loop.ephemeral).toBe(true);
+    expect(a.widgetLines()?.join(" ")).toContain("first");
+    expect(a.widgetLines()?.join(" ")).toContain("disk");
+    await a.callCron({ action: "fire", jobId: loop.id });
+    expect((await list()).find((j) => j.loopId)?.runCount).toBe(1);
+    a.idle(false);
+    const hub = getCronHub({ store: new CronStore({ cwd: dirA }) });
+    for (const id of [disk.id, loop.id, loop.id]) await hub.fire(id);
+    expect(a.sent).toEqual(["first", "first"]);
+    expect((await list()).every((j) => j.pending)).toBe(true);
+    a.idle(true);
+    await a.settle(true);
+    expect(a.sent).toHaveLength(2);
+    await a.settle(false);
+    await a.settle(false);
+    expect(a.sent.slice(2).sort()).toEqual(["first", "keep"]);
+    expect(await list()).toHaveLength(1);
+    await a.loop("1h temporary");
+    await a.shutdown();
+    await a.start();
+    expect((await list()).map((j) => j.name)).toEqual(["disk"]);
+    expect(b.widgetLines()?.join(" ")).toContain("second");
+    await b.loop("stop 1");
+    expect(b.widgetLines()).toBeUndefined();
+    await b.shutdown();
+    await a.shutdown();
+  });
+
+  test("tool supports relative ephemeral runs, gate, immediate delivery and skip without disk writes", async () => {
+    const tab = createFakeTab(dirA, "agent");
+    await tab.start();
+    const created = await tab.callCron({
+      action: "add",
+      schedule: "1h",
+      prompt: "check",
+      ephemeral: true,
+      intervalAnchor: "relative",
+      runImmediately: true,
+      whenBusy: "skip",
+      gateCmd: "true",
+      gateInjectOutput: false,
+      maxRuns: 2,
+    });
+    const current = () => listJobs(tab);
+    expect(created.text).not.toContain("Error:");
+    expect(tab.sent).toEqual(["check"]);
+    const job = (await current())[0]!;
+    expect(job.runCount).toBe(1);
+    expect(job.nextRun! - job.createdAt).toBeCloseTo(3600000, -3);
+    const hub = getCronHub({ store: new CronStore({ cwd: dirA }) });
+    tab.idle(false);
+    await hub.fire(job.id);
+    tab.idle(true);
+    await tab.settle(false);
+    expect(tab.sent).toHaveLength(1);
+    await hub.fire(job.id);
+    expect(tab.sent).toHaveLength(2);
+    expect(await current()).toEqual([]);
+    expect(await fs.readdir(dirA)).toEqual([]);
+    await tab.shutdown();
   });
 
   test("tabs in different working directories use separate hubs and separate stores", async () => {

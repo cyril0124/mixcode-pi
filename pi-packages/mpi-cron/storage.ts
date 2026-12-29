@@ -1,13 +1,3 @@
-/**
- * mpi-cron: job store.
- *
- * Jobs live in `<cwd>/<CONFIG_DIR_NAME>/cron/jobs.json`, so they are shared by
- * every MixCode tab and every `mpi` process running in that working directory
- * and survive session/process restarts. Because that file has several
- * concurrent writers, every mutation is serialized through an exclusive
- * sidecar lock file and committed with an atomic rename.
- */
-
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs/promises";
 import { hostname } from "node:os";
@@ -226,6 +216,21 @@ function validateJob(file: string, index: number, value: unknown): CronJob {
   requireOptionalNonEmptyString(file, where, "description", value.description);
   requireOptionalNonEmptyString(file, where, "claim", value.claim);
   requireOptionalNonEmptyString(file, where, "createdBy", value.createdBy);
+  if (value.ephemeral || value.loopId !== undefined)
+    fail(file, where + ": temporary jobs cannot be restored");
+  if (
+    value.whenBusy !== undefined &&
+    !["skip", "defer", "followUp"].includes(String(value.whenBusy))
+  )
+    fail(file, where + ".whenBusy is invalid");
+  if (
+    value.intervalAnchor !== undefined &&
+    value.intervalAnchor !== "relative" &&
+    value.intervalAnchor !== "aligned"
+  )
+    fail(file, where + ".intervalAnchor is invalid");
+  if (value.pending !== undefined && typeof value.pending !== "boolean")
+    fail(file, where + ".pending must be boolean");
   validateGate(file, where, value.gate);
   requireOptionalNonEmptyString(file, where, "lastGateHash", value.lastGateHash);
   if (
@@ -305,6 +310,9 @@ export class CronStore {
       runCount: 0,
       createdAt: Date.now(),
     };
+    if (input.ephemeral) throw new CronStorageError("Temporary jobs must stay in memory");
+    if (input.whenBusy) job.whenBusy = input.whenBusy;
+    if (input.intervalAnchor) job.intervalAnchor = input.intervalAnchor;
     if (input.description !== undefined) job.description = input.description;
     if (input.createdBy !== undefined) job.createdBy = input.createdBy;
     if (input.expiresAt !== undefined) job.expiresAt = input.expiresAt;
@@ -374,14 +382,19 @@ export class CronStore {
    * always writes `lastRun = now`, so the window is measured from the start of
    * the current attempt rather than from the previous one.
    */
-  async claim(id: string, token: string, plannedFor?: number): Promise<CronJob | undefined> {
+  async claim(
+    id: string,
+    token: string,
+    plannedFor?: number,
+    requirePending = false,
+  ): Promise<CronJob | undefined> {
     let claimed: CronJob | undefined;
     await this.mutate((jobs) => {
       const index = jobs.findIndex((job) => job.id === id);
       if (index < 0) return jobs;
 
       const current = jobs[index] as CronJob;
-      if (!current.enabled) return jobs;
+      if (!current.enabled || (requirePending && !current.pending)) return jobs;
       if (current.claim !== undefined && !isStaleClaim(current)) return jobs;
       if (
         plannedFor !== undefined &&
@@ -415,6 +428,7 @@ export class CronStore {
       lastRun: number;
       nextRun?: number | null;
       enabled?: boolean;
+      pending?: boolean;
       remove?: boolean;
       lastGateHash?: string;
       gateSkippedCount?: number;
@@ -440,6 +454,8 @@ export class CronStore {
         lastStatus: result.status,
       };
       delete merged.claim;
+      if (result.pending) merged.pending = true;
+      else delete merged.pending;
       if (result.enabled !== undefined) merged.enabled = result.enabled;
       if (result.nextRun === null) delete merged.nextRun;
       else if (result.nextRun !== undefined) merged.nextRun = result.nextRun;

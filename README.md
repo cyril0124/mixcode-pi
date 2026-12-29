@@ -81,7 +81,7 @@ Multi-tab navigation and the full-pane **Agents** board also render natively in 
   <img src="assets/readme-tsp-agents.gif" alt="MixCode Pi Tern TSP multi-tab bar and Agents board" width="900">
 </p>
 
-On phone-width viewports (Tern mobile / remote), the layout switches automatically to a compact status bar with a tappable bottom **Status Sheet**, touch-sized pickers, a slide-over widget drawer, and a fullscreen **Draft Editor** sheet. Six built-in packages (`mpi-ask-user-question`, `mpi-bash`, `mpi-cron`, `mpi-loop`, `mpi-permission`, `mpi-prompt-history`) ship native TSP overlays and widgets via duck-typed `renderTsp`, while all other Pi extensions keep working through automatic fallback.
+On phone-width viewports (Tern mobile / remote), the layout switches automatically to a compact status bar with a tappable bottom **Status Sheet**, touch-sized pickers, a slide-over widget drawer, and a fullscreen **Draft Editor** sheet. Five built-in packages (`mpi-ask-user-question`, `mpi-bash`, `mpi-cron`, `mpi-permission`, `mpi-prompt-history`) ship native TSP overlays and widgets via duck-typed `renderTsp`, while all other Pi extensions keep working through automatic fallback.
 
 <p align="center">
   <img src="assets/readme-tsp-mobile.gif" alt="MixCode Pi Tern TSP mobile touch Status Sheet, Model Picker, and Draft Editor" width="360">
@@ -97,13 +97,12 @@ Install community Pi packages directly through `mpi install` or `settings.json` 
 - [`mpi-batch-skill`](pi-packages/mpi-batch-skill/README.md): Bundled skill for authoring and validating batch scripts (`$mpi-batch`, `/skill:mpi-batch`).
 - [`mpi-codex-relay`](pi-packages/mpi-codex-relay/README.md): Adds the `codex-relay` provider for a relay's Codex-style endpoint using local Codex credentials.
 - [`mpi-command-router`](pi-packages/mpi-command-router/README.md): Routes selected Bash command names to configured executables or scripts through per-call `PATH` wrappers.
-- [`mpi-cron`](pi-packages/mpi-cron/README.md): Per-directory scheduled prompts with an editor dock widget (`cron` tool, `/cron`) and native Tern TSP management overlay/widget.
+- [`mpi-cron`](pi-packages/mpi-cron/README.md): Manage persistent schedules (`/cron`, `cron` tool) and temporary loops (`/loop 5m /review`) in one overlay and dock widget, both native in Tern TSP.
 - [`mpi-ctl`](pi-packages/mpi-ctl/README.md): `@tab` peer autocomplete, hidden reference context, built-in `mpi-ctl` skill (`mpi status` / `mpi ctl`), and `/copy-session-info`.
 - [`mpi-diff-viewer`](pi-packages/mpi-diff-viewer/README.md): In-terminal visual diff viewer with line-level review comments and structured follow-up prompts (`/diff`).
 - [`mpi-fzf`](pi-packages/mpi-fzf/README.md): Interactive path picker that inserts a relative file or directory path at the cursor (`/fzf`).
 - [`mpi-goal`](pi-packages/mpi-goal/README.md): Long-running goal tracking with progressive tool disclosure and execution budgets.
 - [`mpi-herdr-report`](pi-packages/mpi-herdr-report/README.md): Real-time pane status reporting to Herdr (`HERDR_ENV=1`).
-- [`mpi-loop`](pi-packages/mpi-loop/README.md): Recurring prompt scheduling with conflict handling (`/loop 5m /review`) and native Tern TSP management overlay/widget.
 - [`mpi-model-attach`](pi-packages/mpi-model-attach/README.md): Add or remove skills and load extra extensions per model (`/model-attach`).
 - [`mpi-permission`](pi-packages/mpi-permission/README.md): Fine-grained `allow` / `ask` / `deny` tool execution permission rules (`/permission`) with native Tern TSP rule editor.
 - [`mpi-prompt-history`](pi-packages/mpi-prompt-history/README.md): Prompt recall log and interactive browser with highlighted regex search (`/prompt-history`, `Ctrl+G` cycles scope) and native Tern TSP browser.

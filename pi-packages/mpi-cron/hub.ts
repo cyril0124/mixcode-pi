@@ -1,18 +1,12 @@
-/**
- * mpi-cron: per-process scheduler hub.
- *
- * One hub owns all timers for a given working directory. Pi's loader caches one
- * module instance per cwd, so every tab in a process shares this module's
- * top-level state. Per-tab data is keyed by session id.
- */
-
+import { randomUUID } from "node:crypto";
 import { nextRun } from "./cron-engine.js";
 import { evaluateGate, formatGatedPrompt, type GateRunner } from "./gate.js";
-import type { CronStore } from "./storage.js";
-import { CronStorageError } from "./storage.js";
+import { isStaleCtxError, MAX_AGE_MS, MIN_INTERVAL_MS, validateRunLimit } from "./loop-helpers.js";
+import { CronStorageError, type CronStore } from "./storage.js";
 import {
   type CronInstance,
   type CronJob,
+  type CronJobInput,
   type CronJobPatch,
   type CronRunRecord,
   MAX_ERROR_LENGTH,
@@ -95,6 +89,11 @@ export class CronHub {
   private readonly timers = new Map<string, ScheduledJob>();
   /** Jobs currently being fired, so a tick cannot double-fire within a process. */
   private readonly running = new Set<string>();
+  private readonly temporary = new Map<string, CronJob>();
+  private readonly loopLists = new Map<string, CronJob[]>();
+  private readonly loopCounters = new Map<string, number>();
+  private readonly expiryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly loopTimers = new Map<string, ReturnType<typeof setInterval>>();
   private pristine = true;
   /** Last list returned by doRefresh; used for synchronous reads such as tab-completion. */
   private lastKnownJobs: CronJob[] = [];
@@ -125,7 +124,11 @@ export class CronHub {
   }
 
   unregister(sessionId: string): void {
-    if (!this.instances.delete(sessionId)) return;
+    this.instances.delete(sessionId);
+    this.loopCounters.delete(sessionId);
+    this.loopLists.delete(sessionId);
+    for (const job of this.temporary.values())
+      if (job.createdBy === sessionId) this.dropTemporary(job.id);
     // Stop pending timers owned exclusively by the departed session so a closed
     // or deleted tab's jobs stay inert until that session returns.
     for (const job of this.lastKnownJobs) {
@@ -178,14 +181,16 @@ export class CronHub {
 
   /** Return the last refreshed job list without reading the store. */
   cachedJobs(): CronJob[] {
-    return this.lastKnownJobs;
+    return this.temporary.size
+      ? this.lastKnownJobs.concat([...this.temporary.values()])
+      : this.lastKnownJobs;
   }
 
   private async doRefresh(): Promise<CronJob[]> {
     const jobs = await this.store.list();
     const live = new Set(jobs.map((job) => job.id));
     for (const [jobId, scheduled] of this.timers) {
-      if (live.has(jobId)) continue;
+      if (live.has(jobId) || this.temporary.has(jobId)) continue;
       this.clearTimer(jobId, scheduled);
     }
 
@@ -204,7 +209,7 @@ export class CronHub {
     }
     this.pristine = false;
     this.lastKnownJobs = jobs;
-    return jobs;
+    return this.cachedJobs();
   }
 
   /** Planned fire time for a job, or undefined when it must not be scheduled. */
@@ -215,6 +220,7 @@ export class CronHub {
     // Session-owned jobs only schedule while their owning tab is live in this
     // process; unowned jobs (legacy or subagent-created) keep scheduling.
     if (job.createdBy !== undefined && !this.instances.has(job.createdBy)) return undefined;
+    if (job.pending && job.nextRun === undefined) return undefined;
     const planned = job.nextRun ?? this.computeNext(job, now);
     if (planned === undefined) return undefined;
     if (job.expiresAt !== undefined && planned > job.expiresAt) return undefined;
@@ -225,7 +231,7 @@ export class CronHub {
   private computeNext(job: CronJob, from: number): number | undefined {
     if (job.maxRuns !== undefined && job.runCount >= job.maxRuns) return undefined;
     try {
-      const candidate = nextRun(job.schedule, from);
+      const candidate = nextRun(job.schedule, from, job.intervalAnchor);
       if (job.expiresAt !== undefined && candidate > job.expiresAt) return undefined;
       return candidate;
     } catch {
@@ -253,6 +259,12 @@ export class CronHub {
     this.timers.set(jobId, { handle, plannedFor: atMs });
   }
 
+  private replaceTimer(id: string, at?: number) {
+    const old = this.timers.get(id);
+    if (old) this.clearTimer(id, old);
+    if (at !== undefined) this.plan(id, at);
+  }
+
   private clearTimer(jobId: string, scheduled: ScheduledJob): void {
     this.clock.clearTimeout(scheduled.handle);
     this.timers.delete(jobId);
@@ -261,40 +273,84 @@ export class CronHub {
   /** Stop every timer without touching the store (shutdown/reload). */
   stopAll(): void {
     for (const [jobId, scheduled] of this.timers) this.clearTimer(jobId, scheduled);
+    for (const id of this.temporary.keys()) this.dropTemporary(id);
   }
 
-  // ── firing ───────────────────────────────────────────────────────────────
-
-  /**
-   * Fire one job. Claims the job in the store before delivering, so concurrent
-   * tabs or processes fire it at most once per scheduled tick.
-   *
-   * Timer runs use the planned fire time as the token (same across processes).
-   * Manual runs use a unique token so they cannot duplicate a pending timer run.
-   */
   async fire(
     jobId: string,
     planToken?: number,
-    manual = false,
+    source: "timer" | "manual" | "initial" | "pending" = "timer",
   ): Promise<"done" | "skipped" | "gated" | "error"> {
     if (this.running.has(jobId)) return "skipped";
-    const job = await this.store.get(jobId);
+    const local = this.temporary.get(jobId);
+    const job = local ?? (await this.store.get(jobId));
     if (!job) return "skipped";
     if (!job.enabled) return "skipped";
     // Never claim or run a session-owned job when its owning tab is not live in
     // this process; another process may own it, or the tab may have been closed.
     if (job.createdBy !== undefined && !this.instances.has(job.createdBy)) return "skipped";
 
-    const token =
-      planToken !== undefined && !manual
-        ? String(planToken)
-        : `${this.clock.now()}-${Math.floor(this.running.size * 7919 + job.runCount)}-manual`;
-    const claimed = await this.store.claim(
-      jobId,
-      token,
-      planToken !== undefined && !manual ? planToken : undefined,
-    );
+    const token = planToken === undefined ? randomUUID() : String(planToken);
+    if (local && planToken !== undefined && local.nextRun !== planToken) return "skipped";
+    const claimed =
+      local ?? (await this.store.claim(jobId, token, planToken, source === "pending"));
     if (!claimed) return "skipped";
+    const manualLoop = source === "manual" && claimed.loopId !== undefined;
+    const now = this.clock.now();
+    const target = claimed.createdBy ? this.instances.get(claimed.createdBy) : this.pickInstance();
+    const expired =
+      (claimed.expiresAt !== undefined && now > claimed.expiresAt) ||
+      (claimed.maxRuns !== undefined && claimed.runCount >= claimed.maxRuns);
+    let busy = false;
+    try {
+      busy =
+        !expired &&
+        (source === "timer" || source === "pending") &&
+        (claimed.whenBusy === "skip" || claimed.whenBusy === "defer") &&
+        !!target &&
+        !target.isIdle();
+    } catch (error) {
+      if (local && isStaleCtxError(error)) {
+        this.removeTemporary(jobId);
+        return "skipped";
+      }
+      if (!local)
+        await this.store.release(jobId, token, {
+          status: "error",
+          runCount: claimed.runCount,
+          lastRun: now,
+          lastError: String(error),
+        });
+      throw error;
+    }
+    if (expired || busy) {
+      const pending = busy && claimed.whenBusy === "defer";
+      const nextAt =
+        expired || claimed.schedule.kind === "once" || claimed.schedule.kind === "relative"
+          ? undefined
+          : this.computeNext(claimed, now);
+      if (local) {
+        if (expired || (!pending && !nextAt && !local.loopId)) this.removeTemporary(jobId);
+        else {
+          local.pending = pending;
+          local.nextRun = nextAt;
+          if (nextAt && !local.loopId) this.replaceTimer(jobId, nextAt);
+          this.notifyTemporary(local);
+        }
+      } else {
+        await this.store.release(jobId, token, {
+          status: "skipped",
+          runCount: claimed.runCount,
+          lastRun: now,
+          pending,
+          nextRun: nextAt ?? null,
+          remove: !nextAt && !pending,
+        });
+        await this.refresh();
+        this.emit({ kind: "jobs" });
+      }
+      return "skipped";
+    }
 
     this.running.add(jobId);
     const startedAt = this.clock.now();
@@ -316,6 +372,7 @@ export class CronHub {
           cwd: this.store.cwd ?? process.cwd(),
           previousHash: claimed.lastGateHash,
         });
+        if (local && this.temporary.get(jobId) !== local) return "skipped";
         if (gateOutcome.hash !== undefined) lastGateHash = gateOutcome.hash;
         if (gateOutcome.decision === "closed") {
           shouldDeliver = false;
@@ -334,13 +391,23 @@ export class CronHub {
       }
 
       if (shouldDeliver) {
-        runCount = claimed.runCount + 1;
-        const outcome = this.deliverPrompt(claimed, promptToDeliver);
-        delivered = outcome.delivered;
-        deliveredTo = outcome.sessionId;
-        if (!delivered) {
-          status = "error";
-          detail = "no active session to deliver the prompt to";
+        if (claimed.expiresAt !== undefined && this.clock.now() > claimed.expiresAt) {
+          status = "skipped";
+          fireResult = "skipped";
+        } else {
+          if (!manualLoop) runCount++;
+          const outcome = this.deliverPrompt(claimed, promptToDeliver);
+          delivered = outcome.delivered;
+          deliveredTo = outcome.sessionId;
+          if (!delivered) {
+            status = "error";
+            detail = "no active session to deliver the prompt to";
+            fireResult = "error";
+            if (local && claimed.loopId) {
+              this.removeTemporary(jobId);
+              return "error";
+            }
+          }
         }
       }
     } catch (error) {
@@ -351,8 +418,6 @@ export class CronHub {
       this.running.delete(jobId);
     }
 
-    // Plan the next run from the run's own end time; a job whose schedule is
-    // exhausted is disabled so the store does not keep a dead entry enabled.
     const finishedAt = this.clock.now();
     const normalizedDetail = detail.trim().slice(0, MAX_ERROR_LENGTH) || undefined;
     const lastError =
@@ -371,41 +436,51 @@ export class CronHub {
             ...(claimed.runHistory ?? []),
           ].slice(0, MAX_RUN_HISTORY);
 
-    let nextAt: number | undefined;
-    if (claimed.schedule.kind === "once" || claimed.schedule.kind === "relative") {
-      nextAt = undefined;
-    } else if (claimed.maxRuns !== undefined && runCount >= claimed.maxRuns) {
-      nextAt = undefined;
-    } else {
-      nextAt = this.computeNext({ ...claimed, runCount }, Math.max(finishedAt, startedAt));
-    }
-
-    await this.store.release(jobId, token, {
-      status,
-      runCount,
-      lastRun: finishedAt,
-      nextRun: nextAt ?? null,
-      ...(lastError !== undefined ? { lastError } : {}),
-      ...(runHistory !== undefined ? { runHistory } : {}),
-      ...(lastGateHash !== undefined ? { lastGateHash } : {}),
-      ...(gateSkippedCount !== undefined ? { gateSkippedCount } : {}),
-      ...(nextAt === undefined && claimed.enabled ? { enabled: false } : {}),
-      // Remove only the exhausted job atomically so unrelated paused jobs in
-      // this or other tabs are preserved.
-      ...(nextAt === undefined ? { remove: true } : {}),
-    });
+    const repeating = claimed.schedule.kind === "interval" || claimed.schedule.kind === "cron";
+    const nextAt = repeating
+      ? this.computeNext({ ...claimed, runCount }, Math.max(finishedAt, startedAt))
+      : undefined;
 
     const finishedJob: CronJob = {
       ...claimed,
       runCount,
       lastRun: finishedAt,
       lastStatus: status,
-      ...(runHistory !== undefined ? { runHistory } : {}),
-      ...(lastGateHash !== undefined ? { lastGateHash } : {}),
-      ...(gateSkippedCount !== undefined ? { gateSkippedCount } : {}),
+      runHistory,
+      lastGateHash,
+      gateSkippedCount,
+      nextRun: nextAt,
+      pending: manualLoop && claimed.pending,
     };
+    delete finishedJob.claim;
     if (lastError === null) delete finishedJob.lastError;
     else if (lastError !== undefined) finishedJob.lastError = lastError;
+    if (local) {
+      if (manualLoop || (local.loopId && source === "pending")) {
+        finishedJob.nextRun = claimed.nextRun;
+      }
+      Object.assign(local, finishedJob);
+      if (lastError === null) delete local.lastError;
+      if (
+        nextAt === undefined &&
+        (!local.loopId || (local.maxRuns !== undefined && runCount >= local.maxRuns))
+      )
+        this.dropTemporary(jobId);
+      else if (nextAt !== undefined && !local.loopId) this.replaceTimer(jobId, nextAt);
+      this.notifyTemporary(local);
+      return fireResult;
+    }
+    await this.store.release(jobId, token, {
+      status,
+      runCount,
+      lastRun: finishedAt,
+      nextRun: nextAt ?? null,
+      lastError,
+      runHistory,
+      lastGateHash,
+      gateSkippedCount,
+      remove: nextAt === undefined,
+    });
 
     this.onRunFinished?.({
       job: finishedJob,
@@ -415,14 +490,7 @@ export class CronHub {
       sessionId: deliveredTo ?? claimed.createdBy,
     });
 
-    if (nextAt !== undefined) {
-      this.plan(jobId, nextAt);
-    }
-    // Re-read before the next tick so a job changed in another tab, or expired
-    // meanwhile, is not re-fired on a stale plan.
     await this.refresh();
-    // Notify the tabs only after the store holds the post-run state, so a
-    // repaint cannot render the job that pruning just dropped.
     this.emit({ kind: "jobs" });
     return fireResult;
   }
@@ -467,47 +535,235 @@ export class CronHub {
 
   // ── mutations ────────────────────────────────────────────────────────────
 
-  /** Create a job and schedule it. */
-  async add(input: Parameters<CronStore["add"]>[0]): Promise<CronJob> {
+  loopsFor(sessionId: string) {
+    let jobs = this.loopLists.get(sessionId);
+    if (!jobs) {
+      jobs = Array.from(this.temporary.values()).filter(
+        (job) => job.createdBy === sessionId && job.loopId,
+      );
+      this.loopLists.set(sessionId, jobs);
+    }
+    return jobs;
+  }
+
+  private notifyTemporary(job: CronJob, inPlace = false) {
+    if (job.createdBy) this.instances.get(job.createdBy)?.refresh(inPlace);
+  }
+
+  private dropTemporary(id: string) {
+    this.replaceTimer(id);
+    clearTimeout(this.expiryTimers.get(id));
+    this.expiryTimers.delete(id);
+    clearInterval(this.loopTimers.get(id));
+    this.loopTimers.delete(id);
+    const owner = this.temporary.get(id)?.createdBy;
+    this.temporary.delete(id);
+    if (owner) this.loopLists.delete(owner);
+  }
+
+  removeTemporary(id: string): boolean {
+    const job = this.temporary.get(id);
+    if (!job) return false;
+    this.dropTemporary(id);
+    this.notifyTemporary(job);
+    return true;
+  }
+
+  private armTemporary(job: CronJob) {
+    if (job.loopId && job.schedule.kind === "interval") {
+      const existing = this.loopTimers.get(job.id);
+      if (existing !== undefined) clearInterval(existing);
+      const ms = job.schedule.intervalMs;
+      if (job.enabled && ms <= MAX_TIMEOUT_MS) {
+        this.loopTimers.set(
+          job.id,
+          setInterval(() => {
+            if (this.temporary.has(job.id)) void this.fire(job.id);
+          }, ms),
+        );
+      } else this.loopTimers.delete(job.id);
+    } else this.replaceTimer(job.id, job.nextRun);
+  }
+
+  private createTemporary(input: CronJobInput, loopId?: string) {
+    const owner = input.createdBy;
+    if (!owner || !this.instances.has(owner))
+      throw new CronStorageError("Temporary jobs require an active interactive session.");
     const now = this.clock.now();
-    const preview: CronJob = {
-      id: "pending",
-      name: input.name ?? "pending",
-      prompt: input.prompt,
-      schedule: input.schedule,
+    const { runImmediately, ...fields } = input;
+    const job: CronJob = {
+      ...fields,
+      id: randomUUID(),
+      loopId,
+      ephemeral: true,
+      createdAt: now,
+      name: input.name || input.prompt.slice(0, 60),
       enabled: true,
       runCount: 0,
-      createdAt: now,
-      ...(input.expiresAt !== undefined ? { expiresAt: input.expiresAt } : {}),
-      ...(input.maxRuns !== undefined ? { maxRuns: input.maxRuns } : {}),
     };
-    const nextAt = this.computeNext(preview, now);
-    const job = await this.store.add(input, nextAt);
-    await this.refresh();
-    this.emit({ kind: "jobs" });
+    job.nextRun = this.computeNext(job, now);
+    if (!job.nextRun && !runImmediately)
+      throw new CronStorageError("No scheduled run before expiration.");
+    this.temporary.set(job.id, job);
+    this.loopLists.delete(owner);
+    this.armTemporary(job);
+    this.armExpiry(job);
     return job;
   }
 
-  /** Patch a job, re-planning its timer when the schedule or enabled flag moved. */
+  private armExpiry(job: CronJob) {
+    clearTimeout(this.expiryTimers.get(job.id));
+    this.expiryTimers.delete(job.id);
+    if (job.expiresAt === undefined) return;
+    const delay = job.expiresAt - this.clock.now();
+    this.expiryTimers.set(
+      job.id,
+      setTimeout(
+        () => {
+          if (delay > MAX_TIMEOUT_MS) {
+            this.armExpiry(job);
+            return;
+          }
+          if (this.removeTemporary(job.id) && job.loopId && job.createdBy)
+            this.instances
+              .get(job.createdBy)
+              ?.notify?.('Loop "' + job.name + '" (ID: ' + job.loopId + ") auto-expired.");
+        },
+        Math.min(MAX_TIMEOUT_MS, Math.max(0, delay)),
+      ),
+    );
+  }
+
+  async addLoop(input: CronJobInput & { createdBy: string }): Promise<CronJob> {
+    const n = (this.loopCounters.get(input.createdBy) ?? 0) + 1;
+    const job = this.createTemporary(
+      {
+        ...input,
+        intervalAnchor: "relative",
+        runImmediately: true,
+        whenBusy: input.whenBusy ?? "defer",
+        expiresAt: this.clock.now() + MAX_AGE_MS,
+      },
+      String(n),
+    );
+    this.loopCounters.set(input.createdBy, n);
+    const result = await this.fire(job.id, undefined, "initial");
+    if (result !== "done") {
+      this.removeTemporary(job.id);
+      throw new CronStorageError("Error: Failed to deliver the initial loop prompt.");
+    }
+    return job;
+  }
+
+  updateTemporary(id: string, patch: CronJobPatch): CronJob {
+    const job = this.temporary.get(id);
+    if (!job) throw new CronStorageError("No temporary job " + id);
+    if (this.running.has(id)) throw new CronStorageError("Job is running.");
+    if (
+      job.loopId &&
+      patch.schedule &&
+      (patch.schedule.kind !== "interval" || patch.schedule.intervalMs < MIN_INTERVAL_MS)
+    )
+      throw new CronStorageError("Loop interval must be at least 10s.");
+    if (job.loopId && patch.intervalAnchor === "aligned")
+      throw new CronStorageError("Loop intervals are relative.");
+    if (patch.maxRuns != null) {
+      validateRunLimit(patch.maxRuns, job.runCount);
+      if (patch.maxRuns === job.runCount) {
+        this.removeTemporary(id);
+        return job;
+      }
+    }
+    const replan =
+      patch.schedule !== undefined ||
+      patch.enabled !== undefined ||
+      patch.intervalAnchor !== undefined;
+    Object.assign(job, patch);
+    if (patch.maxRuns === null) delete job.maxRuns;
+    if (patch.expiresAt === null) delete job.expiresAt;
+    if (patch.gate === null) delete job.gate;
+    if (patch.lastGateHash === null) delete job.lastGateHash;
+    if (patch.lastError === null) delete job.lastError;
+    if (job.whenBusy !== "defer" || !job.enabled) delete job.pending;
+    if (replan) {
+      job.nextRun = job.enabled ? this.computeNext(job, this.clock.now()) : undefined;
+      this.armTemporary(job);
+    }
+    if (patch.expiresAt !== undefined) this.armExpiry(job);
+    this.notifyTemporary(job, true);
+    return job;
+  }
+
+  async settled(sessionId: string) {
+    const instance = this.instances.get(sessionId);
+    if (!instance) return;
+    for (const job of this.cachedJobs()) {
+      if (
+        !job.pending ||
+        !job.enabled ||
+        (job.createdBy ? job.createdBy !== sessionId : this.pickInstance() !== instance)
+      )
+        continue;
+      await this.fire(job.id, job.nextRun, "pending");
+    }
+  }
+
+  async add(input: CronJobInput): Promise<CronJob> {
+    let job: CronJob;
+    if (input.ephemeral) job = this.createTemporary(input);
+    else {
+      const now = this.clock.now();
+      const nextAt = nextRun(input.schedule, now, input.intervalAnchor);
+      if (input.expiresAt !== undefined && nextAt > input.expiresAt && !input.runImmediately)
+        throw new CronStorageError("No scheduled run before expiration.");
+      job = await this.store.add(input, nextAt);
+    }
+    if (input.runImmediately) {
+      await this.fire(job.id, undefined, "initial");
+      return (
+        this.cachedJobs().find((j) => j.id === job.id) ?? {
+          ...job,
+          enabled: false,
+          nextRun: undefined,
+        }
+      );
+    }
+    if (input.ephemeral) this.notifyTemporary(job);
+    else {
+      await this.refresh();
+      this.emit({ kind: "jobs" });
+    }
+    return job;
+  }
+
   async update(id: string, patch: CronJobPatch): Promise<CronJob> {
+    if (this.temporary.has(id)) return this.updateTemporary(id, patch);
     const current = await this.store.get(id);
-    if (!current) throw new CronStorageError(`No cron job with id "${id}".`);
-    // Always re-plan here: the caller may have moved the schedule, re-enabled the
-    // job, or cleared a stuck claim, and the prompt/name edits do not change it.
-    const merged: CronJob = { ...current, ...patch } as CronJob;
+    if (!current) throw new CronStorageError("No cron job with id " + id);
+    const merged = { ...current, ...patch } as CronJob;
     if (patch.expiresAt === null) delete merged.expiresAt;
     if (patch.maxRuns === null) delete merged.maxRuns;
-    if (patch.gate === null) delete merged.gate;
-    if (patch.lastGateHash === null) delete merged.lastGateHash;
-    if (patch.lastError === null) delete merged.lastError;
-    const nextAt = merged.enabled ? this.computeNext(merged, this.clock.now()) : undefined;
-    const updated = await this.store.update(id, { ...patch, nextRun: nextAt ?? null });
+    if (!merged.enabled || merged.whenBusy !== "defer") patch.pending = false;
+    if (
+      patch.schedule ||
+      patch.enabled !== undefined ||
+      patch.intervalAnchor ||
+      patch.expiresAt !== undefined ||
+      patch.maxRuns !== undefined
+    ) {
+      const next = merged.enabled ? this.computeNext(merged, this.clock.now()) : undefined;
+      if (merged.enabled && next === undefined)
+        throw new CronStorageError("No remaining scheduled run.");
+      patch.nextRun = next ?? null;
+    }
+    const updated = await this.store.update(id, patch);
     await this.refresh();
     this.emit({ kind: "jobs" });
     return updated;
   }
 
   async remove(id: string): Promise<boolean> {
+    if (this.temporary.has(id)) return this.removeTemporary(id);
     const scheduled = this.timers.get(id);
     if (scheduled) this.clearTimer(id, scheduled);
     const removed = await this.store.remove(id);
@@ -518,9 +774,7 @@ export class CronHub {
 
   /** Fire a job immediately, bypassing its schedule but not its claim. */
   async fireNow(id: string): Promise<"done" | "skipped" | "gated" | "error"> {
-    const result = await this.fire(id, undefined, true);
-    await this.refresh();
-    return result;
+    return this.fire(id, undefined, "manual");
   }
 
   private emit(event: { kind: "jobs" | "instances"; sessionId?: string }): void {

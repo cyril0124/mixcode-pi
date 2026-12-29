@@ -81,7 +81,7 @@ cd mixcode-pi
   <img src="assets/readme-tsp-agents.gif" alt="MixCode Pi Tern TSP 多标签栏与 Agents 总览页" width="900">
 </p>
 
-在手机宽度视口（Tern 移动端远程连接）下，界面会自动切换为紧凑底栏，点击展开底部 **Status Sheet**，配合触控选择器、侧滑挂件抽屉与全屏 **Draft Editor** 完成输入与操作。内置扩展中已有 6 个（`mpi-ask-user-question`、`mpi-bash`、`mpi-cron`、`mpi-loop`、`mpi-permission`、`mpi-prompt-history`）通过鸭子类型 `renderTsp` 提供原生 TSP 浮层与挂件，其余 Pi 扩展自动回退渲染，无需修改即可使用。
+在手机宽度视口（Tern 移动端远程连接）下，界面会自动切换为紧凑底栏，点击展开底部 **Status Sheet**，配合触控选择器、侧滑挂件抽屉与全屏 **Draft Editor** 完成输入与操作。内置扩展中有 5 个（`mpi-ask-user-question`、`mpi-bash`、`mpi-cron`、`mpi-permission`、`mpi-prompt-history`）通过鸭子类型 `renderTsp` 提供原生 TSP 浮层与挂件，其余 Pi 扩展自动回退渲染，无需修改即可使用。
 
 <p align="center">
   <img src="assets/readme-tsp-mobile.gif" alt="MixCode Pi Tern TSP 手机端 Status Sheet、模型选择器与全屏草稿编辑器" width="360">
@@ -97,13 +97,12 @@ cd mixcode-pi
 - [`mpi-batch-skill`](pi-packages/mpi-batch-skill/README.zh.md)：编写与校验 Batch 脚本的内置技能（`$mpi-batch`、`/skill:mpi-batch`）。
 - [`mpi-codex-relay`](pi-packages/mpi-codex-relay/README.zh.md)：使用本地 Codex 凭据接入中转服务的 Codex 风格端点（`codex-relay` provider）。
 - [`mpi-command-router`](pi-packages/mpi-command-router/README.zh.md)：通过按次注入的 `PATH` 包装器，将指定 Bash 命令路由到自定义脚本或程序。
-- [`mpi-cron`](pi-packages/mpi-cron/README.zh.md)：按目录管理定时提示，附带编辑器停靠挂件（`cron` 工具、`/cron`），支持 Tern TSP 原生管理浮层与挂件。
+- [`mpi-cron`](pi-packages/mpi-cron/README.zh.md)：持久化定时任务（`/cron`、`cron` 工具）与临时循环（`/loop 5m /review`）共用管理浮层和底部挂件，均支持 Tern TSP 原生渲染。
 - [`mpi-ctl`](pi-packages/mpi-ctl/README.zh.md)：`@tab` 补全、隐藏引用上下文、内置 `mpi-ctl` 协作技能（`mpi status` / `mpi ctl`）及 `/copy-session-info`。
 - [`mpi-diff-viewer`](pi-packages/mpi-diff-viewer/README.zh.md)：终端 Diff 查看器，支持行级批注与结构化跟进提示（`/diff`）。
 - [`mpi-fzf`](pi-packages/mpi-fzf/README.zh.md)：用 `/fzf` 在光标处插入文件或目录的相对路径。
 - [`mpi-goal`](pi-packages/mpi-goal/README.zh.md)：长任务目标追踪，支持渐进式工具加载与执行预算。
 - [`mpi-herdr-report`](pi-packages/mpi-herdr-report/README.zh.md)：向 Herdr 窗格上报运行、空闲与阻塞状态（`HERDR_ENV=1`）。
-- [`mpi-loop`](pi-packages/mpi-loop/README.zh.md)：周期性重复调度提示词，支持冲突策略（`/loop 5m /review`），支持 Tern TSP 原生管理浮层与挂件。
 - [`mpi-model-attach`](pi-packages/mpi-model-attach/README.zh.md)：按当前模型增删 Skill 并加载额外扩展（`/model-attach`）。
 - [`mpi-permission`](pi-packages/mpi-permission/README.zh.md)：细粒度 `allow` / `ask` / `deny` 工具调用权限规则（`/permission`），支持 Tern TSP 原生规则管理界面。
 - [`mpi-prompt-history`](pi-packages/mpi-prompt-history/README.zh.md)：提示词历史记录与交互浏览器，正则搜索实时高亮匹配文本（`/prompt-history`，`Ctrl+G` 切换范围），支持 Tern TSP 原生浏览器界面。

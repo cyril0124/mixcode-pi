@@ -1,10 +1,3 @@
-/**
- * mpi-cron: shared types for the job store, scheduler hub, tool, and UI.
- *
- * Jobs live in `<cwd>/<CONFIG_DIR_NAME>/cron/jobs.json` and are claimed at fire time,
- * so an extra tab or a restart never orphans them.
- */
-
 /** How a job's next run time is computed. */
 export type JobSchedule =
   | { kind: "cron"; expr: string; source: string }
@@ -45,7 +38,22 @@ export type CronRunRecord = {
   detail?: string;
 };
 
-export type CronJob = {
+export type BusyPolicy = "followUp" | "skip" | "defer";
+export type IntervalAnchor = "relative" | "aligned";
+
+type SchedulingOptions = {
+  ephemeral?: boolean;
+  whenBusy?: BusyPolicy;
+  intervalAnchor?: IntervalAnchor;
+};
+
+export type CronJob = SchedulingOptions & {
+  displayId?: string;
+  displayName?: string;
+  cleanupEligible?: boolean;
+  minIntervalMs?: number;
+  loopId?: string;
+  pending?: boolean;
   id: string;
   name: string;
   description?: string;
@@ -65,11 +73,6 @@ export type CronJob = {
   /** Token of the run currently in flight; absent when the job is not claimed. */
   claim?: string;
   createdAt: number;
-  /**
-   * Session that created the job. A fired prompt prefers this session, so a job
-   * reports back to the tab it was set up in; a session that has since exited
-   * falls back to the first interactive tab.
-   */
   createdBy?: string;
   /** Absolute epoch ms after which the job stops without being explicitly disabled. */
   expiresAt?: number;
@@ -96,7 +99,8 @@ export type CronJobPatch = Partial<
 };
 
 /** Fields a caller may set when creating a job; the store fills the rest. */
-export interface CronJobInput {
+export interface CronJobInput extends SchedulingOptions {
+  runImmediately?: boolean;
   name?: string;
   description?: string;
   prompt: string;
@@ -122,7 +126,8 @@ export interface CronInstance {
   /** True when the session is idle and a fired prompt can start a turn. */
   isIdle: () => boolean;
   /** Ask the tab to re-render its cron widget. */
-  refresh: () => void;
+  refresh: (inPlace?: boolean) => void;
+  notify?: (message: string) => void;
   /** Name reported by the session runtime, when any. */
   sessionName?: string;
 }

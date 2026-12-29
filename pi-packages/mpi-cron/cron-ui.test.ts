@@ -171,11 +171,66 @@ function makeView(initial: CronJob[], maxHeight = 24, initialJobId?: string) {
 }
 
 describe("CronManagementView", () => {
+  test("filters by state across lifetimes and uses the same five-step editor", () => {
+    const { view } = makeView([
+      job({ id: "uuid", displayId: "2", name: "daily", lastStatus: "error" }),
+      job({ id: "disabled", displayId: "3", name: "weekly", enabled: false }),
+      job({
+        id: "internal",
+        displayId: "1",
+        loopId: "1",
+        ephemeral: true,
+        whenBusy: "defer",
+        pending: true,
+        name: "watch build",
+        prompt: "watch build",
+      }),
+    ]);
+    const screen = () => view.render(100).join("\n");
+    expect(screen()).toContain("[All 3]  Active 2  Paused 1  Failed 1");
+    expect(screen()).toContain("#1 watch build");
+    expect(screen()).toContain("#2 daily");
+    expect(screen()).not.toContain("internal");
+    view.handleInput("l");
+    expect(screen()).toContain("waiting");
+    expect(screen()).toContain("daily");
+    expect(screen()).not.toContain("weekly");
+    view.handleInput("\x1b[C");
+    expect(screen()).toContain("weekly");
+    expect(screen()).not.toContain("daily");
+    view.handleInput("l");
+    expect(screen()).toContain("daily");
+    expect(screen()).not.toContain("watch build");
+    view.handleInput("l");
+    view.handleInput("/");
+    view.handleInput("watch");
+    view.handleInput("\r");
+    view.handleInput("e");
+    expect(screen()).toContain("(1/5)");
+    view.dispose();
+  });
+
+  test("temporary Cron jobs keep Cron editing and cleanup semantics", async () => {
+    const { view, calls } = makeView([
+      job({ id: "temporary", ephemeral: true, enabled: false, name: "release check" }),
+    ]);
+    view.handleInput("l");
+    expect(view.render(80).join("\n")).toContain("No active jobs");
+    view.handleInput("l");
+    view.handleInput("e");
+    expect(view.render(80).join("\n")).toContain("(1/5)");
+    view.handleInput("\x1b");
+    view.handleInput("c");
+    view.handleInput("y");
+    await Bun.sleep(0);
+    expect(calls).toEqual(["cleanup"]);
+  });
+
   test("renders a bordered panel listing the jobs", () => {
     const { view } = makeView([job({ id: "a", name: "daily", nextRun: Date.now() + 60_000 })]);
     const rows = view.render(60);
     expect(rows[0]).toContain("┌");
-    expect(rows[0]).toContain("Cron jobs (1)");
+    expect(rows[0]).toContain("Cron Jobs (1)");
     expect(rows.join("\n")).toContain("daily");
     expect(rows[rows.length - 1]).toContain("┘");
   });
@@ -239,7 +294,7 @@ describe("CronManagementView", () => {
 
     const withPaused = makeView([job({ id: "a", name: "daily", enabled: false })]);
     withPaused.view.handleInput("c");
-    expect(withPaused.view.render(60).join("\n")).toContain("finished jobs");
+    expect(withPaused.view.render(60).join("\n")).toContain("paused jobs");
     expect(withPaused.calls).not.toContain("cleanup");
     withPaused.view.handleInput("n");
     expect(withPaused.calls).not.toContain("cleanup");
@@ -410,6 +465,23 @@ describe("CronWidgetComponent", () => {
     expect(widget.handleMouse(mouse({ type: "click", y: moreRow }))).toEqual({ handled: true });
 
     expect(selected).toEqual(["j1", undefined]);
+  });
+
+  test("wizard keeps a temporary job's last scheduled tick before expiry", async () => {
+    const now = Date.now();
+    const { view, calls } = makeView([
+      job({
+        id: "last",
+        ephemeral: true,
+        intervalAnchor: "relative",
+        schedule: { kind: "interval", intervalMs: 600_000, source: "10m" },
+        nextRun: now + 120_000,
+        expiresAt: now + 240_000,
+      }),
+    ]);
+    for (const key of "e\r\r\r\r\r") view.handleInput(key);
+    await Bun.sleep(0);
+    expect(calls).toContain("update:last");
   });
 
   test("wizard previews next 3 trigger times, captures maxRuns/expiresAt, and e edits a job in place", async () => {

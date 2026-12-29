@@ -46,6 +46,119 @@ const sampleJobs: CronJob[] = [
   },
 ];
 
+describe("shared Loop and Cron native TSP", () => {
+  for (const cols of [40, 120])
+    test(`manages temporary jobs at ${cols} columns without rows fallback`, async () => {
+      const item: CronJob = {
+        ...sampleJobs[0]!,
+        id: "internal",
+        name: "fix-ci",
+        loopId: "1",
+        displayId: "1",
+        minIntervalMs: 10000,
+        ephemeral: true,
+        whenBusy: "defer",
+        pending: true,
+        schedule: { kind: "interval", intervalMs: 300000, source: "5m" },
+        prompt: Array.from({ length: 24 }, (_, i) => `loop-line-${i + 1}`).join("\n"),
+      };
+      const calls: string[] = [];
+      const view = new CronManagementView(
+        mockTheme,
+        () => {},
+        () => calls.push("close"),
+        () => 30,
+        {
+          getJobs: () => [item, ...sampleJobs],
+          add: () => item,
+          update: (id, patch) => {
+            expect(id).toBe(item.id);
+            Object.assign(item, patch);
+            return item;
+          },
+          setEnabled: () => {},
+          fireNow: () => {
+            calls.push("fire");
+          },
+          remove: () => {},
+          cleanup: () => {
+            calls.push("clear");
+            return 1;
+          },
+        },
+      );
+      const tree = () => view.renderTsp({ cols, rows: 36 });
+      function node(id: string) {
+        let found: TspNode | undefined;
+        walk(tree(), (n) => {
+          expect(n.k).not.toBe("rows");
+          if (n.id === `mpi.cron.ov.${id}`) found = n;
+        });
+        expect(found).toBeDefined();
+        return found!;
+      }
+      function click(id: string) {
+        const button = node(id);
+        const act = (button.p?.actions as { click: string }).click;
+        expect(view.handleTspEvent({ ev: "action", id: button.id, act })).toBe(true);
+      }
+      expect(tree().k).toBe("overlay");
+      click("filter.paused");
+      expect(node("table").p?.rows).toHaveLength(1);
+      click("filter.active");
+      expect(node("table").p?.rows).toHaveLength(2);
+      expect(JSON.stringify(node("table"))).toContain("waiting");
+      view.handleTspEvent({ ev: "focus", id: "mpi.cron.ov.search" });
+      for (const ch of "fix") view.handleInput(ch);
+      expect(node("search").p).toMatchObject({ text: "fix", cursor: 3 });
+      expect(calls).toEqual([]);
+      view.handleInput("\x1b");
+      expect(view.getTspFocusId()).toBeNull();
+      expect(view.handleTspEvent({ ev: "activate", id: "mpi.cron.ov.table", item: item.id })).toBe(
+        true,
+      );
+      expect(tree().p?.head).toBe("fix-ci");
+      expect(tree().p?.meta).toBe("#1");
+      expect(JSON.stringify(node("detail.kv"))).toContain("Temporary");
+      click("detail.edit");
+      expect(tree().p?.meta).toBe("Step 1 of 5");
+      click("add.back");
+      expect(node("detail.prompt.head").p?.text).toBe(`Prompt · Lines 1-${cols < 84 ? 10 : 12}/24`);
+      view.handleInput("G");
+      expect(node("detail.prompt.text").p?.text).toContain("loop-line-24");
+      click("detail.mode");
+      await Bun.sleep(0);
+      expect(item.whenBusy).toBe("skip");
+      click("detail.interval");
+      const id = "mpi.cron.ov.add-input";
+      expect(view.getTspFocusId()).toBe(id);
+      view.handleInput("\x7f");
+      view.handleInput("s");
+      expect(node("add-input").p).toMatchObject({ text: "5s", cursor: 2 });
+      view.handleTspEvent({ ev: "edit", id, from: 0, to: 2, text: "10m", cursor: 3 });
+      click("add.next");
+      await Bun.sleep(0);
+      expect(item.schedule.source).toBe("10m");
+      click("detail.prompt-edit");
+      click("add.back");
+      click("detail.limit");
+      view.handleInput("6");
+      click("add.next");
+      await Bun.sleep(0);
+      expect(item.maxRuns).toBe(6);
+      click("back");
+      click("filter.paused");
+      click("cleanup");
+      click("confirm.no");
+      expect(calls).toEqual([]);
+      click("cleanup");
+      click("confirm.yes");
+      await Bun.sleep(0);
+      click("close");
+      expect(calls).toEqual(["clear", "close"]);
+    });
+});
+
 describe("mpi-cron native TSP", () => {
   test("CronWidgetComponent renders section envelope with native table and dispatches clicks", () => {
     let selectedJobId: string | undefined = "unset";

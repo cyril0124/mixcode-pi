@@ -119,6 +119,8 @@ import cronCronWidget from "../pi-packages/mpi-cron/cron-widget.ts" with { type:
 import cronGate from "../pi-packages/mpi-cron/gate.ts" with { type: "text" };
 import cronHub from "../pi-packages/mpi-cron/hub.ts" with { type: "text" };
 import cronIndex from "../pi-packages/mpi-cron/index.ts" with { type: "text" };
+import cronLoopCommand from "../pi-packages/mpi-cron/loop-command.ts" with { type: "text" };
+import cronLoopHelpers from "../pi-packages/mpi-cron/loop-helpers.ts" with { type: "text" };
 import cronPackageJson from "../pi-packages/mpi-cron/package.json" with { type: "text" };
 import cronStorage from "../pi-packages/mpi-cron/storage.ts" with { type: "text" };
 import cronTool from "../pi-packages/mpi-cron/tool.ts" with { type: "text" };
@@ -255,12 +257,6 @@ import herdrReportIndex from "../pi-packages/mpi-herdr-report/index.ts" with { t
 import herdrReportPackageJson from "../pi-packages/mpi-herdr-report/package.json" with {
   type: "text",
 };
-import loopIndex from "../pi-packages/mpi-loop/index.ts" with { type: "text" };
-import loopHelpers from "../pi-packages/mpi-loop/loop-helpers.ts" with { type: "text" };
-import loopManagementView from "../pi-packages/mpi-loop/loop-management-view.ts" with {
-  type: "text",
-};
-import loopPackageJson from "../pi-packages/mpi-loop/package.json" with { type: "text" };
 import modelAttachIndex from "../pi-packages/mpi-model-attach/index.ts" with { type: "text" };
 import modelAttachCore from "../pi-packages/mpi-model-attach/model-attach-core.ts" with {
   type: "text",
@@ -761,14 +757,10 @@ if (!(await tryFastMixcodeCliSubcommand())) {
         "index.ts": herdrReportIndex,
         "package.json": herdrReportPackageJson,
       },
-      "mpi-loop": {
-        "index.ts": loopIndex,
-        "loop-helpers.ts": loopHelpers,
-        "loop-management-view.ts": loopManagementView,
-        "package.json": loopPackageJson,
-      },
       "mpi-cron": {
         "index.ts": cronIndex,
+        "loop-command.ts": cronLoopCommand,
+        "loop-helpers.ts": cronLoopHelpers,
         "cron-engine.ts": cronCronEngine,
         "gate.ts": cronGate,
         "storage.ts": cronStorage,

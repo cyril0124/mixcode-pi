@@ -1,12 +1,3 @@
-/**
- * mpi-cron: the `/cron` management overlay.
- *
- * Keyboard-first, in the shape of the other MixCode management views: arrows and
- * j/k move, Enter opens a job, n starts the create wizard, e edits a job in
- * place, space pauses or resumes, d removes, f fires now, c cleans up finished
- * jobs. Destructive keys ask for `y` first.
- */
-
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import type { Component, TuiMouseEvent, TuiMouseEventResult } from "@earendil-works/pi-tui";
 import {
@@ -29,12 +20,14 @@ import {
   parseSchedule,
 } from "./cron-engine.js";
 import {
+  jobLabel,
   nextCronRefreshMs,
   sortJobs,
   statusGlyph,
   type TspEvent,
   type TspNode,
 } from "./cron-widget.js";
+import { parseIntervalToken, parseMaxRuns } from "./loop-helpers.js";
 import type { CronJob, CronJobInput, CronJobPatch, JobSchedule } from "./types.js";
 
 const TSP_OV_ID = "mpi.cron.ov";
@@ -102,17 +95,48 @@ export interface CronViewActions {
   /** Fire a job now, still honouring the store claim. */
   fireNow: (id: string) => Promise<void> | void;
   remove: (id: string) => Promise<void> | void;
-  /** Delete jobs whose run is finished. */
   cleanup: () => Promise<number> | number;
 }
-
+const FILTERS = ["all", "active", "paused", "failed"] as const;
+type Filter = (typeof FILTERS)[number];
 type ConfirmState = { kind: "remove"; id: string; name: string } | { kind: "cleanup" };
+function questionFor(confirm: ConfirmState): string {
+  if (confirm.kind === "remove") return 'Remove cron job "' + confirm.name + '"?';
+  return "Remove paused jobs eligible for cleanup?";
+}
+function policy(job: CronJob) {
+  return job.whenBusy ?? "followUp";
+}
+function lifetime(job: CronJob) {
+  return job.ephemeral ? "Temporary" : "Persistent";
+}
+
+function nextLabel(job: CronJob, now: number, detailed = false): string {
+  if (job.claim !== undefined) return detailed ? "running now" : "running";
+  if (!job.enabled) return "paused";
+  if (job.pending) return "waiting";
+  if (job.nextRun === undefined) return detailed ? "finished" : "—";
+  const until = formatUntil(job.nextRun, now);
+  return detailed ? `${until} (${new Date(job.nextRun).toLocaleString()})` : until;
+}
+
+function parseJobSchedule(source: string, now: number, job?: CronJob): JobSchedule {
+  if (job && source === job.schedule.source) return job.schedule;
+  if (!job?.minIntervalMs) return parseSchedule(source, now);
+  const intervalMs = parseIntervalToken(source);
+  if (intervalMs === null || !Number.isSafeInteger(intervalMs))
+    throw new Error("Invalid interval. Use 10s, 5m, 1h or 1d.");
+  if (intervalMs < job.minIntervalMs)
+    throw new Error("Interval must be at least " + job.minIntervalMs / 1000 + "s.");
+  return { kind: "interval", intervalMs, source };
+}
 
 /** Steps in the inline create/edit wizard. */
 type WizardStep = "schedule" | "prompt" | "name" | "maxRuns" | "expiresAt";
 
 interface WizardState {
   mode: "add" | "edit";
+  quick?: boolean;
   editJob?: CronJob;
   step: WizardStep;
   input: Input;
@@ -135,6 +159,7 @@ function isRepeatingSchedule(schedule: JobSchedule | undefined): boolean {
 
 export class CronManagementView implements Component {
   private jobs: CronJob[];
+  private filter: Filter;
   private query = "";
   private selectedIndex = 0;
   private mode: "list" | "detail" = "list";
@@ -162,9 +187,10 @@ export class CronManagementView implements Component {
     private actions: CronViewActions,
     initialJobId?: string,
   ) {
+    this.filter = "all";
     this.jobs = sortJobs(actions.getJobs());
     if (initialJobId !== undefined) {
-      const index = this.jobs.findIndex((job) => job.id === initialJobId);
+      const index = this.filteredJobs().findIndex((job) => job.id === initialJobId);
       if (index >= 0) {
         this.selectedIndex = index;
         this.mode = "detail";
@@ -231,11 +257,33 @@ export class CronManagementView implements Component {
     this.selectedIndex = Math.min(this.selectedIndex, Math.max(0, filtered.length - 1));
   }
 
+  private jobsFor(filter: Filter): CronJob[] {
+    switch (filter) {
+      case "all":
+        return this.jobs;
+      case "active":
+        return this.jobs.filter((job) => job.enabled);
+      case "failed":
+        return this.jobs.filter((job) => job.lastStatus === "error");
+      case "paused":
+        return this.jobs.filter((job) => !job.enabled);
+    }
+  }
+
+  private switchFilter(filter: Filter): void {
+    this.filter = filter;
+    this.selectedIndex = 0;
+    this.searchFocused = false;
+    this.confirm = null;
+    this.status = null;
+    this.requestRender();
+  }
+
   private filteredJobs(): CronJob[] {
     return fuzzyFilter(
-      this.jobs,
+      this.jobsFor(this.filter),
       this.query,
-      (job) => `${job.name} ${job.id} ${job.prompt} ${describeSchedule(job.schedule)}`,
+      (job) => `${jobLabel(job)} ${job.id} ${job.prompt} ${describeSchedule(job.schedule)}`,
     );
   }
 
@@ -354,15 +402,13 @@ export class CronManagementView implements Component {
   }
 
   private wizardSteps(state: WizardState, now = Date.now()): WizardStep[] {
+    if (state.quick) return [state.step];
     let schedule = state.parsedSchedule;
     if (state.step === "schedule") {
       const raw = state.input.getValue().trim();
       if (raw) {
         try {
-          schedule =
-            state.mode === "edit" && state.editJob && raw === state.editJob.schedule.source
-              ? state.editJob.schedule
-              : parseSchedule(raw, now);
+          schedule = parseJobSchedule(raw, now, state.editJob);
         } catch {
           schedule = undefined;
         }
@@ -403,9 +449,23 @@ export class CronManagementView implements Component {
     this.requestRender();
   }
 
-  private beginEdit(job: CronJob): void {
+  private beginEdit(job: CronJob, field?: "schedule" | "prompt" | "maxRuns"): void {
     if (!this.actions.update) return;
     this.searchFocused = false;
+    if (field) {
+      const value =
+        field === "schedule" ? job.schedule.source : field === "prompt" ? job.prompt : "";
+      this.adding = {
+        mode: "edit",
+        quick: true,
+        editJob: job,
+        step: field,
+        input: this.makeWizardInput(field, value, "edit"),
+        error: null,
+      };
+      this.requestRender();
+      return;
+    }
     this.confirm = null;
     const initialExpiresAtText = job.expiresAt !== undefined ? formatLocalStamp(job.expiresAt) : "";
     this.adding = {
@@ -464,16 +524,34 @@ export class CronManagementView implements Component {
   private advanceAdd(value: string): void {
     const state = this.adding;
     if (!state) return;
+    if (state.quick && state.editJob) {
+      const job = state.editJob;
+      try {
+        let patch: CronJobPatch;
+        if (state.step === "schedule")
+          patch = { schedule: parseJobSchedule(value, Date.now(), job) };
+        else if (state.step === "prompt") {
+          if (!value) throw new Error("Prompt cannot be empty.");
+          patch = { prompt: value };
+        } else {
+          const maxRuns = parseMaxRuns(value || "unlimited", job.runCount);
+          patch = { maxRuns };
+        }
+        this.adding = null;
+        this.updateJob(job, patch);
+      } catch (error) {
+        state.error = error instanceof Error ? error.message : String(error);
+        this.requestRender();
+      }
+      return;
+    }
     const now = Date.now();
 
     if (state.step === "schedule") {
       if (!value) return;
       let parsed: JobSchedule;
       try {
-        parsed =
-          state.mode === "edit" && state.editJob && value === state.editJob.schedule.source
-            ? state.editJob.schedule
-            : parseSchedule(value, now);
+        parsed = parseJobSchedule(value, now, state.editJob);
       } catch (error) {
         state.error = error instanceof CronParseError ? error.message : String(error);
         this.requestRender();
@@ -564,8 +642,13 @@ export class CronManagementView implements Component {
 
       const schedule = this.resolveWizardSchedule(state, now);
       if (expiresAtMs !== undefined && (state.mode === "add" || state.editJob?.enabled)) {
-        const upcoming = nextRuns(schedule, now, 1, { expiresAt: expiresAtMs });
-        if (upcoming.length === 0) {
+        const target = state.editJob;
+        const keepPlan = target?.ephemeral && target.schedule.source === schedule.source;
+        const next =
+          keepPlan && target.nextRun !== undefined
+            ? target.nextRun
+            : nextRuns(schedule, now, 1, { intervalAnchor: target?.intervalAnchor })[0];
+        if (next === undefined || next > expiresAtMs) {
           state.error = `Job would never fire before ${formatLocalStamp(expiresAtMs)}.`;
           this.requestRender();
           return;
@@ -598,7 +681,7 @@ export class CronManagementView implements Component {
       const target = state.editJob;
       const patch: CronJobPatch = {
         name: state.name || target.name,
-        schedule,
+        ...(schedule.source !== target.schedule.source ? { schedule } : {}),
         prompt: state.prompt!,
         maxRuns: maxRuns ?? null,
         expiresAt: expiresAt ?? null,
@@ -628,12 +711,9 @@ export class CronManagementView implements Component {
     const trimmed = raw.trim();
     if (!trimmed) return null;
     try {
-      const parsed =
-        editJob && trimmed === editJob.schedule.source
-          ? editJob.schedule
-          : parseSchedule(trimmed, now);
+      const parsed = parseJobSchedule(trimmed, now, editJob);
       return {
-        runs: nextRuns(parsed, now, 3),
+        runs: nextRuns(parsed, now, 3, editJob),
         oneShot: parsed.kind === "once" || parsed.kind === "relative",
       };
     } catch (error) {
@@ -689,10 +769,58 @@ export class CronManagementView implements Component {
       void this.run(() => this.actions.remove(confirm.id), `Removing ${confirm.name}…`);
     } else {
       void this.run(async () => {
-        const removed = await this.actions.cleanup();
-        this.status = removed === 0 ? "Nothing to clean up." : `Removed ${removed} job(s).`;
+        await this.actions.cleanup();
       }, "Cleaning up…");
     }
+  }
+
+  private canCleanup(): boolean {
+    return this.jobs.some((job) => !job.enabled && job.cleanupEligible !== false);
+  }
+  private armCleanup(): void {
+    if (this.canCleanup() && !this.busy) {
+      this.confirm = { kind: "cleanup" };
+      this.requestRender();
+    }
+  }
+
+  private updateJob(job: CronJob, patch: CronJobPatch): void {
+    const update = this.actions.update;
+    if (update)
+      void this.run(
+        async () => {
+          await update(job.id, patch);
+        },
+        `Updating ${jobLabel(job)}…`,
+      );
+  }
+
+  private handleJobKey(data: string, job: CronJob): boolean {
+    if (matchesKey(data, "space")) {
+      void this.run(
+        () => this.actions.setEnabled(job.id, !job.enabled),
+        job.enabled ? "Pausing…" : "Resuming…",
+      );
+    } else if (matchesKey(data, "f")) {
+      void this.run(
+        async () => {
+          await this.actions.fireNow(job.id);
+          this.close();
+        },
+        `Firing ${jobLabel(job)}…`,
+      );
+    } else if (matchesKey(data, "d") || matchesKey(data, "x")) {
+      this.confirm = { kind: "remove", id: job.id, name: jobLabel(job) };
+      this.requestRender();
+    } else if (matchesKey(data, "e")) {
+      this.beginEdit(job);
+    } else if (this.mode === "detail" && matchesKey(data, "m")) {
+      const nextPolicy = { defer: "skip", skip: "followUp", followUp: "defer" } as const;
+      this.updateJob(job, { whenBusy: nextPolicy[policy(job)] });
+    } else if (this.mode === "detail" && ["i", "p", "c"].includes(data)) {
+      this.beginEdit(job, data === "i" ? "schedule" : data === "p" ? "prompt" : "maxRuns");
+    } else return false;
+    return true;
   }
 
   private handleListInput(data: string): void {
@@ -773,6 +901,18 @@ export class CronManagementView implements Component {
       this.close();
       return;
     }
+    const left = matchesKey(data, "left") || data === "h";
+    if (left || matchesKey(data, "right") || data === "l") {
+      const index = FILTERS.indexOf(this.filter);
+      this.switchFilter(FILTERS[(index + (left ? -1 : 1) + FILTERS.length) % FILTERS.length]!);
+      return;
+    }
+    if (data === "g" || data === "G" || matchesKey(data, "home") || matchesKey(data, "end")) {
+      this.selectedIndex =
+        data === "g" || matchesKey(data, "home") ? 0 : Math.max(0, this.filteredJobs().length - 1);
+      this.requestRender();
+      return;
+    }
     if (matchesKey(data, "down") || matchesKey(data, "j") || matchesKey(data, "tab")) {
       this.moveSelection(1);
       return;
@@ -786,36 +926,10 @@ export class CronManagementView implements Component {
       if (job) this.openDetail(job.id);
       return;
     }
-    if (matchesKey(data, "space")) {
-      const job = this.selectedJob();
-      if (job) {
-        void this.run(
-          () => this.actions.setEnabled(job.id, !job.enabled),
-          job.enabled ? `Pausing ${job.name}…` : `Resuming ${job.name}…`,
-        );
-      }
-      return;
-    }
-    if (matchesKey(data, "f")) {
-      const job = this.selectedJob();
-      if (job) void this.run(() => this.actions.fireNow(job.id), `Firing ${job.name}…`);
-      return;
-    }
-    if (matchesKey(data, "d")) {
-      const job = this.selectedJob();
-      if (job) {
-        this.confirm = { kind: "remove", id: job.id, name: job.name };
-        this.requestRender();
-      }
-      return;
-    }
+    const selected = this.selectedJob();
+    if (selected && this.handleJobKey(data, selected)) return;
     if (matchesKey(data, "n")) {
       this.beginAdd();
-      return;
-    }
-    if (matchesKey(data, "e")) {
-      const job = this.selectedJob();
-      if (job && this.actions.update) this.beginEdit(job);
       return;
     }
     if (data === "/") {
@@ -825,10 +939,7 @@ export class CronManagementView implements Component {
       return;
     }
     if (matchesKey(data, "c")) {
-      if (this.jobs.some((job) => !job.enabled)) {
-        this.confirm = { kind: "cleanup" };
-        this.requestRender();
-      }
+      this.armCleanup();
       return;
     }
     if (matchesKey(data, "ctrl+u")) {
@@ -854,35 +965,24 @@ export class CronManagementView implements Component {
   }
 
   private handleDetailInput(data: string): void {
-    if (matchesKey(data, "escape") || matchesKey(data, "left") || matchesKey(data, "q")) {
+    const job = this.detailJob();
+    if (matchesKey(data, "q")) {
+      this.close();
+      return;
+    }
+    if (matchesKey(data, "escape") || matchesKey(data, "left")) {
       this.mode = "list";
       this.status = null;
       this.requestRender();
       return;
     }
-    const job = this.detailJob();
-    if (matchesKey(data, "space")) {
-      if (job) {
-        void this.run(
-          () => this.actions.setEnabled(job.id, !job.enabled),
-          job.enabled ? `Pausing ${job.name}…` : `Resuming ${job.name}…`,
-        );
-      }
+    if (job && this.handleJobKey(data, job)) return;
+    if (matchesKey(data, "ctrl+f") || matchesKey(data, "pageDown")) {
+      this.scrollPrompt(this.detailPromptRows);
       return;
     }
-    if (matchesKey(data, "f")) {
-      if (job) void this.run(() => this.actions.fireNow(job.id), `Firing ${job.name}…`);
-      return;
-    }
-    if (matchesKey(data, "e")) {
-      if (job && this.actions.update) this.beginEdit(job);
-      return;
-    }
-    if (matchesKey(data, "d")) {
-      if (job) {
-        this.confirm = { kind: "remove", id: job.id, name: job.name };
-        this.requestRender();
-      }
+    if (matchesKey(data, "ctrl+b") || matchesKey(data, "pageUp")) {
+      this.scrollPrompt(-this.detailPromptRows);
       return;
     }
     if (matchesKey(data, "down") || matchesKey(data, "j")) {
@@ -930,13 +1030,24 @@ export class CronManagementView implements Component {
     const header = bodyRows >= 4 ? this.renderSearch(innerWidth) : [];
     const bodyStartRow = TOP_BORDER_ROWS + header.length;
     const body = this.renderRows(innerWidth, Math.max(0, bodyRows - header.length), bodyStartRow);
-    return this.renderPanel([...header, ...body], footer, width, `Cron jobs (${this.jobs.length})`);
+    const title = "Cron Jobs";
+    return this.renderPanel([...header, ...body], footer, width, `${title} (${this.jobs.length})`);
+  }
+
+  private filterLabel(filter: Filter): string {
+    return `${filter[0]!.toUpperCase()}${filter.slice(1)} ${this.jobsFor(filter).length}`;
   }
 
   private renderSearch(width: number): string[] {
+    const tabs = FILTERS.map((filter) =>
+      filter === this.filter ? `[${this.filterLabel(filter)}]` : this.filterLabel(filter),
+    ).join("  ");
     return [
+      this.theme.fg(
+        "accent",
+        width < visibleWidth(tabs) ? ` ${this.filterLabel(this.filter)}  h/l` : tabs,
+      ),
       this.theme.fg("dim", this.pad(` Filter: ${this.query || "_"}`, width)),
-      this.separator(width),
     ];
   }
 
@@ -950,20 +1061,13 @@ export class CronManagementView implements Component {
     const innerWidth = Math.max(1, width - 2);
     const footer = this.renderFooter(innerWidth, true);
     const bodyRows = this.availableBodyRows(footer.length);
-    const next =
-      job.claim !== undefined
-        ? "running now"
-        : !job.enabled
-          ? "paused"
-          : job.nextRun !== undefined
-            ? `${formatUntil(job.nextRun, now)} (${new Date(job.nextRun).toLocaleString()})`
-            : "finished";
+    const next = nextLabel(job, now);
     const runsSummary = `${job.runCount}${job.maxRuns !== undefined ? `/${job.maxRuns}` : ""}${job.gateSkippedCount ? ` (${job.gateSkippedCount} gated)` : ""}`;
     const metadata: string[] = [
-      ` State: ${job.enabled ? "enabled" : "paused"}`,
-      ` Schedule: ${describeSchedule(job.schedule)}`,
-      ` Next: ${next}`,
-      ` Runs: ${runsSummary}  Last: ${lastRunLabel(job, now)}`,
+      ` Next: ${next}  Runs: ${runsSummary}`,
+      ` Schedule: ${describeSchedule(job.schedule)}  When busy: ${policy(job)}`,
+      ` State: ${job.enabled ? "enabled" : "paused"}  Lifetime: ${lifetime(job)}`,
+      ` Last: ${lastRunLabel(job, now)}`,
       ...(job.expiresAt !== undefined
         ? [
             ` Expires: ${job.expiresAt > now ? formatUntil(job.expiresAt, now) : "expired"} (${formatLocalStamp(job.expiresAt)})`,
@@ -1029,7 +1133,7 @@ export class CronManagementView implements Component {
       ],
       footer,
       width,
-      job.name,
+      jobLabel(job),
     );
   }
 
@@ -1039,12 +1143,20 @@ export class CronManagementView implements Component {
       return [
         this.theme.fg(
           "dim",
-          this.pad(this.query ? " No matching jobs" : " No cron jobs yet", width),
+          this.pad(
+            this.query
+              ? " No matching jobs · Ctrl+U clear"
+              : this.filter === "all"
+                ? " No cron jobs yet"
+                : ` No ${this.filter} jobs`,
+            width,
+          ),
         ),
       ];
     }
-    const perItem = rowBudget >= jobs.length * 3 ? 2 : 1;
-    const maxVisible = Math.max(1, Math.floor(rowBudget / (perItem + 1)));
+    const separate = rowBudget >= jobs.length * 3;
+    const perItem = separate ? 3 : rowBudget >= 2 ? 2 : 1;
+    const maxVisible = Math.max(1, Math.floor(rowBudget / perItem));
     const start = Math.min(
       Math.max(0, this.selectedIndex - maxVisible + 1),
       Math.max(0, jobs.length - maxVisible),
@@ -1055,31 +1167,33 @@ export class CronManagementView implements Component {
       const itemIndex = start + index;
       const selected = itemIndex === this.selectedIndex;
       const { glyph, tone } = statusGlyph(job);
-      const label = `${selected ? "›" : " "} ${glyph} ${job.name}`;
-      const right =
-        job.claim !== undefined
-          ? "running"
-          : job.enabled && job.nextRun !== undefined
-            ? formatUntil(job.nextRun, Date.now())
-            : job.enabled
-              ? "—"
-              : "paused";
+      const summary = `${glyph} ${jobLabel(job)}`;
+      const label = `${selected ? "›" : " "} ${summary}`;
+      const right = nextLabel(job, Date.now());
       const labelWidth = Math.max(4, width - visibleWidth(right) - 2);
-      const nameText = this.theme.fg(tone, truncateToWidth(label, labelWidth, "…"));
+      const nameText = this.theme.fg(tone, this.pad(label, labelWidth));
       const rightWidth = Math.max(0, width - labelWidth - 1);
       const rightText = this.theme.fg(job.enabled ? "accent" : "dim", this.pad(right, rightWidth));
       const top = `${nameText} ${rightText}`;
       this.renderedRowJobIndex[bodyStartRow + rows.length] = itemIndex;
       rows.push(selected ? selectedBg(this.pad(top, width)) : this.pad(top, width));
-      if (perItem === 2) {
+      if (perItem >= 2) {
         const last =
           job.lastRun !== undefined ? `last ${formatSince(job.lastRun, Date.now())}` : "never run";
-        const meta = `    ${describeSchedule(job.schedule)}  ${formatRunCount(job.runCount, job.maxRuns)}  ${last}`;
+        const counts = formatRunCount(job.runCount, job.maxRuns);
+        const fields = [
+          counts,
+          describeSchedule(job.schedule),
+          policy(job),
+          lifetime(job).toLowerCase(),
+          last,
+        ];
+        while (fields.length > 1 && visibleWidth(fields.join(" · ")) + 2 > width) fields.pop();
+        const meta = "  " + fields.join(" · ");
         const line = this.theme.fg("dim", meta);
         this.renderedRowJobIndex[bodyStartRow + rows.length] = itemIndex;
         rows.push(selected ? selectedBg(this.pad(line, width)) : this.pad(line, width));
-        // Blank separator between jobs when there is enough vertical space.
-        rows.push("");
+        if (separate) rows.push("");
       }
     }
     if (jobs.length > maxVisible) {
@@ -1100,7 +1214,7 @@ export class CronManagementView implements Component {
       schedule: "Schedule",
       prompt: "Prompt",
       name: "Name",
-      maxRuns: "Max runs (optional)",
+      maxRuns: "Max runs (blank = unlimited)",
       expiresAt: "Expires at (optional)",
     };
     // Completed fields shown above the separator.
@@ -1185,7 +1299,7 @@ export class CronManagementView implements Component {
 
     const title =
       state.mode === "edit"
-        ? `Edit "${state.editJob?.name ?? "job"}" (${stepIndex + 1}/${steps.length})`
+        ? `Edit "${state.editJob ? jobLabel(state.editJob) : "job"}" (${stepIndex + 1}/${steps.length})`
         : `New cron job (${stepIndex + 1}/${steps.length})`;
 
     return this.renderPanel(
@@ -1209,10 +1323,7 @@ export class CronManagementView implements Component {
       return [this.theme.fg("dim", this.pad(` ${this.status}`, width))];
     }
     if (this.confirm) {
-      const question =
-        this.confirm.kind === "remove"
-          ? `Remove cron job "${this.confirm.name}"?`
-          : "Remove all finished jobs?";
+      const question = questionFor(this.confirm);
       return [
         this.theme.fg("warning", this.pad(` ${question}`, width)),
         this.theme.fg(
@@ -1230,6 +1341,7 @@ export class CronManagementView implements Component {
           width,
           "↑↓/jk select",
           [
+            "h/l filter",
             "n add",
             ...(this.actions.update ? ["e edit"] : []),
             "Enter view",
@@ -1243,14 +1355,13 @@ export class CronManagementView implements Component {
         ),
       ];
     }
+
     return [
       this.fitHints(
         width,
         "↑↓/jk scroll",
         [
-          "^D/U half",
-          "g/G ends",
-          ...(this.actions.update ? ["e edit"] : []),
+          ...(this.actions.update ? ["e edit", "i schedule", "p prompt", "c runs", "m mode"] : []),
           "space pause",
           "f fire",
           "d remove",
@@ -1330,10 +1441,26 @@ export class CronManagementView implements Component {
     const now = Date.now();
     const filtered = this.filteredJobs();
     const selected = filtered[this.selectedIndex];
-    const hasPaused = this.jobs.some((job) => !job.enabled);
+    const canCleanup = this.canCleanup();
     const activeCount = this.jobs.filter((job) => job.enabled).length;
 
-    const bodyNodes: TspNode[] = [];
+    const bodyNodes: TspNode[] = [
+      {
+        id: `${TSP_OV_ID}.filters`,
+        k: "row",
+        p: { gap: "xs", wrap: true },
+        c: FILTERS.map((filter) => ({
+          id: `${TSP_OV_ID}.filter.${filter}`,
+          k: "button",
+          p: {
+            text: this.filterLabel(filter),
+            size: "sm",
+            variant: this.filter === filter ? "primary" : "quiet",
+            actions: { click: `filter-${filter}` },
+          },
+        })),
+      },
+    ];
 
     if (this.jobs.length > 0) {
       bodyNodes.push({
@@ -1352,11 +1479,7 @@ export class CronManagementView implements Component {
     }
 
     if (this.confirm) {
-      const question =
-        this.confirm.kind === "remove"
-          ? `Remove cron job "${this.confirm.name}"?`
-          : "Remove all paused/finished jobs?";
-      bodyNodes.push(this.renderConfirmCardTsp(question));
+      bodyNodes.push(this.renderConfirmCardTsp(questionFor(this.confirm)));
     } else if (this.status) {
       bodyNodes.push({
         id: `${TSP_OV_ID}.status`,
@@ -1365,13 +1488,13 @@ export class CronManagementView implements Component {
       });
     }
 
-    if (this.jobs.length === 0) {
+    if (!this.query && this.jobsFor(this.filter).length === 0) {
       bodyNodes.push({
         id: `${TSP_OV_ID}.empty`,
         k: "empty",
         p: {
           icon: "clock",
-          title: "No cron jobs yet",
+          title: this.filter === "all" ? "No cron jobs yet" : `No ${this.filter} jobs`,
           text: "Schedule recurring or delayed prompts for this session.",
         },
         c: [
@@ -1397,7 +1520,7 @@ export class CronManagementView implements Component {
           frame: true,
           icon: "search",
           title: "No matching jobs",
-          text: `No cron jobs match "${this.query}".`,
+          text: `No jobs match "${this.query}".`,
         },
         c: [
           {
@@ -1435,20 +1558,13 @@ export class CronManagementView implements Component {
                   : job.lastStatus === "error"
                     ? { text: "error", tone: "error" }
                     : { text: "active", tone: "success" };
-            const next =
-              job.claim !== undefined
-                ? "running"
-                : !job.enabled
-                  ? "paused"
-                  : job.nextRun !== undefined
-                    ? formatUntil(job.nextRun, now)
-                    : "—";
+            const next = nextLabel(job, now);
             return {
               id: job.id,
               cells: {
                 state: { badge: stateBadge },
-                name: job.name,
-                schedule: describeSchedule(job.schedule),
+                name: jobLabel(job) + (job.ephemeral ? " · temp" : ""),
+                schedule: `${describeSchedule(job.schedule)} · ${policy(job)}`,
                 next,
                 runs: formatRunCount(job.runCount, job.maxRuns),
               },
@@ -1476,7 +1592,7 @@ export class CronManagementView implements Component {
                 {
                   id: `${TSP_OV_ID}.preview.name`,
                   k: "text",
-                  p: { spans: [{ t: selected.name, s: "strong" }], truncate: "end", grow: 1 },
+                  p: { spans: [{ t: jobLabel(selected), s: "strong" }], truncate: "end", grow: 1 },
                 },
                 {
                   id: `${TSP_OV_ID}.preview.last`,
@@ -1656,7 +1772,7 @@ export class CronManagementView implements Component {
                   } satisfies TspNode,
                 ]
               : [{ id: `${TSP_OV_ID}.foot-sp`, k: "spacer", p: { size: "xs", grow: 1 } }]),
-            ...(hasPaused
+            ...(canCleanup
               ? [
                   {
                     id: `${TSP_OV_ID}.cleanup`,
@@ -1690,18 +1806,11 @@ export class CronManagementView implements Component {
       return this.renderListTsp(isNarrow);
     }
     const now = Date.now();
-    const next =
-      job.claim !== undefined
-        ? "running now"
-        : !job.enabled
-          ? "paused"
-          : job.nextRun !== undefined
-            ? `${formatUntil(job.nextRun, now)} (${new Date(job.nextRun).toLocaleString()})`
-            : "finished";
+    const next = nextLabel(job, now, true);
 
     const bodyNodes: TspNode[] = [];
     if (this.confirm) {
-      bodyNodes.push(this.renderConfirmCardTsp(`Remove cron job "${job.name}"?`));
+      bodyNodes.push(this.renderConfirmCardTsp(questionFor(this.confirm)));
     } else if (this.status) {
       bodyNodes.push({
         id: `${TSP_OV_ID}.status`,
@@ -1725,6 +1834,8 @@ export class CronManagementView implements Component {
                   ? [{ t: "enabled", s: "success strong" }]
                   : [{ t: "paused", s: "muted" }],
           },
+          { k: "Lifetime", v: lifetime(job) },
+          { k: "When busy", v: policy(job) },
           { k: "Schedule", v: [{ t: describeSchedule(job.schedule), s: "code" }] },
           { k: "Next run", v: next },
           {
@@ -1751,7 +1862,24 @@ export class CronManagementView implements Component {
         ],
       },
     });
-
+    if (this.actions.update) {
+      const controls = [
+        ["interval", "Schedule", "i", "edit-interval"],
+        ["prompt-edit", "Prompt", "p", "edit-prompt"],
+        ["limit", "Runs", "c", "edit-limit"],
+        ["mode", `Busy: ${policy(job)}`, "m", "toggle-mode"],
+      ];
+      bodyNodes.push({
+        id: `${TSP_OV_ID}.detail.controls`,
+        k: "row",
+        p: { gap: "xs", wrap: true },
+        c: controls.map(([id, text, key, action]) => ({
+          id: `${TSP_OV_ID}.detail.${id}`,
+          k: "button",
+          p: { text, size: "sm", keys: [key], disabled: this.busy, actions: { click: action } },
+        })),
+      });
+    }
     if (job.lastError) {
       bodyNodes.push({
         id: `${TSP_OV_ID}.detail.error`,
@@ -1865,8 +1993,8 @@ export class CronManagementView implements Component {
         role: "mpi.dlg.sheet",
         ...(isNarrow ? { mark: "narrow" } : {}),
         icon: "clock",
-        head: job.name,
-        meta: job.id,
+        head: job.displayName ?? job.name,
+        meta: job.displayId ? `#${job.displayId}` : undefined,
         end: TSP_CLOSE_ID,
         foot: TSP_FOOT_ID,
         actions: { outside: "close" },
@@ -1926,7 +2054,7 @@ export class CronManagementView implements Component {
               id: `${TSP_OV_ID}.detail.fire`,
               k: "button",
               p: {
-                text: "Fire Now",
+                text: isNarrow ? "Fire" : "Fire Now",
                 icon: "play",
                 variant: "primary",
                 keys: ["f"],
@@ -1938,7 +2066,7 @@ export class CronManagementView implements Component {
               id: `${TSP_OV_ID}.detail.remove`,
               k: "button",
               p: {
-                text: "Remove",
+                ...(isNarrow ? { aria: "Remove job", title: "Remove job" } : { text: "Remove" }),
                 icon: "trash",
                 variant: "danger",
                 keys: ["d"],
@@ -2102,7 +2230,10 @@ export class CronManagementView implements Component {
         role: "mpi.dlg.sheet",
         ...(isNarrow ? { mark: "narrow" } : {}),
         icon: state.mode === "edit" ? "clock" : "plus",
-        head: state.mode === "edit" ? `Edit "${state.editJob?.name ?? "Job"}"` : "New Cron Job",
+        head:
+          state.mode === "edit"
+            ? `Edit "${state.editJob ? jobLabel(state.editJob) : "Job"}"`
+            : "New Cron Job",
         meta: `Step ${stepIndex + 1} of ${steps.length}`,
         end: TSP_CLOSE_ID,
         foot: TSP_FOOT_ID,
@@ -2297,6 +2428,11 @@ export class CronManagementView implements Component {
 
     if (event.ev === "action" && typeof event.act === "string") {
       const activeJob = this.mode === "detail" ? this.detailJob() : this.selectedJob();
+      const filter = FILTERS.find((value) => event.act === `filter-${value}`);
+      if (filter) {
+        this.switchFilter(filter);
+        return true;
+      }
       switch (event.act) {
         case "clear-filter": {
           this.query = "";
@@ -2338,33 +2474,27 @@ export class CronManagementView implements Component {
           this.requestRender();
           return true;
         }
-        case "toggle-enabled": {
-          if (activeJob) {
-            void this.run(
-              () => this.actions.setEnabled(activeJob.id, !activeJob.enabled),
-              activeJob.enabled ? `Pausing ${activeJob.name}…` : `Resuming ${activeJob.name}…`,
-            );
-          }
-          return true;
-        }
-        case "fire": {
-          if (activeJob) {
-            void this.run(() => this.actions.fireNow(activeJob.id), `Firing ${activeJob.name}…`);
-          }
-          return true;
-        }
-        case "remove-arm": {
-          if (!this.busy && activeJob) {
-            this.confirm = { kind: "remove", id: activeJob.id, name: activeJob.name };
-            this.requestRender();
-          }
+        case "toggle-enabled":
+        case "fire":
+        case "remove-arm":
+        case "edit-interval":
+        case "edit-prompt":
+        case "edit-limit":
+        case "toggle-mode": {
+          const keys = {
+            "toggle-enabled": " ",
+            fire: "f",
+            "remove-arm": "d",
+            "edit-interval": "i",
+            "edit-prompt": "p",
+            "edit-limit": "c",
+            "toggle-mode": "m",
+          };
+          if (activeJob) this.handleJobKey(keys[event.act], activeJob);
           return true;
         }
         case "cleanup-arm": {
-          if (!this.busy && this.jobs.some((job) => !job.enabled)) {
-            this.confirm = { kind: "cleanup" };
-            this.requestRender();
-          }
+          this.armCleanup();
           return true;
         }
         case "confirm-cancel": {
@@ -2373,17 +2503,7 @@ export class CronManagementView implements Component {
           return true;
         }
         case "confirm-yes": {
-          if (this.busy) return true;
-          const confirm = this.confirm;
-          this.confirm = null;
-          if (confirm?.kind === "remove") {
-            void this.run(() => this.actions.remove(confirm.id), `Removing ${confirm.name}…`);
-          } else if (confirm?.kind === "cleanup") {
-            void this.run(async () => {
-              const removed = await this.actions.cleanup();
-              this.status = removed === 0 ? "Nothing to clean up." : `Removed ${removed} job(s).`;
-            }, "Cleaning up…");
-          }
+          if (!this.busy) this.handleConfirmInput("y");
           return true;
         }
         case "close": {

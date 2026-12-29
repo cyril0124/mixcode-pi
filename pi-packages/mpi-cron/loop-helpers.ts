@@ -1,5 +1,3 @@
-/** Shared pure helpers for mpi-loop command parsing and display. */
-
 /** Timer-tick conflict policy for an active loop. */
 export type LoopConflictMode = "skip" | "defer";
 
@@ -113,6 +111,7 @@ export function parseArgs(input: string): ParseResult | null {
       if (/^--max-runs(?:\s|$)/.test(remaining)) {
         throw new LoopInputError("Error: --max-runs may only be specified once.");
       }
+      if (/^--(?:\s|$)/.test(remaining)) remaining = remaining.slice(2).trim();
     }
   }
 

@@ -31,7 +31,7 @@ Background scans and prompt writes capture the originating session's identity be
 
 A rebuild processes one session file at a time and retains only user-prompt candidates and index metadata between files. Retained strings are copied out of the file's backing storage. Parsing yields to the event loop between JSONL rows after roughly 10 ms of work; parsing an individual row remains synchronous. The 30-day cutoff is evaluated once after the scan. Both recording and backfill trim history with a linear UTF-8 byte count, preserving complete newest rows within the configured budget. Backfill serializes only the rows that survive trimming.
 
-Pi dispatches registered extension commands before it emits `input`, so this package never sees them as input. A command whose arguments are a reusable prompt can emit `mpi:prompt-history:record` on its own tab's `pi.events` bus. Payloads without a string `text` field are ignored. `/loop` in `mpi-loop` emits it when it creates a loop. Pure Pi has no listener, so the emit does nothing there.
+Pi dispatches registered extension commands before it emits `input`, so this package never sees them as input. A command whose arguments are a reusable prompt can emit `mpi:prompt-history:record` on its own tab's `pi.events` bus. Payloads without a string `text` field are ignored. `/loop` in `mpi-cron` emits it when it creates a loop. Pure Pi has no listener, so the emit does nothing there.
 
 The pointer block contains paths only, never history content. Pi persists it with the structured prompt, so later extension contributions remain effective and unchanged pointers do not produce repeated prompt updates.
 
