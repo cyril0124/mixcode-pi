@@ -149,9 +149,13 @@ export async function inspectWorkerWorkspaceSafety(options: {
 
   try {
     const status = await runGit(options.workdir, ["status", "--porcelain", "--untracked-files=all"]);
-    if (status) {
-      dirtyFiles = status.split("\n").filter(Boolean).length;
-      reasons.push(`${dirtyFiles} uncommitted change(s)`);
+    const changes = status.split("\n").filter(Boolean);
+    dirtyFiles = changes.length;
+    if (dirtyFiles > 0) {
+      const preview = changes.slice(0, 3);
+      const remaining = dirtyFiles - preview.length;
+      const suffix = remaining > 0 ? ` (+${remaining} more)` : "";
+      reasons.push(`${dirtyFiles} uncommitted change(s): ${preview.join(", ")}${suffix}`);
     }
   } catch (error) {
     reasons.push(`Unable to verify working tree: ${String(error)}`);
@@ -358,10 +362,12 @@ export async function mergeWorkerWorkspace(options: {
   }
 
   const mergeHeadPath = await runGit(options.rootCwd, ["rev-parse", "--git-path", "MERGE_HEAD"]);
-  const pendingMerge = await fs.stat(path.resolve(options.rootCwd, mergeHeadPath)).catch((error) => {
-    if (error.code !== "ENOENT") throw error;
-    return undefined;
-  });
+  const pendingMerge = await fs
+    .stat(path.resolve(options.rootCwd, mergeHeadPath))
+    .catch((error) => {
+      if (error.code !== "ENOENT") throw error;
+      return undefined;
+    });
   if (pendingMerge) throw new Error("Refusing to merge while another merge is in progress.");
 
   const rootDirty = filterNonSwarmStatusLines(

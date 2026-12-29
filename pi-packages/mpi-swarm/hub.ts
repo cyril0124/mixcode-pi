@@ -252,6 +252,7 @@ export class SwarmHub {
   private readonly listeners = new Set<() => void>();
   private readonly inProcessWorkers = new Map<string, InProcessWorkerHandle>();
   private readonly recentWakeTimestamps = new Map<string, number[]>();
+  private readonly killingMembers = new Set<string>();
   private readonly alertedHealthByMember = new Map<string, SwarmWatchdogAlertKind>();
   private readonly silentFinishNotifiedDispatch = new Map<string, number>();
   private readonly appliedTabColors = new Map<string, string>();
@@ -699,6 +700,7 @@ export class SwarmHub {
 
     for (const member of swarm.members) {
       const key = `${swarm.id}:${member.name}`;
+      if (this.killingMembers.has(key)) continue;
       if (member.status === "killed") {
         this.alertedHealthByMember.delete(key);
         this.silentFinishNotifiedDispatch.delete(key);
@@ -1358,55 +1360,65 @@ export class SwarmHub {
 
     const killed: string[] = [];
     for (const worker of candidates) {
-      if (worker.runtimeKind === "multi-tab" && worker.sessionId && this.transport.isAvailable()) {
-        if (options?.force && worker.status === "working" && this.transport.interruptTab) {
-          try {
-            await this.transport.interruptTab(worker.sessionId);
-          } catch {
-            // Best-effort soft interrupt before closing a stuck worker tab.
-          }
-        }
-        try {
-          await this.transport.closeTab(worker.sessionId);
-        } catch (error) {
-          const snapshot = this.transport.readSnapshot();
-          if (!snapshot || snapshot.tabs.some((tab) => tab.sessionId === worker.sessionId)) {
-            throw error;
-          }
-        }
-      } else {
-        const key = `${resolved.swarm.id}:${worker.name}`;
-        const handle = this.inProcessWorkers.get(key);
-        if (handle) {
-          if (options?.force && handle.busy) {
+      const key = `${resolved.swarm.id}:${worker.name}`;
+      if (this.killingMembers.has(key)) throw new Error(`Already closing worker "${worker.name}".`);
+      this.killingMembers.add(key);
+      try {
+        if (
+          worker.runtimeKind === "multi-tab" &&
+          worker.sessionId &&
+          this.transport.isAvailable()
+        ) {
+          if (options?.force && worker.status === "working" && this.transport.interruptTab) {
             try {
-              await handle.session.abort();
+              await this.transport.interruptTab(worker.sessionId);
             } catch {
-              // Ignore abort errors during teardown.
+              // Best-effort soft interrupt before closing a stuck worker tab.
             }
           }
-          handle.session.dispose();
-          this.inProcessWorkers.delete(key);
+          try {
+            await this.transport.closeTab(worker.sessionId);
+          } catch (error) {
+            const snapshot = this.transport.readSnapshot();
+            if (!snapshot || snapshot.tabs.some((tab) => tab.sessionId === worker.sessionId)) {
+              throw error;
+            }
+          }
+        } else {
+          const handle = this.inProcessWorkers.get(key);
+          if (handle) {
+            if (options?.force && handle.busy) {
+              try {
+                await handle.session.abort();
+              } catch {
+                // Ignore abort errors during teardown.
+              }
+            }
+            handle.session.dispose();
+            this.inProcessWorkers.delete(key);
+          }
         }
+        this.alertedHealthByMember.delete(key);
+        this.silentFinishNotifiedDispatch.delete(key);
+        if (worker.sessionId) {
+          this.store.unregisterSession(worker.sessionId);
+        }
+        await cleanupWorkerWorkspace({
+          rootCwd: this.rootCwd,
+          workdir: worker.workdir,
+          mode: worker.workspace,
+          branch: worker.branch,
+          force: options?.force,
+        });
+        this.store.upsertMember(resolved.swarm.id, {
+          ...worker,
+          status: "killed",
+          updatedAt: Date.now(),
+        });
+        killed.push(worker.name);
+      } finally {
+        this.killingMembers.delete(key);
       }
-      this.alertedHealthByMember.delete(`${resolved.swarm.id}:${worker.name}`);
-      this.silentFinishNotifiedDispatch.delete(`${resolved.swarm.id}:${worker.name}`);
-      if (worker.sessionId) {
-        this.store.unregisterSession(worker.sessionId);
-      }
-      await cleanupWorkerWorkspace({
-        rootCwd: this.rootCwd,
-        workdir: worker.workdir,
-        mode: worker.workspace,
-        branch: worker.branch,
-        force: options?.force,
-      });
-      this.store.upsertMember(resolved.swarm.id, {
-        ...worker,
-        status: "killed",
-        updatedAt: Date.now(),
-      });
-      killed.push(worker.name);
     }
 
     this.store.appendMessage(resolved.swarm.id, {

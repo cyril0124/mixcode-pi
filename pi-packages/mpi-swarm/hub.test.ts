@@ -292,11 +292,40 @@ describe("mpi-swarm store & hub", () => {
     expect(hub.resolveActor(newId)?.memberName).toBe("all-");
   });
 
+  test("watchdog ignores intentional tab removal during kill all and recovers after a failed close", async () => {
+    const transport = new FakeMultiTabTransport();
+    const hub = new SwarmHub(repoDir, { transport });
+    const actor = { sessionId: "sess-coord", cwd: repoDir, availableModels: sampleModels };
+    const { added, state } = await hub.addWorkers(actor, {
+      name: "dev",
+      n: 2,
+      brief: "Review changes",
+      workspace: "share",
+    });
+    const closeTab = transport.closeTab.bind(transport);
+    const second = added[1]!.sessionId!;
+    const alerts: string[] = [];
+    transport.closeTab = async (sessionId) => {
+      if (sessionId === second) throw new Error("Tab busy");
+      await closeTab(sessionId);
+      alerts.push(...hub.runWatchdogCheck(state.id).map((alert) => alert.kind));
+    };
+    await expect(hub.killWorker(actor, "all")).rejects.toThrow(/Tab busy/);
+    expect(alerts).toEqual([]);
+    await closeTab(second);
+    expect(hub.runWatchdogCheck(state.id).map((alert) => alert.kind)).toEqual(["stopped"]);
+    expect(hub.runWatchdogCheck(state.id)).toEqual([]);
+  });
+
   test("worker close and failed tab shutdown preserve live membership and workspace", async () => {
     const transport = new FakeMultiTabTransport();
     const hub = new SwarmHub(repoDir, { transport });
     const actor = { sessionId: "sess-coord", cwd: repoDir, availableModels: sampleModels };
-    const { added } = await hub.addWorkers(actor, { name: "dev", brief: "Edit", workspace: "share" });
+    const { added } = await hub.addWorkers(actor, {
+      name: "dev",
+      brief: "Edit",
+      workspace: "share",
+    });
     const worker = added[0]!;
     const child = { ...actor, sessionId: worker.sessionId!, cwd: worker.workdir };
     await expect(hub.killWorker(child, "all", { closeSwarm: true })).rejects.toThrow(/coordinator/);
@@ -306,6 +335,31 @@ describe("mpi-swarm store & hub", () => {
     await expect(hub.killWorker(actor, "all")).rejects.toThrow(/Tab busy/);
     expect(hub.resolveActor(child.sessionId)?.memberName).toBe("dev");
     expect(fs.existsSync(worker.workdir)).toBe(true);
+  });
+
+  test("kill all lists up to three blocking changes without closing the worker", async () => {
+    const transport = new FakeMultiTabTransport();
+    const hub = new SwarmHub(repoDir, { transport });
+    const actor = { sessionId: "sess-coord", cwd: repoDir, availableModels: sampleModels };
+    const { added } = await hub.addWorkers(actor, {
+      name: "coder",
+      brief: "Review the code",
+      workspace: "share",
+    });
+    const worker = added[0]!;
+    const dir = path.join(worker.workdir, ".drafts");
+    fs.mkdirSync(dir, { recursive: true });
+    const files = ["a.txt", "b.txt", "c.txt", "d.txt"].map((name) => path.join(dir, name));
+    for (const file of files) fs.writeFileSync(file, "unfinished work");
+    execFileSync("git", ["add", files[0]!], { cwd: worker.workdir });
+    await expect(hub.killWorker(actor, "all")).rejects.toThrow(
+      "4 uncommitted change(s): A  .drafts/a.txt, ?? .drafts/b.txt, ?? .drafts/c.txt (+1 more)",
+    );
+    expect(transport.tabs.some((tab) => tab.sessionId === worker.sessionId)).toBe(true);
+    execFileSync("git", ["restore", "--staged", files[0]!], { cwd: worker.workdir });
+    for (const file of files) fs.unlinkSync(file);
+    expect((await hub.killWorker(actor, "all")).closed).toBe(true);
+    expect(transport.tabs.map((tab) => tab.sessionId)).toEqual(["sess-coord"]);
   });
 
   test("kill refuses uncommitted/unmerged changes unless force=true, and kill all closes the swarm", async () => {
@@ -929,7 +983,8 @@ describe("mpi-swarm store & hub", () => {
     execFileSync("git", ["add", "README.md"], { cwd: repoDir });
     execFileSync("git", ["commit", "-q", "-m", "root readme"], { cwd: repoDir });
 
-    const git = (...args: string[]) => execFileSync("git", args, { cwd: repoDir, encoding: "utf8" }).trim();
+    const git = (...args: string[]) =>
+      execFileSync("git", args, { cwd: repoDir, encoding: "utf8" }).trim();
     git("switch", "-qc", "pending");
     git("commit", "-qm", "pending", "--allow-empty");
     git("switch", "-q", "main");
