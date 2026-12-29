@@ -6,13 +6,13 @@ import { registerProcessTool } from "./extensions/processes/tools/index.js";
 interface Node {
   id: string;
   k: string;
-  p?: { text?: string };
+  p?: { text?: string; actions?: { click?: string }; spans?: { t: string; s?: string }[] };
   c?: Node[];
 }
 interface View {
   render(width: number): string[];
   renderTsp(context: { cols: number; rows: number }): Node;
-  handleTspEvent(event: { id: string; ev: string }): boolean;
+  handleTspEvent(event: { id: string; ev: string; act?: string }): boolean;
   getTspFocusId(): string;
 }
 type Renderer = (...args: unknown[]) => View;
@@ -56,7 +56,10 @@ function inspect(view: View) {
   expect(new Set(nodes.map((n) => n.id)).size).toBe(nodes.length);
   expect(nodes.some((n) => n.k === "rows")).toBe(false);
   expect(JSON.stringify(tree)).not.toMatch(/hidden|\\u001b/);
-  return { nodes, text: nodes.map((n) => n.p?.text).join("\n") };
+  return {
+    nodes,
+    text: nodes.map((n) => n.p?.text ?? n.p?.spans?.map((span) => span.t).join("")).join("\n"),
+  };
 }
 
 function result(details: unknown, expanded = false, text = "") {
@@ -127,6 +130,39 @@ test("output keeps a two-line preview and expands to sanitized logs without tool
   expect(full.text).not.toContain("polling");
 });
 
+test("Tern keeps the outcome color separate from wake-up attention and shows the exit code", () => {
+  const render = messages.get("pi-processes:notification")!;
+  for (const [kind, tone] of [
+    ["success", "success"],
+    ["failure", "error"],
+    ["crash", "error"],
+    ["killed", "warning"],
+    ["log_match", "accent"],
+  ]) {
+    const details = {
+      kind,
+      processId: "proc_build",
+      processName: unsafe,
+      attention: "turn",
+      status: "exited",
+      exitCode: kind === "success" ? 0 : 1,
+      ...(kind === "log_match"
+        ? { logMatch: { line: unsafe, stream: "stdout", pattern: "ready", mode: "literal" } }
+        : {}),
+    };
+    const view = render({ details }, { expanded: false }, theme);
+    const summary = inspect(view).nodes.find((n) => n.id === "summary")?.p?.spans;
+    expect(summary).toContainEqual({ t: "worker", s: "strong" });
+    expect(summary?.at(-1)?.s).toBe(tone);
+    expect(view.handleTspEvent({ id: "toggle", ev: "action", act: "toggle" })).toBe(true);
+    const expanded = inspect(view);
+    expect(expanded.text).toContain("proc_build");
+    if (kind === "success") expect(expanded.text).toContain("exit: 0");
+    expect(view.handleTspEvent({ id: "toggle", ev: "action", act: "toggle" })).toBe(true);
+    expect(inspect(view).text).not.toContain("proc_build");
+  }
+});
+
 test("current, legacy and stopped messages share expansion with the TUI", () => {
   for (const type of [
     "pi-processes:notification",
@@ -147,11 +183,17 @@ test("current, legacy and stopped messages share expansion with the TUI", () => 
     const detail = stopped ? "run tests" : "ready";
     expect(inspect(view).text).not.toContain(detail);
     const id = view.getTspFocusId();
-    expect(inspect(view).nodes.some((n) => n.id === id && n.k === "button")).toBe(true);
-    expect(view.handleTspEvent({ id, ev: "click" })).toBe(true);
+    const button = inspect(view).nodes.find((n) => n.id === id && n.k === "button");
+    expect(button?.p?.text).toBe("Expand");
+    const act = button?.p?.actions?.click;
+    expect(act).toBe("toggle");
+    expect(view.handleTspEvent({ id, ev: "action", act: "unknown" })).toBe(false);
+    expect(view.handleTspEvent({ id: "summary", ev: "action", act })).toBe(false);
+    expect(view.handleTspEvent({ id, ev: "action", act })).toBe(true);
     expect(inspect(view).text).toContain(detail);
     expect(view.render(100).join(" ")).toContain(detail);
-    expect(view.handleTspEvent({ id, ev: "click" })).toBe(true);
+    expect(inspect(view).text).toContain("Collapse");
+    expect(view.handleTspEvent({ id, ev: "action", act })).toBe(true);
     expect(inspect(view).text).not.toContain(detail);
   }
 });

@@ -53,11 +53,17 @@ class StoppedNoticeComponent extends ExpandableMessage {
   }
 
   protected summaryNode(): TspNode {
-    return textNode(
-      "summary",
-      "[processes] " + summaryText(this.details.processes.length),
-      "muted",
-    );
+    return {
+      id: "summary",
+      k: "text",
+      p: {
+        wrap: "word",
+        spans: [
+          { t: "[processes] ", s: "accent" },
+          { t: summaryText(this.details.processes.length), s: "warning" },
+        ],
+      },
+    };
   }
 
   protected detailNodes(): TspNode[] {

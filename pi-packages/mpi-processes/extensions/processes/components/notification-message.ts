@@ -6,10 +6,10 @@ import {
   type TuiMouseEvent,
   type TuiMouseEventResult,
 } from "@earendil-works/pi-tui";
-import { truncateForDisplay } from "../../shared/display-text.js";
+import { plainTextForDisplay, truncateForDisplay } from "../../shared/display-text.js";
 import type { ProcessNotificationDetails } from "../notifications/types.js";
 import { formatPatternForDisplay, quoteFilter } from "../tools/components/index.js";
-import { type TspNode, textNode } from "../tools/components/tool-layout.js";
+import type { TspNode } from "../tools/components/tool-layout.js";
 
 export function renderProcessNotificationMessage(
   message: { details?: ProcessNotificationDetails },
@@ -74,8 +74,9 @@ export abstract class ExpandableMessage extends Container {
     return "toggle";
   }
 
-  handleTspEvent(event: { id: string; ev: string }): boolean {
-    if (event.id !== this.getTspFocusId() || event.ev !== "click") return false;
+  handleTspEvent(event: { id?: string; ev: string; act?: string }): boolean {
+    if (event.id !== this.getTspFocusId() || event.ev !== "action" || event.act !== "toggle")
+      return false;
     this.setExpanded(!this.expanded);
     return true;
   }
@@ -84,7 +85,7 @@ export abstract class ExpandableMessage extends Container {
 class ProcessNotificationComponent extends ExpandableMessage {
   constructor(
     private readonly details: ProcessNotificationDetails,
-    private readonly theme: Theme,
+    theme: Theme,
     outputPad: number,
     expanded: boolean,
   ) {
@@ -99,15 +100,37 @@ class ProcessNotificationComponent extends ExpandableMessage {
   }
 
   protected summaryNode(): TspNode {
-    return textNode(
-      "summary",
-      formatSummary(this.details, this.theme),
-      this.details.attention === "turn" ? "warning" : "muted",
-    );
+    const { attention, processName, kind } = this.details;
+    return {
+      id: "summary",
+      k: "text",
+      p: {
+        wrap: "word",
+        spans: [
+          { t: "[process] ", s: "accent" },
+          attention === "turn" ? { t: "alerted ", s: "warning" } : { t: "info ", s: "muted" },
+          { t: plainTextForDisplay(truncateForDisplay(processName, 60)), s: "strong" },
+          { t: " " + plainTextForDisplay(summaryVerb(this.details)), s: outcomeTone(kind) },
+        ],
+      },
+    };
   }
 
   protected detailNodes(): TspNode[] {
-    return detailRows(this.details).map(([label, value]) => textNode(label, label + ": " + value));
+    return detailRows(this.details).map(([label, value]) => ({
+      id: label,
+      k: "text",
+      p: {
+        wrap: "word",
+        spans: [
+          { t: label + ": ", s: "muted" },
+          {
+            t: plainTextForDisplay(value),
+            s: label === "exit" ? outcomeTone(this.details.kind) : "mono",
+          },
+        ],
+      },
+    }));
   }
 }
 
@@ -134,17 +157,12 @@ function formatSummary(details: ProcessNotificationDetails, theme: Theme): strin
     details.attention === "turn" ? theme.fg("warning", "alerted") : theme.fg("dim", "info");
   const name = theme.bold(`\`${truncateForDisplay(details.processName, 60)}\``);
 
-  if (details.logMatch) {
-    const line = truncateForDisplay(details.logMatch.line, 160);
-    return `${prefix} ${attention} ${name} ${attentionText(details, `matched ${details.logMatch.stream}: ${line}`, theme)}`;
-  }
-
-  if (details.kind === "killed" && details.signal) {
-    const number = details.signal.number === null ? "" : ` (${details.signal.number})`;
-    return `${prefix} ${attention} ${name} killed by ${details.signal.name}${number}`;
-  }
-
-  const severity = colorKind(details.kind, theme, summaryVerb(details));
+  const outcome = summaryVerb(details);
+  const severity = details.logMatch
+    ? attentionText(details, outcome, theme)
+    : details.kind === "killed" && details.signal
+      ? outcome
+      : theme.fg(outcomeTone(details.kind), outcome);
   return `${prefix} ${attention} ${name} ${severity}`;
 }
 
@@ -194,6 +212,14 @@ function attentionText(details: ProcessNotificationDetails, text: string, theme:
 }
 
 function summaryVerb(details: ProcessNotificationDetails): string {
+  if (details.logMatch) {
+    const line = truncateForDisplay(details.logMatch.line, 160);
+    return `matched ${details.logMatch.stream}: ${line}`;
+  }
+  if (details.kind === "killed" && details.signal) {
+    const number = details.signal.number === null ? "" : ` (${details.signal.number})`;
+    return `killed by ${details.signal.name}${number}`;
+  }
   if (details.summary) {
     const prefix = `Process "${details.processName}" `;
     return details.summary.startsWith(prefix)
@@ -218,17 +244,17 @@ function summaryVerb(details: ProcessNotificationDetails): string {
   }
 }
 
-function colorKind(kind: ProcessNotificationDetails["kind"], theme: Theme, text: string): string {
+function outcomeTone(kind: ProcessNotificationDetails["kind"]) {
   switch (kind) {
     case "success":
-      return theme.fg("success", text);
+      return "success";
     case "killed":
-      return theme.fg("warning", text);
+      return "warning";
     case "failure":
     case "crash":
-      return theme.fg("error", text);
+      return "error";
     case "log_match":
     case "log_match_suppressed":
-      return theme.fg("accent", text);
+      return "accent";
   }
 }
