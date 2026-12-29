@@ -39,7 +39,7 @@ const swarmToolSchema = Type.Object({
   name: Type.Optional(
     Type.String({
       description:
-        "Worker roster name for add/model/peek/diff/merge/interrupt/kill (lowercase [a-z0-9_-], up to 24 chars; base name when n or tasks is set; 'all' for model/interrupt/kill; or 'coordinator' for peek).",
+        "Worker roster name for add/model/peek/diff/merge/interrupt/kill (lowercase [a-z0-9_-], up to 24 chars; base name when n or tasks is set; 'all' for model/interrupt; specific worker or group for kill; or 'coordinator' for peek).",
     }),
   ),
   brief: Type.Optional(
@@ -286,7 +286,7 @@ export function createSwarmTool(options: {
     label: "Swarm",
     defaultActive: false,
     description:
-      'Coordinate a multi-agent swarm on a shared message board backed by MixCode multi-tab (or in-process sessions on pure Pi). While a swarm is active, proactively delegate bounded subtasks to 2-4 specialized workers with `add` (use `workspace: "share"` for parallel edits), check progress with `status`/`peek`, land isolated branches with `diff`/`merge`, and steer or clean up with `model`/`interrupt`/`kill`/`title`. Waiting workers cost zero tokens until woken via `swarm_post`.',
+      'Coordinate a multi-agent swarm on a shared message board backed by MixCode multi-tab (or in-process sessions on pure Pi). While a swarm is active, proactively delegate bounded subtasks to 2-4 specialized workers with `add` (use `workspace: "share"` for parallel edits), check progress with `status`/`peek`, land isolated branches with `diff`/`merge`, and steer with `model`/`interrupt`/`title`. Keep workers in `waiting` after finishing a round (0 tokens until woken via `swarm_post`); do NOT auto-`kill` workers on completion (use `kill` only for a specific broken/obsolete worker; closing the whole swarm via `/swarm close` is user-controlled).',
     parameters: swarmToolSchema,
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
       const hub = options.getHub(ctx.cwd);
@@ -486,9 +486,16 @@ export function createSwarmTool(options: {
           }
 
           case "kill": {
-            if (!params.name)
-              throw new Error("kill action requires `name` (worker name, base group, or 'all').");
-            const res = await hub.killWorker(actor, params.name, { force: params.force });
+            const target = params.name?.trim();
+            if (!target) {
+              throw new Error("kill action requires `name` (a single worker name or base group).");
+            }
+            if (target.toLowerCase() === "all" || target === "*") {
+              throw new Error(
+                "Refusing `swarm` kill all: closing the whole swarm is user-controlled via `/swarm close`. Leave finished workers in `waiting` (0 tokens) for reuse, or kill only a specific broken/obsolete worker by name.",
+              );
+            }
+            const res = await hub.killWorker(actor, target, { force: params.force });
             options.onMutated(ctx);
             const killedText =
               res.killed.length > 0

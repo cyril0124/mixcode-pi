@@ -165,6 +165,8 @@ describe("mpi-swarm progressive tool loading (cache-friendly additive)", () => {
     // First before_agent_start delivers hidden coordinator instructions once
     expect(tools.get("swarm")?.description).not.toContain("ONLY call when");
     expect(tools.get("swarm")?.description).toContain("proactively delegate");
+    expect(tools.get("swarm")?.description).not.toContain("clean up with");
+    expect(tools.get("swarm")?.description).toContain("do NOT auto-`kill`");
     expect(tools.get("swarm_post")?.description).not.toContain("ONLY call when");
     expect(tools.get("swarm_post")?.description).toContain("reusing waiting workers");
 
@@ -177,6 +179,7 @@ describe("mpi-swarm progressive tool loading (cache-friendly additive)", () => {
     expect(launchInjection?.display).toBe(false);
     expect(launchInjection?.content).toContain("Delegate proactively");
     expect(launchInjection?.content).toContain("reuse waiting workers");
+    expect(launchInjection?.content).toContain("never auto-`kill`");
     expect(launchInjection?.content).toContain('action="title"');
 
     // Follow-up human turns receive a hidden 1-line coordinator nudge; internal board/watchdog wakes do not
@@ -282,6 +285,32 @@ describe("mpi-swarm progressive tool loading (cache-friendly additive)", () => {
       .get("swarm")!
       .execute("tc-2c", { action: "status" }, undefined, undefined, toolCtx);
     expect(stillActive.isError).toBeUndefined();
+
+    // The `swarm` tool blocks model-initiated `kill all` so closing the whole swarm stays user-controlled,
+    // while still allowing targeted removal of a single obsolete/broken worker without closing the swarm.
+    for (const blockedTarget of ["all", "ALL", "*"]) {
+      const blockedKill = await tools
+        .get("swarm")!
+        .execute("tc-2d", { action: "kill", name: blockedTarget }, undefined, undefined, toolCtx);
+      expect(blockedKill.isError).toBe(true);
+      const message = (blockedKill.content[0] as { text: string }).text;
+      expect(message).toContain("/swarm close");
+      expect(message).not.toContain("Swarm Board");
+    }
+    const singleKill = await tools
+      .get("swarm")!
+      .execute("tc-2e", { action: "kill", name: "researcher" }, undefined, undefined, toolCtx);
+    expect(singleKill.isError).toBeUndefined();
+    expect((singleKill.content[0] as { text: string }).text).toContain(
+      "Killed worker(s): researcher",
+    );
+    expect((singleKill.content[0] as { text: string }).text).not.toContain("Swarm closed");
+
+    const afterSingleKill = await tools
+      .get("swarm")!
+      .execute("tc-2f", { action: "status" }, undefined, undefined, toolCtx);
+    expect(afterSingleKill.isError).toBeUndefined();
+    expect((afterSingleKill.content[0] as { text: string }).text).toContain("Swarm #1");
 
     await commands.get("swarm")!.handler("close", ctx);
     expect(setActiveCalls).toBe(1);

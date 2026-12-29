@@ -112,6 +112,7 @@ function formatSwarmLaunchInstruction(modeLabel: string): string {
     `- After dispatching workers, end your turn and wait for \`@coordinator\` board replies instead of duplicating their work.`,
     `- Focus your own turns on task decomposition, reviewing worker outputs (\`peek\`/\`diff\`), landing branches (\`merge\`), and final verification.`,
     `- On follow-up requests, reuse waiting workers via \`swarm_post\` with \`@<name>\` (or add new specialists) while the swarm stays active.`,
+    `- Keep workers in \`waiting\` (0 tokens) after finishing or merging a round so the user can inspect tabs and follow-ups stay warm; never auto-\`kill\` workers on completion (use \`kill\` only for a specific broken/obsolete worker; closing the whole swarm is user-controlled via \`/swarm close\`).`,
     `- Optionally call \`swarm\` with \`action="title"\` to set a concise short title for the swarm widget.`,
     `</mpi-swarm-launch>`,
   ].join("\n");
