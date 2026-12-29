@@ -267,8 +267,9 @@ function bashCallLabel(args: BashCallArgs): string {
 
 /** The call's command as one bounded line, or an empty string when it carries none. */
 function collapsedCommand(args: BashCallArgs): string {
-  return stripAllEscapes(args.command ?? "")
-    .slice(0, BASH_COMMAND_INSPECT_CHARS)
+  const excerpt = (args.command ?? "").slice(0, BASH_COMMAND_INSPECT_CHARS);
+  return stripAllEscapes(excerpt)
+    .replace(/\u001b/g, "")
     .replace(/\s+/g, " ")
     .trim();
 }

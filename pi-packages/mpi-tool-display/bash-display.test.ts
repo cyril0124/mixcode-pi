@@ -478,6 +478,13 @@ test("compactBashCallRow toggles on later renders of the same row", () => {
   assert.equal(renderLines(toggled, 100)[0]!.trim(), "$ bun run check");
 });
 
+test("the collapsed command stops at the inspection limit even inside an escape sequence", () => {
+  const command = `${"echo".padEnd(511)}\u001b[31moutside`;
+  const row = renderCallRow({ command })[0]!;
+  assert.match(row, /^bash echo {2}/);
+  assert.doesNotMatch(row, /\u001b|outside/);
+});
+
 test("row rendering cost does not grow with the command length", () => {
   const { bash } = createToolDisplayRenderers();
   const render = (command: string): number => {
