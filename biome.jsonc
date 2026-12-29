@@ -15,6 +15,8 @@
       "!.agents/skills",
       "!.pi",
       "!pi-packages/mpi-permission/vendor/unbash.js",
+      "!pi-packages/mpi-processes/vendor/dependencies.js",
+      "!pi-packages/mpi-processes/vendor/dependencies.d.ts",
       "!pi-packages/mpi-codex-relay/vendor/smol-toml.js"
     ]
   },

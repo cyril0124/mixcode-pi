@@ -1,0 +1,19 @@
+{
+  "name": "mpi-processes",
+  "version": "0.15.0",
+  "type": "module",
+  "license": "MIT",
+  "pi": {
+    "extensions": [
+      "./index.ts"
+    ],
+    "skills": [
+      "./skills/mpi-processes"
+    ]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": ">=1.4.0",
+    "@earendil-works/pi-tui": "*",
+    "typebox": "*"
+  }
+}

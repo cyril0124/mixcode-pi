@@ -310,6 +310,124 @@ import promptHistoryConfigUi from "../pi-packages/mpi-prompt-history/config-ui.t
 import promptHistoryStore from "../pi-packages/mpi-prompt-history/history-store.ts" with {
   type: "text",
 };
+import processesExtensionsProcessesClientTs from "../pi-packages/mpi-processes/extensions/processes/client.ts" with { type: "text" };
+import processesExtensionsProcessesCommandsIndexTs from "../pi-packages/mpi-processes/extensions/processes/commands/index.ts" with { type: "text" };
+import processesExtensionsProcessesCommandsOverviewTs from "../pi-packages/mpi-processes/extensions/processes/commands/overview.ts" with { type: "text" };
+import processesExtensionsProcessesComponentsNotificationMessageTs from "../pi-packages/mpi-processes/extensions/processes/components/notification-message.ts" with { type: "text" };
+import processesExtensionsProcessesComponentsOverviewComponentTs from "../pi-packages/mpi-processes/extensions/processes/components/overview-component.ts" with { type: "text" };
+import processesExtensionsProcessesComponentsOverviewPanelTs from "../pi-packages/mpi-processes/extensions/processes/components/overview-panel.ts" with { type: "text" };
+import processesExtensionsProcessesComponentsStoppedNoticeMessageTs from "../pi-packages/mpi-processes/extensions/processes/components/stopped-notice-message.ts" with { type: "text" };
+import processesExtensionsProcessesConfigDefaultsTs from "../pi-packages/mpi-processes/extensions/processes/config/defaults.ts" with { type: "text" };
+import processesExtensionsProcessesConfigIndexTs from "../pi-packages/mpi-processes/extensions/processes/config/index.ts" with { type: "text" };
+import processesExtensionsProcessesConfigLoaderTs from "../pi-packages/mpi-processes/extensions/processes/config/loader.ts" with { type: "text" };
+import processesExtensionsProcessesConfigMigrations000ImportLegacyProcessConfigTs from "../pi-packages/mpi-processes/extensions/processes/config/migrations/000-import-legacy-process-config.ts" with { type: "text" };
+import processesExtensionsProcessesConfigMigrations001V094ToV0100ConfigTs from "../pi-packages/mpi-processes/extensions/processes/config/migrations/001-v0-9-4-to-v0-10-0-config.ts" with { type: "text" };
+import processesExtensionsProcessesConfigMigrations002StampConfigVersionTs from "../pi-packages/mpi-processes/extensions/processes/config/migrations/002-stamp-config-version.ts" with { type: "text" };
+import processesExtensionsProcessesConfigMigrationsIndexTs from "../pi-packages/mpi-processes/extensions/processes/config/migrations/index.ts" with { type: "text" };
+import processesExtensionsProcessesConfigSchemaTs from "../pi-packages/mpi-processes/extensions/processes/config/schema.ts" with { type: "text" };
+import processesExtensionsProcessesConfigTypesTs from "../pi-packages/mpi-processes/extensions/processes/config/types.ts" with { type: "text" };
+import processesExtensionsProcessesConstantsTs from "../pi-packages/mpi-processes/extensions/processes/constants.ts" with { type: "text" };
+import processesExtensionsProcessesDockClientTs from "../pi-packages/mpi-processes/extensions/processes-dock/client.ts" with { type: "text" };
+import processesExtensionsProcessesDockComponentsLogDockComponentTs from "../pi-packages/mpi-processes/extensions/processes-dock/components/log-dock-component.ts" with { type: "text" };
+import processesExtensionsProcessesDockDockStateTs from "../pi-packages/mpi-processes/extensions/processes-dock/dock-state.ts" with { type: "text" };
+import processesExtensionsProcessesDockLogsClientTs from "../pi-packages/mpi-processes/extensions/processes-dock/logs-client.ts" with { type: "text" };
+import processesExtensionsProcessesDockWidgetSetupTs from "../pi-packages/mpi-processes/extensions/processes-dock/widget/setup.ts" with { type: "text" };
+import processesExtensionsProcessesDockWidgetStatusTs from "../pi-packages/mpi-processes/extensions/processes-dock/widget/status.ts" with { type: "text" };
+import processesExtensionsProcessesDockWidgetTypesTs from "../pi-packages/mpi-processes/extensions/processes-dock/widget/types.ts" with { type: "text" };
+import processesExtensionsProcessesHandlersCommandsTs from "../pi-packages/mpi-processes/extensions/processes/handlers/commands.ts" with { type: "text" };
+import processesExtensionsProcessesHandlersKillProcessTs from "../pi-packages/mpi-processes/extensions/processes/handlers/kill-process.ts" with { type: "text" };
+import processesExtensionsProcessesHandlersNotificationsTs from "../pi-packages/mpi-processes/extensions/processes/handlers/notifications.ts" with { type: "text" };
+import processesExtensionsProcessesHandlersRequestsTs from "../pi-packages/mpi-processes/extensions/processes/handlers/requests.ts" with { type: "text" };
+import processesExtensionsProcessesHandlersSubscriptionsTs from "../pi-packages/mpi-processes/extensions/processes/handlers/subscriptions.ts" with { type: "text" };
+import processesExtensionsProcessesHooksBackgroundBlockerTs from "../pi-packages/mpi-processes/extensions/processes/hooks/background-blocker.ts" with { type: "text" };
+import processesExtensionsProcessesHooksCleanupTs from "../pi-packages/mpi-processes/extensions/processes/hooks/cleanup.ts" with { type: "text" };
+import processesExtensionsProcessesHooksEventBridgeTs from "../pi-packages/mpi-processes/extensions/processes/hooks/event-bridge.ts" with { type: "text" };
+import processesExtensionsProcessesHooksStoppedNoticeTs from "../pi-packages/mpi-processes/extensions/processes/hooks/stopped-notice.ts" with { type: "text" };
+import processesExtensionsProcessesI18nIndexTs from "../pi-packages/mpi-processes/extensions/processes/i18n/index.ts" with { type: "text" };
+import processesExtensionsProcessesI18nMessagesTs from "../pi-packages/mpi-processes/extensions/processes/i18n/messages.ts" with { type: "text" };
+import processesExtensionsProcessesI18nTranslatorTs from "../pi-packages/mpi-processes/extensions/processes/i18n/translator.ts" with { type: "text" };
+import processesExtensionsProcessesIndexTs from "../pi-packages/mpi-processes/extensions/processes/index.ts" with { type: "text" };
+import processesExtensionsProcessesLogsClientTs from "../pi-packages/mpi-processes/extensions/processes-logs/client.ts" with { type: "text" };
+import processesExtensionsProcessesLogsCommandsLogsTs from "../pi-packages/mpi-processes/extensions/processes-logs/commands/logs.ts" with { type: "text" };
+import processesExtensionsProcessesLogsComponentsLogFileViewerTs from "../pi-packages/mpi-processes/extensions/processes-logs/components/log-file-viewer.ts" with { type: "text" };
+import processesExtensionsProcessesLogsComponentsLogOverlayComponentTs from "../pi-packages/mpi-processes/extensions/processes-logs/components/log-overlay-component.ts" with { type: "text" };
+import processesExtensionsProcessesLogsLogsClientTs from "../pi-packages/mpi-processes/extensions/processes-logs/logs-client.ts" with { type: "text" };
+import processesExtensionsProcessesMessageRendererTs from "../pi-packages/mpi-processes/extensions/processes/message-renderer.ts" with { type: "text" };
+import processesExtensionsProcessesNotificationsClassifyTs from "../pi-packages/mpi-processes/extensions/processes/notifications/classify.ts" with { type: "text" };
+import processesExtensionsProcessesNotificationSenderTs from "../pi-packages/mpi-processes/extensions/processes/notification-sender.ts" with { type: "text" };
+import processesExtensionsProcessesNotificationsLogMatchersTs from "../pi-packages/mpi-processes/extensions/processes/notifications/log-matchers.ts" with { type: "text" };
+import processesExtensionsProcessesNotificationsRegistryTs from "../pi-packages/mpi-processes/extensions/processes/notifications/registry.ts" with { type: "text" };
+import processesExtensionsProcessesNotificationsRenderContentTs from "../pi-packages/mpi-processes/extensions/processes/notifications/render-content.ts" with { type: "text" };
+import processesExtensionsProcessesNotificationsServiceTs from "../pi-packages/mpi-processes/extensions/processes/notifications/service.ts" with { type: "text" };
+import processesExtensionsProcessesNotificationsTypesTs from "../pi-packages/mpi-processes/extensions/processes/notifications/types.ts" with { type: "text" };
+import processesExtensionsProcessesSettingsIndexTs from "../pi-packages/mpi-processes/extensions/processes/settings/index.ts" with { type: "text" };
+import processesExtensionsProcessesToolsClearIndexTs from "../pi-packages/mpi-processes/extensions/processes/tools/clear/index.ts" with { type: "text" };
+import processesExtensionsProcessesToolsClearRenderTs from "../pi-packages/mpi-processes/extensions/processes/tools/clear/render.ts" with { type: "text" };
+import processesExtensionsProcessesToolsComponentsIndexTs from "../pi-packages/mpi-processes/extensions/processes/tools/components/index.ts" with { type: "text" };
+import processesExtensionsProcessesToolsComponentsProcessActionHeaderTs from "../pi-packages/mpi-processes/extensions/processes/tools/components/process-action-header.ts" with { type: "text" };
+import processesExtensionsProcessesToolsComponentsProcessActionTitleTs from "../pi-packages/mpi-processes/extensions/processes/tools/components/process-action-title.ts" with { type: "text" };
+import processesExtensionsProcessesToolsComponentsToolLayoutTs from "../pi-packages/mpi-processes/extensions/processes/tools/components/tool-layout.ts" with { type: "text" };
+import processesExtensionsProcessesToolsComponentsWatchTs from "../pi-packages/mpi-processes/extensions/processes/tools/components/watch.ts" with { type: "text" };
+import processesExtensionsProcessesToolsIndexTs from "../pi-packages/mpi-processes/extensions/processes/tools/index.ts" with { type: "text" };
+import processesExtensionsProcessesToolsListIndexTs from "../pi-packages/mpi-processes/extensions/processes/tools/list/index.ts" with { type: "text" };
+import processesExtensionsProcessesToolsListRenderTs from "../pi-packages/mpi-processes/extensions/processes/tools/list/render.ts" with { type: "text" };
+import processesExtensionsProcessesToolsNotifyTs from "../pi-packages/mpi-processes/extensions/processes/tools/notify.ts" with { type: "text" };
+import processesExtensionsProcessesToolsOutputIndexTs from "../pi-packages/mpi-processes/extensions/processes/tools/output/index.ts" with { type: "text" };
+import processesExtensionsProcessesToolsOutputRenderTs from "../pi-packages/mpi-processes/extensions/processes/tools/output/render.ts" with { type: "text" };
+import processesExtensionsProcessesToolsSchemaTs from "../pi-packages/mpi-processes/extensions/processes/tools/schema.ts" with { type: "text" };
+import processesExtensionsProcessesToolsStartIndexTs from "../pi-packages/mpi-processes/extensions/processes/tools/start/index.ts" with { type: "text" };
+import processesExtensionsProcessesToolsStartRenderTs from "../pi-packages/mpi-processes/extensions/processes/tools/start/render.ts" with { type: "text" };
+import processesExtensionsProcessesToolsStartSessionEnvTs from "../pi-packages/mpi-processes/extensions/processes/tools/start/session-env.ts" with { type: "text" };
+import processesExtensionsProcessesToolsStopIndexTs from "../pi-packages/mpi-processes/extensions/processes/tools/stop/index.ts" with { type: "text" };
+import processesExtensionsProcessesToolsStopRenderTs from "../pi-packages/mpi-processes/extensions/processes/tools/stop/render.ts" with { type: "text" };
+import processesExtensionsProcessesToolsUpdateIndexTs from "../pi-packages/mpi-processes/extensions/processes/tools/update/index.ts" with { type: "text" };
+import processesExtensionsProcessesToolsUpdateRenderTs from "../pi-packages/mpi-processes/extensions/processes/tools/update/render.ts" with { type: "text" };
+import processesExtensionsProcessesToolsUtilsTs from "../pi-packages/mpi-processes/extensions/processes/tools/utils.ts" with { type: "text" };
+import processesExtensionsProcessesToolsWatchFormatTs from "../pi-packages/mpi-processes/extensions/processes/tools/watch-format.ts" with { type: "text" };
+import processesExtensionsProcessesToolsWriteIndexTs from "../pi-packages/mpi-processes/extensions/processes/tools/write/index.ts" with { type: "text" };
+import processesExtensionsProcessesToolsWriteRenderTs from "../pi-packages/mpi-processes/extensions/processes/tools/write/render.ts" with { type: "text" };
+import processesExtensionsSharedDisplayTextTs from "../pi-packages/mpi-processes/extensions/shared/display-text.ts" with { type: "text" };
+import processesExtensionsSharedLineBufferTs from "../pi-packages/mpi-processes/extensions/shared/line-buffer.ts" with { type: "text" };
+import processesExtensionsSharedLogLineTs from "../pi-packages/mpi-processes/extensions/shared/log-line.ts" with { type: "text" };
+import processesExtensionsSharedProcessTabsTs from "../pi-packages/mpi-processes/extensions/shared/process-tabs.ts" with { type: "text" };
+import processesExtensionsSharedProtocolBroadcastsTs from "../pi-packages/mpi-processes/extensions/shared/protocol/broadcasts.ts" with { type: "text" };
+import processesExtensionsSharedProtocolChannelsTs from "../pi-packages/mpi-processes/extensions/shared/protocol/channels.ts" with { type: "text" };
+import processesExtensionsSharedProtocolCommandsTs from "../pi-packages/mpi-processes/extensions/shared/protocol/commands.ts" with { type: "text" };
+import processesExtensionsSharedProtocolIndexTs from "../pi-packages/mpi-processes/extensions/shared/protocol/index.ts" with { type: "text" };
+import processesExtensionsSharedProtocolLogsTs from "../pi-packages/mpi-processes/extensions/shared/protocol/logs.ts" with { type: "text" };
+import processesExtensionsSharedProtocolNotificationsTs from "../pi-packages/mpi-processes/extensions/shared/protocol/notifications.ts" with { type: "text" };
+import processesExtensionsSharedProtocolRequestsTs from "../pi-packages/mpi-processes/extensions/shared/protocol/requests.ts" with { type: "text" };
+import processesExtensionsSharedShortcutHintsTs from "../pi-packages/mpi-processes/extensions/shared/shortcut-hints.ts" with { type: "text" };
+import processesExtensionsSharedShortcutsOverlayTs from "../pi-packages/mpi-processes/extensions/shared/shortcuts-overlay.ts" with { type: "text" };
+import processesExtensionsSharedUiTs from "../pi-packages/mpi-processes/extensions/shared/ui.ts" with { type: "text" };
+import processesExtensionsSharedWrapTs from "../pi-packages/mpi-processes/extensions/shared/wrap.ts" with { type: "text" };
+import processesIndexTs from "../pi-packages/mpi-processes/index.ts" with { type: "text" };
+import processesLICENSE from "../pi-packages/mpi-processes/LICENSE" with { type: "text" };
+import processesPackageJson from "../pi-packages/mpi-processes/package.json" with { type: "text" };
+import processesSkillsMpiProcessesSKILLMd from "../pi-packages/mpi-processes/skills/mpi-processes/SKILL.md" with { type: "text" };
+import processesSrcManagerIndexTs from "../pi-packages/mpi-processes/src/manager/index.ts" with { type: "text" };
+import processesSrcManagerInternalTypesTs from "../pi-packages/mpi-processes/src/manager/internal-types.ts" with { type: "text" };
+import processesSrcManagerLimitsTs from "../pi-packages/mpi-processes/src/manager/limits.ts" with { type: "text" };
+import processesSrcManagerProcessLogStoreTs from "../pi-packages/mpi-processes/src/manager/process-log-store.ts" with { type: "text" };
+import processesSrcManagerProcessLogWriterTs from "../pi-packages/mpi-processes/src/manager/process-log-writer.ts" with { type: "text" };
+import processesSrcManagerProcessOutputTs from "../pi-packages/mpi-processes/src/manager/process-output.ts" with { type: "text" };
+import processesSrcManagerProcessRegistryTs from "../pi-packages/mpi-processes/src/manager/process-registry.ts" with { type: "text" };
+import processesSrcManagerProcessRuntimeControllerTs from "../pi-packages/mpi-processes/src/manager/process-runtime-controller.ts" with { type: "text" };
+import processesSrcTypesTs from "../pi-packages/mpi-processes/src/types.ts" with { type: "text" };
+import processesSrcUtilsAnsiTs from "../pi-packages/mpi-processes/src/utils/ansi.ts" with { type: "text" };
+import processesSrcUtilsBufferTs from "../pi-packages/mpi-processes/src/utils/buffer.ts" with { type: "text" };
+import processesSrcUtilsCommandExecutorTs from "../pi-packages/mpi-processes/src/utils/command-executor.ts" with { type: "text" };
+import processesSrcUtilsFormatTs from "../pi-packages/mpi-processes/src/utils/format.ts" with { type: "text" };
+import processesSrcUtilsIndexTs from "../pi-packages/mpi-processes/src/utils/index.ts" with { type: "text" };
+import processesSrcUtilsMatchLineTs from "../pi-packages/mpi-processes/src/utils/match-line.ts" with { type: "text" };
+import processesSrcUtilsPlatformTs from "../pi-packages/mpi-processes/src/utils/platform.ts" with { type: "text" };
+import processesSrcUtilsProcessGroupTs from "../pi-packages/mpi-processes/src/utils/process-group.ts" with { type: "text" };
+import processesSrcUtilsProcessTableTs from "../pi-packages/mpi-processes/src/utils/process-table.ts" with { type: "text" };
+import processesSrcUtilsShellUtilsTs from "../pi-packages/mpi-processes/src/utils/shell-utils.ts" with { type: "text" };
+import processesSrcUtilsShortenPathTs from "../pi-packages/mpi-processes/src/utils/shorten-path.ts" with { type: "text" };
+import processesSrcUtilsSignalsTs from "../pi-packages/mpi-processes/src/utils/signals.ts" with { type: "text" };
+import processesVendorDependenciesJs from "../pi-packages/mpi-processes/vendor/dependencies.js" with { type: "text" };
+import processesVendorShLICENSE from "../pi-packages/mpi-processes/vendor/sh.LICENSE" with { type: "text" };
 import promptHistoryIndex from "../pi-packages/mpi-prompt-history/index.ts" with { type: "text" };
 import promptHistorySchemaJson from "../pi-packages/mpi-prompt-history/mpi-prompt-history.schema.json" with {
   type: "text",
@@ -770,6 +888,126 @@ if (!(await tryFastMixcodeCliSubcommand())) {
         "cron-widget.ts": cronCronWidget,
         "cron-management-view.ts": cronCronManagementView,
         "package.json": cronPackageJson,
+      },
+      "mpi-processes": {
+        "extensions/processes/client.ts": processesExtensionsProcessesClientTs,
+        "extensions/processes/commands/index.ts": processesExtensionsProcessesCommandsIndexTs,
+        "extensions/processes/commands/overview.ts": processesExtensionsProcessesCommandsOverviewTs,
+        "extensions/processes/components/notification-message.ts": processesExtensionsProcessesComponentsNotificationMessageTs,
+        "extensions/processes/components/overview-component.ts": processesExtensionsProcessesComponentsOverviewComponentTs,
+        "extensions/processes/components/overview-panel.ts": processesExtensionsProcessesComponentsOverviewPanelTs,
+        "extensions/processes/components/stopped-notice-message.ts": processesExtensionsProcessesComponentsStoppedNoticeMessageTs,
+        "extensions/processes/config/defaults.ts": processesExtensionsProcessesConfigDefaultsTs,
+        "extensions/processes/config/index.ts": processesExtensionsProcessesConfigIndexTs,
+        "extensions/processes/config/loader.ts": processesExtensionsProcessesConfigLoaderTs,
+        "extensions/processes/config/migrations/000-import-legacy-process-config.ts": processesExtensionsProcessesConfigMigrations000ImportLegacyProcessConfigTs,
+        "extensions/processes/config/migrations/001-v0-9-4-to-v0-10-0-config.ts": processesExtensionsProcessesConfigMigrations001V094ToV0100ConfigTs,
+        "extensions/processes/config/migrations/002-stamp-config-version.ts": processesExtensionsProcessesConfigMigrations002StampConfigVersionTs,
+        "extensions/processes/config/migrations/index.ts": processesExtensionsProcessesConfigMigrationsIndexTs,
+        "extensions/processes/config/schema.ts": processesExtensionsProcessesConfigSchemaTs,
+        "extensions/processes/config/types.ts": processesExtensionsProcessesConfigTypesTs,
+        "extensions/processes/constants.ts": processesExtensionsProcessesConstantsTs,
+        "extensions/processes-dock/client.ts": processesExtensionsProcessesDockClientTs,
+        "extensions/processes-dock/components/log-dock-component.ts": processesExtensionsProcessesDockComponentsLogDockComponentTs,
+        "extensions/processes-dock/dock-state.ts": processesExtensionsProcessesDockDockStateTs,
+        "extensions/processes-dock/logs-client.ts": processesExtensionsProcessesDockLogsClientTs,
+        "extensions/processes-dock/widget/setup.ts": processesExtensionsProcessesDockWidgetSetupTs,
+        "extensions/processes-dock/widget/status.ts": processesExtensionsProcessesDockWidgetStatusTs,
+        "extensions/processes-dock/widget/types.ts": processesExtensionsProcessesDockWidgetTypesTs,
+        "extensions/processes/handlers/commands.ts": processesExtensionsProcessesHandlersCommandsTs,
+        "extensions/processes/handlers/kill-process.ts": processesExtensionsProcessesHandlersKillProcessTs,
+        "extensions/processes/handlers/notifications.ts": processesExtensionsProcessesHandlersNotificationsTs,
+        "extensions/processes/handlers/requests.ts": processesExtensionsProcessesHandlersRequestsTs,
+        "extensions/processes/handlers/subscriptions.ts": processesExtensionsProcessesHandlersSubscriptionsTs,
+        "extensions/processes/hooks/background-blocker.ts": processesExtensionsProcessesHooksBackgroundBlockerTs,
+        "extensions/processes/hooks/cleanup.ts": processesExtensionsProcessesHooksCleanupTs,
+        "extensions/processes/hooks/event-bridge.ts": processesExtensionsProcessesHooksEventBridgeTs,
+        "extensions/processes/hooks/stopped-notice.ts": processesExtensionsProcessesHooksStoppedNoticeTs,
+        "extensions/processes/i18n/index.ts": processesExtensionsProcessesI18nIndexTs,
+        "extensions/processes/i18n/messages.ts": processesExtensionsProcessesI18nMessagesTs,
+        "extensions/processes/i18n/translator.ts": processesExtensionsProcessesI18nTranslatorTs,
+        "extensions/processes/index.ts": processesExtensionsProcessesIndexTs,
+        "extensions/processes-logs/client.ts": processesExtensionsProcessesLogsClientTs,
+        "extensions/processes-logs/commands/logs.ts": processesExtensionsProcessesLogsCommandsLogsTs,
+        "extensions/processes-logs/components/log-file-viewer.ts": processesExtensionsProcessesLogsComponentsLogFileViewerTs,
+        "extensions/processes-logs/components/log-overlay-component.ts": processesExtensionsProcessesLogsComponentsLogOverlayComponentTs,
+        "extensions/processes-logs/logs-client.ts": processesExtensionsProcessesLogsLogsClientTs,
+        "extensions/processes/message-renderer.ts": processesExtensionsProcessesMessageRendererTs,
+        "extensions/processes/notifications/classify.ts": processesExtensionsProcessesNotificationsClassifyTs,
+        "extensions/processes/notification-sender.ts": processesExtensionsProcessesNotificationSenderTs,
+        "extensions/processes/notifications/log-matchers.ts": processesExtensionsProcessesNotificationsLogMatchersTs,
+        "extensions/processes/notifications/registry.ts": processesExtensionsProcessesNotificationsRegistryTs,
+        "extensions/processes/notifications/render-content.ts": processesExtensionsProcessesNotificationsRenderContentTs,
+        "extensions/processes/notifications/service.ts": processesExtensionsProcessesNotificationsServiceTs,
+        "extensions/processes/notifications/types.ts": processesExtensionsProcessesNotificationsTypesTs,
+        "extensions/processes/settings/index.ts": processesExtensionsProcessesSettingsIndexTs,
+        "extensions/processes/tools/clear/index.ts": processesExtensionsProcessesToolsClearIndexTs,
+        "extensions/processes/tools/clear/render.ts": processesExtensionsProcessesToolsClearRenderTs,
+        "extensions/processes/tools/components/index.ts": processesExtensionsProcessesToolsComponentsIndexTs,
+        "extensions/processes/tools/components/process-action-header.ts": processesExtensionsProcessesToolsComponentsProcessActionHeaderTs,
+        "extensions/processes/tools/components/process-action-title.ts": processesExtensionsProcessesToolsComponentsProcessActionTitleTs,
+        "extensions/processes/tools/components/tool-layout.ts": processesExtensionsProcessesToolsComponentsToolLayoutTs,
+        "extensions/processes/tools/components/watch.ts": processesExtensionsProcessesToolsComponentsWatchTs,
+        "extensions/processes/tools/index.ts": processesExtensionsProcessesToolsIndexTs,
+        "extensions/processes/tools/list/index.ts": processesExtensionsProcessesToolsListIndexTs,
+        "extensions/processes/tools/list/render.ts": processesExtensionsProcessesToolsListRenderTs,
+        "extensions/processes/tools/notify.ts": processesExtensionsProcessesToolsNotifyTs,
+        "extensions/processes/tools/output/index.ts": processesExtensionsProcessesToolsOutputIndexTs,
+        "extensions/processes/tools/output/render.ts": processesExtensionsProcessesToolsOutputRenderTs,
+        "extensions/processes/tools/schema.ts": processesExtensionsProcessesToolsSchemaTs,
+        "extensions/processes/tools/start/index.ts": processesExtensionsProcessesToolsStartIndexTs,
+        "extensions/processes/tools/start/render.ts": processesExtensionsProcessesToolsStartRenderTs,
+        "extensions/processes/tools/start/session-env.ts": processesExtensionsProcessesToolsStartSessionEnvTs,
+        "extensions/processes/tools/stop/index.ts": processesExtensionsProcessesToolsStopIndexTs,
+        "extensions/processes/tools/stop/render.ts": processesExtensionsProcessesToolsStopRenderTs,
+        "extensions/processes/tools/update/index.ts": processesExtensionsProcessesToolsUpdateIndexTs,
+        "extensions/processes/tools/update/render.ts": processesExtensionsProcessesToolsUpdateRenderTs,
+        "extensions/processes/tools/utils.ts": processesExtensionsProcessesToolsUtilsTs,
+        "extensions/processes/tools/watch-format.ts": processesExtensionsProcessesToolsWatchFormatTs,
+        "extensions/processes/tools/write/index.ts": processesExtensionsProcessesToolsWriteIndexTs,
+        "extensions/processes/tools/write/render.ts": processesExtensionsProcessesToolsWriteRenderTs,
+        "extensions/shared/display-text.ts": processesExtensionsSharedDisplayTextTs,
+        "extensions/shared/line-buffer.ts": processesExtensionsSharedLineBufferTs,
+        "extensions/shared/log-line.ts": processesExtensionsSharedLogLineTs,
+        "extensions/shared/process-tabs.ts": processesExtensionsSharedProcessTabsTs,
+        "extensions/shared/protocol/broadcasts.ts": processesExtensionsSharedProtocolBroadcastsTs,
+        "extensions/shared/protocol/channels.ts": processesExtensionsSharedProtocolChannelsTs,
+        "extensions/shared/protocol/commands.ts": processesExtensionsSharedProtocolCommandsTs,
+        "extensions/shared/protocol/index.ts": processesExtensionsSharedProtocolIndexTs,
+        "extensions/shared/protocol/logs.ts": processesExtensionsSharedProtocolLogsTs,
+        "extensions/shared/protocol/notifications.ts": processesExtensionsSharedProtocolNotificationsTs,
+        "extensions/shared/protocol/requests.ts": processesExtensionsSharedProtocolRequestsTs,
+        "extensions/shared/shortcut-hints.ts": processesExtensionsSharedShortcutHintsTs,
+        "extensions/shared/shortcuts-overlay.ts": processesExtensionsSharedShortcutsOverlayTs,
+        "extensions/shared/ui.ts": processesExtensionsSharedUiTs,
+        "extensions/shared/wrap.ts": processesExtensionsSharedWrapTs,
+        "index.ts": processesIndexTs,
+        "LICENSE": processesLICENSE,
+        "package.json": processesPackageJson,
+        "skills/mpi-processes/SKILL.md": processesSkillsMpiProcessesSKILLMd,
+        "src/manager/index.ts": processesSrcManagerIndexTs,
+        "src/manager/internal-types.ts": processesSrcManagerInternalTypesTs,
+        "src/manager/limits.ts": processesSrcManagerLimitsTs,
+        "src/manager/process-log-store.ts": processesSrcManagerProcessLogStoreTs,
+        "src/manager/process-log-writer.ts": processesSrcManagerProcessLogWriterTs,
+        "src/manager/process-output.ts": processesSrcManagerProcessOutputTs,
+        "src/manager/process-registry.ts": processesSrcManagerProcessRegistryTs,
+        "src/manager/process-runtime-controller.ts": processesSrcManagerProcessRuntimeControllerTs,
+        "src/types.ts": processesSrcTypesTs,
+        "src/utils/ansi.ts": processesSrcUtilsAnsiTs,
+        "src/utils/buffer.ts": processesSrcUtilsBufferTs,
+        "src/utils/command-executor.ts": processesSrcUtilsCommandExecutorTs,
+        "src/utils/format.ts": processesSrcUtilsFormatTs,
+        "src/utils/index.ts": processesSrcUtilsIndexTs,
+        "src/utils/match-line.ts": processesSrcUtilsMatchLineTs,
+        "src/utils/platform.ts": processesSrcUtilsPlatformTs,
+        "src/utils/process-group.ts": processesSrcUtilsProcessGroupTs,
+        "src/utils/process-table.ts": processesSrcUtilsProcessTableTs,
+        "src/utils/shell-utils.ts": processesSrcUtilsShellUtilsTs,
+        "src/utils/shorten-path.ts": processesSrcUtilsShortenPathTs,
+        "src/utils/signals.ts": processesSrcUtilsSignalsTs,
+        "vendor/dependencies.js": processesVendorDependenciesJs,
+        "vendor/sh.LICENSE": processesVendorShLICENSE,
       },
       "mpi-prompt-history": {
         "index.ts": promptHistoryIndex,

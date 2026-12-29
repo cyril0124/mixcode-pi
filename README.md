@@ -2,7 +2,7 @@
 
 [中文文档](README.zh.md)
 
-A **multi-tab**, terminal-native AI coding agent powered by the pinned [Pi fork](vendor/pi), packaged as a single standalone executable with 26 built-in extensions in [`pi-packages/`](pi-packages/).
+A **multi-tab**, terminal-native AI coding agent powered by the pinned [Pi fork](vendor/pi), packaged as a single standalone executable with 27 built-in extensions in [`pi-packages/`](pi-packages/).
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/github/license/cyril0124/mixcode-pi?style=for-the-badge" alt="License"></a>
@@ -24,7 +24,7 @@ A **multi-tab**, terminal-native AI coding agent powered by the pinned [Pi fork]
 - **Fork-native multi-tab workspace.** Tabs, MixCode Home, sessions, themes, and batch execution run directly in the pinned [Pi fork](vendor/pi) rather than a separate UI layer.
 - **Tern Native UI (TSP) for desktop & mobile.** Runs classic TUI in any terminal and automatically upgrades inside [Tern](https://github.com/stencil-hq/tern) (including tmux panes in Tern and mobile viewports) to native GPU-rendered surfaces: proportional typography, dark/light theme sync, clickable composer pills, native pickers/preferences, Agents Board, and touch-friendly mobile Status Sheet and fullscreen Draft Editor.
 - **Agent Tab collaboration.** `@tab` mentions autocomplete live peer tabs and inject hidden reference context paired with `mpi status` / `mpi ctl`, plus `/copy-session-info` to copy the current session summary. [Details](pi-packages/mpi-ctl/README.md).
-- **26 built-in extensions.** Embeds first-party `mpi-*` packages (also usable on plain [Pi](https://pi.dev)), their bundled skills, and the fork's runtime docs and examples.
+- **27 built-in extensions.** Embeds first-party `mpi-*` packages (also usable on plain [Pi](https://pi.dev)), their bundled skills, and the fork's runtime docs and examples.
 - **Zen, compact & inline widget modes.** Hide the tab bar while keeping live peer status markers on the top rule, collapse all chrome into a single-row borderless bar for narrow terminals, or render widgets inline in the chat tail or right-hand side panel.
 - **Terminal-first navigation.** Fullscreen windowed transcript with mouse selection, Vim transcript navigation, `Ctrl+P` command palette, `$skill` / `@file` / `@tab` autocomplete, and `/fzf` path insertion.
 - **Declarative batch automation.** Open and dispatch a fleet of agent tabs from Lua or TypeScript scripts, with `--batch-dry-run` validation.
@@ -81,15 +81,15 @@ Multi-tab navigation and the full-pane **Agents** board also render natively in 
   <img src="assets/readme-tsp-agents.gif" alt="MixCode Pi Tern TSP multi-tab bar and Agents board" width="900">
 </p>
 
-On phone-width viewports (Tern mobile / remote), the layout switches automatically to a compact status bar with a tappable bottom **Status Sheet**, touch-sized pickers, a slide-over widget drawer, and a fullscreen **Draft Editor** sheet. Five built-in packages (`mpi-ask-user-question`, `mpi-bash`, `mpi-cron`, `mpi-permission`, `mpi-prompt-history`) ship native TSP overlays and widgets via duck-typed `renderTsp`, while all other Pi extensions keep working through automatic fallback.
+On phone-width viewports (Tern mobile / remote), the layout switches automatically to a compact status bar with a tappable bottom **Status Sheet**, touch-sized pickers, a slide-over widget drawer, and a fullscreen **Draft Editor** sheet. Seven built-in packages (`mpi-ask-user-question`, `mpi-bash`, `mpi-cron`, `mpi-permission`, `mpi-processes`, `mpi-prompt-history`, `mpi-swarm`) ship native TSP overlays or widgets via duck-typed `renderTsp`. Extensions without `renderTsp` use automatic fallback.
 
 <p align="center">
   <img src="assets/readme-tsp-mobile.gif" alt="MixCode Pi Tern TSP mobile touch Status Sheet, Model Picker, and Draft Editor" width="360">
 </p>
 
-### 4. Full Pi ecosystem & 26 built-in extensions
+### 4. Full Pi ecosystem & 27 built-in extensions
 
-Install community Pi packages directly through `mpi install` or `settings.json` (`packages`, e.g. `npm:@tintinweb/pi-tasks`), or use the 26 embedded `mpi-*` packages:
+Install community Pi packages directly through `mpi install` or `settings.json` (`packages`, e.g. `npm:@tintinweb/pi-tasks`), or use the 27 embedded `mpi-*` packages:
 
 - [`mpi-ask-user-question`](pi-packages/mpi-ask-user-question/README.md): Structured user questionnaire tool (`ask_user_question`) with native TUI and Tern TSP rendering.
 - [`mpi-auto-rename`](pi-packages/mpi-auto-rename/README.md): Context-derived session titles (`/auto-rename`).
@@ -105,6 +105,7 @@ Install community Pi packages directly through `mpi install` or `settings.json` 
 - [`mpi-herdr-report`](pi-packages/mpi-herdr-report/README.md): Real-time pane status reporting to Herdr (`HERDR_ENV=1`).
 - [`mpi-model-attach`](pi-packages/mpi-model-attach/README.md): Add or remove skills and load extra extensions per model (`/model-attach`).
 - [`mpi-permission`](pi-packages/mpi-permission/README.md): Fine-grained `allow` / `ask` / `deny` tool execution permission rules (`/permission`) with native Tern TSP rule editor.
+- [`mpi-processes`](pi-packages/mpi-processes/README.md): Manage long-running services and watchers with the `process` tool. Use `/ps` to inspect, send input, or stop them, with live logs and a one-line dock that hides when the process list is empty in classic TUI and Tern TSP.
 - [`mpi-prompt-history`](pi-packages/mpi-prompt-history/README.md): Prompt recall log and interactive browser with highlighted regex search (`/prompt-history`, `Ctrl+G` cycles scope) and native Tern TSP browser.
 - [`mpi-session-sync`](pi-packages/mpi-session-sync/README.md): Polls the active session file for external writes and reloads on demand or on a timer (`/session-sync`).
 - [`mpi-skill-refs`](pi-packages/mpi-skill-refs/README.md): Inline `$skill` autocomplete and prompt expansion.
