@@ -1,0 +1,19 @@
+{
+  "name": "mpi-tasks",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "MIT",
+  "pi": {
+    "extensions": [
+      "./index.ts"
+    ],
+    "skills": [
+      "./skills/mpi-tasks"
+    ]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": ">=1.4.0",
+    "@earendil-works/pi-tui": "*",
+    "typebox": "*"
+  }
+}

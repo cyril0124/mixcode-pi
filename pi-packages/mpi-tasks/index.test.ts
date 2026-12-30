@@ -1,0 +1,147 @@
+import { expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  createEventBus,
+  type ExtensionAPI,
+  type ExtensionCommandContext,
+  type ExtensionToolContext,
+  type ToolDefinition,
+} from "@earendil-works/pi-coding-agent";
+import install from "./index.js";
+
+function host(dir: string) {
+  const tools: ToolDefinition[] = [];
+  const commands = new Map<string, Parameters<ExtensionAPI["registerCommand"]>[1]>();
+  const listeners = new Map<string, ((event: object, ctx: ExtensionCommandContext) => unknown)[]>();
+  const notices: string[] = [];
+  const widgets = new Set<string>();
+  let session = "first";
+  const ctx = {
+    cwd: dir,
+    hasUI: true,
+    mode: "tui",
+    sessionManager: {
+      getSessionId: () => session,
+      getSessionFile: () => join(dir, session + ".jsonl"),
+    },
+    ui: {
+      setWidget: (name: string, value: unknown) =>
+        value ? widgets.add(name) : widgets.delete(name),
+      notify: (text: string) => notices.push(text),
+    },
+  } as unknown as ExtensionCommandContext;
+  const pi = {
+    events: createEventBus(),
+    on(name: string, fn: (event: object, ctx: ExtensionCommandContext) => unknown) {
+      listeners.set(name, [...(listeners.get(name) ?? []), fn]);
+      return () => {};
+    },
+    registerTool: (tool: ToolDefinition) => tools.push(tool),
+    registerCommand: (name: string, command: Parameters<ExtensionAPI["registerCommand"]>[1]) =>
+      commands.set(name, command),
+  } as unknown as ExtensionAPI;
+  async function fire(type: string) {
+    for (const fn of listeners.get(type) ?? []) await fn({ type }, ctx);
+  }
+  return {
+    pi,
+    tools,
+    commands,
+    ctx,
+    widgets,
+    notices,
+    fire,
+    async start(id: string) {
+      session = id;
+      await fire("session_start");
+    },
+    run: (args: Record<string, unknown>) =>
+      tools[0]!.execute("test", args, undefined, undefined, ctx as unknown as ExtensionToolContext),
+  };
+}
+
+test("one task tool and one command: old package, resume, phase transition, hidden and empty lists", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mpi-tasks-session-"));
+  const previous = process.env.PI_CODING_AGENT_DIR;
+  const previousTasks = process.env.PI_TASKS;
+  const app = host(dir);
+  try {
+    process.env.PI_CODING_AGENT_DIR = dir;
+    delete process.env.PI_TASKS;
+    const settings = join(dir, "settings.json");
+    writeFileSync(settings, JSON.stringify({ packages: ["npm:@tintinweb/pi-tasks@0.9.1"] }));
+    await install(app.pi);
+    expect(app.tools).toHaveLength(0);
+    writeFileSync(
+      settings,
+      JSON.stringify({ packages: [{ source: "npm:@tintinweb/pi-tasks", extensions: [] }] }),
+    );
+    await install(app.pi);
+    expect(app.tools.map((t) => t.name)).toEqual(["task"]);
+    expect([...app.commands.keys()]).toEqual(["tasks"]);
+    const command = app.commands.get("tasks")!;
+    expect((await command.getArgumentCompletions!("con"))?.[0]?.value.trim()).toBe("config");
+    expect(await command.getArgumentCompletions!("config")).toBeNull();
+    const flags = await command.getArgumentCompletions!("-");
+    expect(flags?.map((item) => item.value)).toEqual(["-h", "--help"]);
+    expect((await command.getArgumentCompletions!("--h"))?.[0]?.value).toBe("--help");
+    for (const flag of ["help", "--help", "-h"]) {
+      await command.handler(flag, app.ctx);
+      expect(app.notices.at(-1)).toContain("/tasks");
+    }
+    mkdirSync(join(dir, ".pi"));
+    writeFileSync(join(dir, ".pi/tasks-config.json"), JSON.stringify({ hideAfterSeconds: 0 }));
+    await app.start("first");
+    expect(app.widgets.size).toBe(0);
+    await app.run({
+      action: "init",
+      phases: [
+        { name: "Build", tasks: ["Code"] },
+        { name: "Check", tasks: ["Test", "Review"] },
+      ],
+    });
+    expect(app.widgets.size).toBe(1);
+    const panel = Promise.withResolvers<void>();
+    const exit = Promise.withResolvers<{ action: "close" }>();
+    Object.assign(app.ctx.ui, {
+      custom() {
+        panel.resolve();
+        return exit.promise;
+      },
+    });
+    const opened = command.handler("", app.ctx);
+    await panel.promise;
+    expect(app.widgets.size).toBe(0);
+    await app.run({ action: "update", id: "1", status: "completed" });
+    expect(app.widgets.size).toBe(0);
+    exit.resolve({ action: "close" });
+    await opened;
+    expect(app.widgets.size).toBe(1);
+    const path = join(dir, ".pi/tasks/tasks-first.json");
+    const statuses = () =>
+      JSON.parse(readFileSync(path, "utf8")).tasks.map((task: { status: string }) => task.status);
+    expect(statuses()).toEqual(["completed", "in_progress", "pending"]);
+    await app.fire("session_shutdown");
+    await app.start("other");
+    expect(app.widgets.size).toBe(0);
+    await app.start("first");
+    expect(app.widgets.size).toBe(1);
+    await app.run({ action: "update", id: "2", status: "abandoned" });
+    await app.run({ action: "update", id: "3", status: "completed" });
+    expect(app.widgets.size).toBe(0);
+    expect(statuses()).toEqual(["completed", "abandoned", "completed"]);
+    await app.run({ action: "init", tasks: ["Next"] });
+    expect(app.widgets.size).toBe(1);
+    await app.run({ action: "remove", id: "4" });
+    expect(app.widgets.size).toBe(0);
+  } finally {
+    await app.fire("session_shutdown");
+    if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previous;
+    if (previousTasks === undefined) delete process.env.PI_TASKS;
+    else process.env.PI_TASKS = previousTasks;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

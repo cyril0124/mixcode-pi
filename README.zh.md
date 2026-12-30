@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-基于固定版本 [Pi fork](vendor/pi) 的**多 Tab** 终端 AI 编程助手，打包为单个独立可执行文件，内置 [`pi-packages/`](pi-packages/) 中的 27 个第一方扩展。
+基于固定版本 [Pi fork](vendor/pi) 的**多 Tab** 终端 AI 编程助手，打包为单个独立可执行文件，内置 [`pi-packages/`](pi-packages/) 中的 28 个第一方扩展。
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/github/license/cyril0124/mixcode-pi?style=for-the-badge" alt="License"></a>
@@ -24,7 +24,7 @@
 - **直接使用 fork 的多 Tab 工作区。** Tab、MixCode Home、会话、主题与批处理全部由锁定的 [Pi fork](vendor/pi) 原生提供，不再维护第二套宿主 UI。
 - **Tern 原生界面（TSP），覆盖桌面与手机端。** 普通终端默认走经典 TUI；在 [Tern](https://github.com/stencil-hq/tern)（含 Tern 内的 tmux 窗格与移动端）中自动握手升级为原生渲染界面，支持比例字体排版、深浅色实时同步、鼠标/触控点击、原生选择器与设置面板，以及手机端底部 Status Sheet 和全屏草稿编辑器。
 - **多标签页协作。** 支持 `@tab` 补全存活的同伴标签页并注入隐藏引用上下文，配合 `mpi status` / `mpi ctl` 跨 Tab 或跨实例通信，并提供 `/copy-session-info` 复制当前会话摘要。[详情](pi-packages/mpi-ctl/README.zh.md)。
-- **内置 27 个第一方扩展。** 单文件内嵌全部 `mpi-*` 扩展（同样兼容原生 [Pi](https://pi.dev)）、配套 Skill 以及 fork 的运行期文档与示例。
+- **内置 28 个第一方扩展。** 单文件内嵌全部 `mpi-*` 扩展（同样兼容原生 [Pi](https://pi.dev)）、配套 Skill 以及 fork 的运行期文档与示例。
 - **Zen、Compact 与灵活挂件布局。** 可隐藏顶部 Tab 栏保留后台状态标记，或在窄屏下折叠顶栏、底栏与边框为单行输入框，也支持把扩展挂件放进对话流尾部或右侧分栏。
 - **终端优先交互。** 全屏窗口化对话与鼠标划选复制、Vim 对话浏览、`Ctrl+P` 命令面板、`$skill` / `@file` / `@tab` 补全以及 `/fzf` 路径插入。
 - **声明式 Batch 自动化。** 用 Lua 或 TypeScript 一次拉起整队 Agent Tab 并分发任务，支持 `--batch-dry-run` 预演校验。
@@ -81,15 +81,15 @@ cd mixcode-pi
   <img src="assets/readme-tsp-agents.gif" alt="MixCode Pi Tern TSP 多标签栏与 Agents 总览页" width="900">
 </p>
 
-在手机宽度视口（Tern 移动端远程连接）下，界面会自动切换为紧凑底栏，点击展开底部 **Status Sheet**，配合触控选择器、侧滑挂件抽屉与全屏 **Draft Editor** 完成输入与操作。7 个内置扩展（`mpi-ask-user-question`、`mpi-bash`、`mpi-cron`、`mpi-permission`、`mpi-processes`、`mpi-prompt-history`、`mpi-swarm`）通过 `renderTsp` 提供原生浮层或挂件。没有实现 `renderTsp` 的扩展会自动回退到终端渲染。
+在手机宽度视口（Tern 移动端远程连接）下，界面会自动切换为紧凑底栏，点击展开底部 **Status Sheet**，配合触控选择器、侧滑挂件抽屉与全屏 **Draft Editor** 完成输入与操作。8 个内置扩展（`mpi-ask-user-question`、`mpi-bash`、`mpi-cron`、`mpi-permission`、`mpi-processes`、`mpi-prompt-history`、`mpi-swarm`、`mpi-tasks`）通过 `renderTsp` 提供原生浮层或挂件。没有实现 `renderTsp` 的扩展会自动回退到终端渲染。
 
 <p align="center">
   <img src="assets/readme-tsp-mobile.gif" alt="MixCode Pi Tern TSP 手机端 Status Sheet、模型选择器与全屏草稿编辑器" width="360">
 </p>
 
-### 4. Pi 生态兼容与 27 个内置扩展
+### 4. Pi 生态兼容与 28 个内置扩展
 
-可用 `mpi install` 或 `settings.json` 中的 `packages` 直接安装社区扩展（如 `npm:@tintinweb/pi-tasks`），也可直接使用内置的 27 个 `mpi-*` 扩展：
+可用 `mpi install` 或 `settings.json` 中的 `packages` 直接安装社区扩展（如 `npm:@tintinweb/pi-subagents`），也可直接使用内置的 28 个 `mpi-*` 扩展：
 
 - [`mpi-ask-user-question`](pi-packages/mpi-ask-user-question/README.zh.md)：结构化用户问答工具（`ask_user_question`），同时提供普通终端 TUI 与 Tern TSP 原生界面。
 - [`mpi-auto-rename`](pi-packages/mpi-auto-rename/README.zh.md)：根据上下文自动生成会话标题（`/auto-rename`）。
@@ -113,6 +113,7 @@ cd mixcode-pi
 - [`mpi-stuck-guard`](pi-packages/mpi-stuck-guard/README.zh.md)：拦截超大递归搜索，识别无进展重复调用、Provider 流停滞和反复参数校验失败（`/stuck-guard`）。
 - [`mpi-swarm`](pi-packages/mpi-swarm/README.zh.md)：用 `/swarm` 并行创建各有分工的具名 worker，通过共享看板协作，查看成员状态并管理隔离工作区。
 - [`mpi-system-inspect`](pi-packages/mpi-system-inspect/README.zh.md)：查看实际生效的系统提示词、已启用工具定义及 token 占比（`/system-prompt`、`/system-tools`）。
+- [`mpi-tasks`](pi-packages/mpi-tasks/README.zh.md)：用 `task` 工具分阶段记录计划，点击单行任务栏查看进度，用 `/tasks` 编辑清单。
 - [`mpi-tool-display`](pi-packages/mpi-tool-display/README.zh.md)：工具调用与思考块的紧凑分组渲染。
 - [`mpi-tool-toggle`](pi-packages/mpi-tool-toggle/README.zh.md)：按需对模型隐藏或恢复指定工具（`/tool-toggle`）。
 - [`mpi-tps`](pi-packages/mpi-tps/README.zh.md)：状态行展示可配置的每轮推理指标（默认 `tok/s` 与 `TTFT`，可选 `stall`、`duration`、`tokens`、`cost`），支持 `/tps` 与 `mpi-tps.json`。

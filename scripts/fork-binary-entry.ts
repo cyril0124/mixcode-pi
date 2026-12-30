@@ -530,6 +530,20 @@ import systemInspectTokenBreakdown from "../pi-packages/mpi-system-inspect/token
 import systemInspectTokenEstimate from "../pi-packages/mpi-system-inspect/token-estimate.ts" with {
   type: "text",
 };
+import tasksIndex from "../pi-packages/mpi-tasks/index.ts" with { type: "text" };
+import tasksPackageJson from "../pi-packages/mpi-tasks/package.json" with { type: "text" };
+import tasksConfig from "../pi-packages/mpi-tasks/config.ts" with { type: "text" };
+import tasksTypes from "../pi-packages/mpi-tasks/types.ts" with { type: "text" };
+import tasksStore from "../pi-packages/mpi-tasks/store.ts" with { type: "text" };
+import tasksTool from "../pi-packages/mpi-tasks/tool.ts" with { type: "text" };
+import tasksReminders from "../pi-packages/mpi-tasks/reminders.ts" with { type: "text" };
+import tasksUi from "../pi-packages/mpi-tasks/ui.ts" with { type: "text" };
+import tasksWidget from "../pi-packages/mpi-tasks/widget.ts" with { type: "text" };
+import tasksPanel from "../pi-packages/mpi-tasks/panel.ts" with { type: "text" };
+import tasksSkill from "../pi-packages/mpi-tasks/skills/mpi-tasks/SKILL.md" with { type: "text" };
+import tasksLicense from "../pi-packages/mpi-tasks/LICENSE" with { type: "text" };
+import tasksReadme from "../pi-packages/mpi-tasks/README.md" with { type: "text" };
+import tasksReadmeZh from "../pi-packages/mpi-tasks/README.zh.md" with { type: "text" };
 import toolDisplayAnsiUtils from "../pi-packages/mpi-tool-display/ansi-utils.ts" with {
   type: "text",
 };
@@ -845,6 +859,22 @@ if (!(await tryFastMixcodeCliSubcommand())) {
         "heartbeat.ts": bashHeartbeat,
         "tool-display-config.ts": bashToolDisplayConfig,
         "package.json": bashPackageJson,
+      },
+      "mpi-tasks": {
+        "index.ts": tasksIndex,
+        "package.json": tasksPackageJson,
+        "config.ts": tasksConfig,
+        "types.ts": tasksTypes,
+        "store.ts": tasksStore,
+        "tool.ts": tasksTool,
+        "reminders.ts": tasksReminders,
+        "ui.ts": tasksUi,
+        "widget.ts": tasksWidget,
+        "panel.ts": tasksPanel,
+        "skills/mpi-tasks/SKILL.md": tasksSkill,
+        "LICENSE": tasksLicense,
+        "README.md": tasksReadme,
+        "README.zh.md": tasksReadmeZh,
       },
       "mpi-tool-display": {
         "index.ts": toolDisplayIndex,
