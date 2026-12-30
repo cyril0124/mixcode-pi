@@ -108,7 +108,7 @@ function formatSwarmLaunchInstruction(modeLabel: string): string {
     `<mpi-swarm-launch>`,
     `Swarm is active (${modeLabel}). You are the coordinator.`,
     `Delegate proactively instead of implementing everything solo:`,
-    `- Decompose non-trivial work into 2-4 bounded worker roles with clear scope and deliverables; use \`swarm\` (\`action="add"\`, \`workspace="share"\` for parallel edits).`,
+    `- Decompose non-trivial work into 2-4 bounded worker roles with clear scope and deliverables; issue one \`swarm\` (\`action="add"\`) call per role in parallel, each with a distinct \`name\` and its own \`brief\`. Use \`workspace="share"\` for parallel edits.`,
     `- After dispatching workers, end your turn and wait for \`@coordinator\` board replies instead of duplicating their work.`,
     `- Focus your own turns on task decomposition, reviewing worker outputs (\`peek\`/\`diff\`), landing branches (\`merge\`), and final verification.`,
     `- On follow-up requests, reuse waiting workers via \`swarm_post\` with \`@<name>\` (or add new specialists) while the swarm stays active.`,

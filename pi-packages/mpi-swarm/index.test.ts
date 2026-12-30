@@ -165,6 +165,20 @@ describe("mpi-swarm progressive tool loading (cache-friendly additive)", () => {
     // First before_agent_start delivers hidden coordinator instructions once
     expect(tools.get("swarm")?.description).not.toContain("ONLY call when");
     expect(tools.get("swarm")?.description).toContain("proactively delegate");
+    const swarmTool = tools.get("swarm")!;
+    expect(swarmTool.parameters.properties).not.toHaveProperty("n");
+    expect(swarmTool.parameters.properties).not.toHaveProperty("tasks");
+    for (const batch of [{ n: 3 }, { tasks: ["API", "UI"] }]) {
+      const result = await swarmTool.execute(
+        "batch",
+        { action: "add", name: "dev", brief: "Build", ...batch },
+        undefined,
+        undefined,
+        toolCtx,
+      );
+      expect(result.isError).toBe(true);
+      expect(result.content[0]).toMatchObject({ text: expect.stringContaining("one worker") });
+    }
     expect(tools.get("swarm")?.description).not.toContain("clean up with");
     expect(tools.get("swarm")?.description).toContain("do NOT auto-`kill`");
     expect(tools.get("swarm_post")?.description).not.toContain("ONLY call when");

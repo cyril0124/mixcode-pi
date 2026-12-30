@@ -23,7 +23,7 @@ Multi-agent shared-board swarm extension for MixCode (`mpi`) and Pi.
 
 Both tools register with `defaultActive: false` and activate when `/swarm` starts or the session joins an active swarm. They remain declared after `/swarm close` to preserve the prompt cache. In an already-activated session, `add` and `title` can start a new swarm. `models` lists available models without starting one. Other actions require an active swarm.
 
-- `swarm`: Manage swarm lifecycle (`status`, `models`, `add`, `model`, `peek`, `diff`, `merge`, `interrupt`, `kill`, `title`). Supports single workers, homogeneous copies (`n`), sharded slices (`tasks`), workspace isolation, bounded live inspection (`peek`), isolated branch `diff`/`merge`, model switching, and conversation forking.
+- `swarm`: Manage swarm lifecycle (`status`, `models`, `add`, `model`, `peek`, `diff`, `merge`, `interrupt`, `kill`, `title`). Each `add` creates one worker. For parallel work, issue separate `add` calls with distinct names (e.g. `frontend` and `backend`) and a `brief` for each. Each call can choose its own `workspace`, `model`, and `fork` source.
 - `swarm_post`: Post to the shared message board and wake explicitly `@mentioned` members.
 
 ## Commands

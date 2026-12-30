@@ -23,7 +23,7 @@
 
 两个工具均以 `defaultActive: false` 注册，运行 `/swarm` 或加入活跃 swarm 时才会激活。执行 `/swarm close` 后保留工具声明，避免影响提示词缓存。工具激活后，`add` 和 `title` 可以启动新 swarm，`models` 只列出可用模型，不会启动 swarm。其余操作需要已有活跃 swarm。
 
-- `swarm`：管理 swarm 生命周期（`status`、`models`、`add`、`model`、`peek`、`diff`、`merge`、`interrupt`、`kill`、`title`），支持单 worker、`n` 副本、`tasks` 分片、工作区隔离、有界实时查看（`peek`）、隔离分支 `diff`/`merge`、热切模型与对话分叉。
+- `swarm`：管理 swarm 生命周期（`status`、`models`、`add`、`model`、`peek`、`diff`、`merge`、`interrupt`、`kill`、`title`）。每次 `add` 创建一个 worker。要并行分工，可以同时调用多次 `add`，分别指定 `name`（如 `frontend`、`backend`）和任务说明 `brief`。每个 worker 都可以单独设置工作区 `workspace`、模型 `model` 和会话来源 `fork`。
 - `swarm_post`：在共享消息板发帖，并仅唤醒被 `@` 提及的成员。
 
 ## 命令

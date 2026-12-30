@@ -186,7 +186,7 @@ describe("mpi-swarm store & hub", () => {
     expect(mentions).toEqual(["auth", "tester"]);
   });
 
-  test("full multi-tab lifecycle: add share worktree, sharded tasks, fork, post @mention, switch model, kill & cleanup", async () => {
+  test("full multi-tab lifecycle: add share worktree, parallel assignments, fork, post @mention, switch model, kill & cleanup", async () => {
     const transport = new FakeMultiTabTransport();
     const hub = new SwarmHub(repoDir, { transport });
     const coordActor = {
@@ -200,14 +200,13 @@ describe("mpi-swarm store & hub", () => {
     expect(renamed.title).toBe("Auth Refactor");
 
     // Shared-worktree worker pinned to Haiku
-    const addedOne = await hub.addWorkers(coordActor, {
+    const addedOne = await hub.addWorker(coordActor, {
       name: "auth",
       brief: "Update token verification in auth.ts",
       workspace: "share",
       model: "claude-haiku-4",
     });
-    expect(addedOne.added).toHaveLength(1);
-    const authWorker = addedOne.added[0]!;
+    const authWorker = addedOne.worker;
     expect(authWorker.tabTitle).toBe("S:auth");
     expect(authWorker.workspace).toBe("share");
     expect(fs.existsSync(authWorker.workdir)).toBe(true);
@@ -226,16 +225,18 @@ describe("mpi-swarm store & hub", () => {
       ),
     ).toBe(true);
 
-    // Sharded workers forked from coordinator
-    const sharded = await hub.addWorkers(coordActor, {
-      name: "review",
-      brief: "Audit module",
-      workspace: "inherit",
-      fork: "coordinator",
-      tasks: ["parser", "router"],
-    });
-    expect(sharded.added.map((m) => m.name)).toEqual(["review-1", "review-2"]);
-    expect(sharded.added[0]?.sessionId).toMatch(/^sess-fork-/);
+    const reviews = await Promise.all(
+      ["parser", "router"].map((module, i) =>
+        hub.addWorker(coordActor, {
+          name: "review-" + (i + 1),
+          brief: "Audit " + module,
+          workspace: "inherit",
+          fork: "coordinator",
+        }),
+      ),
+    );
+    expect(reviews.map((r) => r.worker.name)).toEqual(["review-1", "review-2"]);
+    expect(reviews[0]?.worker.sessionId).toMatch(/^sess-fork-/);
 
     // Worker posts to board mentioning @coordinator and @review-1
     const promptCountBefore = transport.prompts.length;
@@ -276,8 +277,8 @@ describe("mpi-swarm store & hub", () => {
     const transport = new FakeMultiTabTransport();
     const hub = new SwarmHub(repoDir, { transport });
     const actor = { sessionId: "sess-coord", cwd: repoDir, availableModels: sampleModels };
-    const { added } = await hub.addWorkers(actor, { name: "all-", brief: "Review" });
-    const oldId = added[0]!.sessionId!;
+    const { worker } = await hub.addWorker(actor, { name: "all-", brief: "Review" });
+    const oldId = worker.sessionId!;
     await transport.closeTab(oldId);
     const before = transport.prompts.length;
     await hub.switchModel(actor, { name: "all-", model: "Claude Haiku 4" });
@@ -296,14 +297,18 @@ describe("mpi-swarm store & hub", () => {
     const transport = new FakeMultiTabTransport();
     const hub = new SwarmHub(repoDir, { transport });
     const actor = { sessionId: "sess-coord", cwd: repoDir, availableModels: sampleModels };
-    const { added, state } = await hub.addWorkers(actor, {
-      name: "dev",
-      n: 2,
+    const { state } = await hub.addWorker(actor, {
+      name: "dev-1",
+      brief: "Review changes",
+      workspace: "share",
+    });
+    const { worker } = await hub.addWorker(actor, {
+      name: "dev-2",
       brief: "Review changes",
       workspace: "share",
     });
     const closeTab = transport.closeTab.bind(transport);
-    const second = added[1]!.sessionId!;
+    const second = worker.sessionId!;
     const alerts: string[] = [];
     transport.closeTab = async (sessionId) => {
       if (sessionId === second) throw new Error("Tab busy");
@@ -317,16 +322,47 @@ describe("mpi-swarm store & hub", () => {
     expect(hub.runWatchdogCheck(state.id)).toEqual([]);
   });
 
+  test("parallel adds preserve each assignment and reject a duplicate before opening its tab", async () => {
+    const transport = new FakeMultiTabTransport();
+    const hub = new SwarmHub(repoDir, { transport });
+    const actor = { sessionId: "sess-coord", cwd: repoDir, availableModels: sampleModels };
+    const results = await Promise.allSettled(
+      ["frontend", "backend", "tester", "BACKEND"].map((name) =>
+        hub.addWorker(actor, { name, brief: `Review ${name}` }),
+      ),
+    );
+    expect(results.map((result) => result.status)).toEqual([
+      "fulfilled",
+      "fulfilled",
+      "fulfilled",
+      "rejected",
+    ]);
+    const { swarm } = hub.resolveActor(actor.sessionId)!;
+    expect(transport.tabs).toHaveLength(4);
+    expect(swarm.members.map((m) => m.name).sort()).toEqual(["backend", "frontend", "tester"]);
+    const messages = hub.store.readMessages(swarm.id);
+    expect(messages).toHaveLength(3);
+    for (const member of swarm.members) {
+      expect(member.tabTitle).toBe("S:" + member.name);
+      expect(member.brief).toBe("Review " + member.name);
+      expect(messages.filter((msg) => msg.mentions.includes(member.name))).toHaveLength(1);
+      expect(
+        transport.prompts.filter(
+          (p) => p.sessionId === member.sessionId && p.prompt.includes(member.brief!),
+        ),
+      ).toHaveLength(1);
+    }
+  });
+
   test("worker close and failed tab shutdown preserve live membership and workspace", async () => {
     const transport = new FakeMultiTabTransport();
     const hub = new SwarmHub(repoDir, { transport });
     const actor = { sessionId: "sess-coord", cwd: repoDir, availableModels: sampleModels };
-    const { added } = await hub.addWorkers(actor, {
+    const { worker } = await hub.addWorker(actor, {
       name: "dev",
       brief: "Edit",
       workspace: "share",
     });
-    const worker = added[0]!;
     const child = { ...actor, sessionId: worker.sessionId!, cwd: worker.workdir };
     await expect(hub.killWorker(child, "all", { closeSwarm: true })).rejects.toThrow(/coordinator/);
     transport.closeTab = async () => {
@@ -341,12 +377,11 @@ describe("mpi-swarm store & hub", () => {
     const transport = new FakeMultiTabTransport();
     const hub = new SwarmHub(repoDir, { transport });
     const actor = { sessionId: "sess-coord", cwd: repoDir, availableModels: sampleModels };
-    const { added } = await hub.addWorkers(actor, {
+    const { worker } = await hub.addWorker(actor, {
       name: "coder",
       brief: "Review the code",
       workspace: "share",
     });
-    const worker = added[0]!;
     const dir = path.join(worker.workdir, ".drafts");
     fs.mkdirSync(dir, { recursive: true });
     const files = ["a.txt", "b.txt", "c.txt", "d.txt"].map((name) => path.join(dir, name));
@@ -372,13 +407,13 @@ describe("mpi-swarm store & hub", () => {
       availableModels: sampleModels,
     };
 
-    const { added } = await hub.addWorkers(coordActor, {
+    const { worker } = await hub.addWorker(coordActor, {
       name: "coder",
       brief: "Implement feature",
       workspace: "share",
     });
-    const coder = added[0]!;
-    await hub.addWorkers(coordActor, {
+    const coder = worker;
+    await hub.addWorker(coordActor, {
       name: "checker",
       brief: "Read-only check",
       workspace: "inherit",
@@ -423,12 +458,12 @@ describe("mpi-swarm store & hub", () => {
       availableModels: sampleModels,
     };
 
-    const added = await hub.addWorkers(coordActor, {
+    const added = await hub.addWorker(coordActor, {
       name: "builder",
       brief: "Build project",
       workspace: "inherit",
     });
-    const builder = added.added[0]!;
+    const builder = added.worker;
     const tab = transport.tabs.find((t) => t.sessionId === builder.sessionId)!;
 
     // Worker hits permission dialog: after 15s watchdog emits one-shot needs-input alert
@@ -494,12 +529,12 @@ describe("mpi-swarm store & hub", () => {
     const s1 = hub.ensureSwarm(actor1, "Auth Refactor");
     expect(s1.swarm.badge).toBe(1);
     expect(s1.swarm.color).toBe("cyan");
-    const added1 = await hub.addWorkers(actor1, {
+    const added1 = await hub.addWorker(actor1, {
       name: "auth",
       brief: "Refactor auth",
       workspace: "inherit",
     });
-    const w1 = added1.added[0]!;
+    const w1 = added1.worker;
     expect(w1.tabTitle).toBe("S:auth");
     expect(transport.colors.get("sess-coord")).toBe("cyan");
     expect(transport.colors.get(w1.sessionId!)).toBe("cyan");
@@ -508,12 +543,12 @@ describe("mpi-swarm store & hub", () => {
     const s2 = hub.ensureSwarm(actor2, "API Cleanup");
     expect(s2.swarm.badge).toBe(2);
     expect(s2.swarm.color).toBe("magenta");
-    const added2 = await hub.addWorkers(actor2, {
+    const added2 = await hub.addWorker(actor2, {
       name: "auth",
       brief: "Clean API auth middleware",
       workspace: "inherit",
     });
-    const w2 = added2.added[0]!;
+    const w2 = added2.worker;
     expect(w2.tabTitle).toBe("S2:auth");
     expect(transport.colors.get("sess-coord-2")).toBe("magenta");
     expect(transport.colors.get(w2.sessionId!)).toBe("magenta");
@@ -541,12 +576,12 @@ describe("mpi-swarm store & hub", () => {
     };
 
     // Spawn without explicit model inherits coordinator currentModelRef and sends /model before brief
-    const added = await hub.addWorkers(coordActor, {
+    const added = await hub.addWorker(coordActor, {
       name: "worker-a",
       brief: "Audit module A",
       workspace: "inherit",
     });
-    const wA = added.added[0]!;
+    const wA = added.worker;
     expect(wA.model).toBe("anthropic/claude-haiku-4");
     const promptsA = transport.prompts.filter((p) => p.sessionId === wA.sessionId);
     expect(promptsA.length).toBeGreaterThanOrEqual(2);
@@ -554,21 +589,21 @@ describe("mpi-swarm store & hub", () => {
     expect(promptsA[1]!.prompt).toContain("Audit module A");
 
     // Forking without explicit model inherits the fork-source worker's model
-    const explicit = await hub.addWorkers(coordActor, {
+    const explicit = await hub.addWorker(coordActor, {
       name: "worker-b",
       brief: "Audit module B",
       workspace: "inherit",
       model: "anthropic/claude-sonnet-4",
     });
-    expect(explicit.added[0]!.model).toBe("anthropic/claude-sonnet-4");
+    expect(explicit.worker.model).toBe("anthropic/claude-sonnet-4");
 
-    const forked = await hub.addWorkers(coordActor, {
+    const forked = await hub.addWorker(coordActor, {
       name: "worker-b-fork",
       brief: "Continue B",
       workspace: "inherit",
       fork: "worker-b",
     });
-    const wFork = forked.added[0]!;
+    const wFork = forked.worker;
     expect(wFork.model).toBe("anthropic/claude-sonnet-4");
     const promptsFork = transport.prompts.filter((p) => p.sessionId === wFork.sessionId);
     expect(promptsFork[0]!.prompt).toBe("/model anthropic/claude-sonnet-4");
@@ -590,12 +625,12 @@ describe("mpi-swarm store & hub", () => {
       currentModelRef: "anthropic/claude-sonnet-4",
     };
 
-    const added = await hub.addWorkers(coordActor, {
+    const added = await hub.addWorker(coordActor, {
       name: "auditor",
       brief: "Audit auth paths",
       workspace: "inherit",
     });
-    const auditor = added.added[0]!;
+    const auditor = added.worker;
     hub.recordSessionFile(auditor.sessionId!, "/tmp/sessions/auditor.jsonl");
     hub.recordSessionFile("sess-coord", "/tmp/sessions/coord.jsonl");
 
@@ -641,12 +676,12 @@ describe("mpi-swarm store & hub", () => {
       currentModelRef: "anthropic/claude-sonnet-4",
     };
 
-    const added = await hub.addWorkers(coordActor, {
+    const added = await hub.addWorker(coordActor, {
       name: "runner",
       brief: "Run long integration suite",
       workspace: "inherit",
     });
-    const runner = added.added[0]!;
+    const runner = added.worker;
     const tab = transport.tabs.find((t) => t.sessionId === runner.sessionId)!;
 
     // Active tool progress keeps resetting the stall clock past the 60s threshold
@@ -706,12 +741,12 @@ describe("mpi-swarm store & hub", () => {
       currentModelRef: "anthropic/claude-sonnet-4",
     };
 
-    const branchAdded = await hub.addWorkers(coordActor, {
+    const branchAdded = await hub.addWorker(coordActor, {
       name: "cloner",
       brief: "Work in isolated clone",
       workspace: "branch",
     });
-    const cloner = branchAdded.added[0]!;
+    const cloner = branchAdded.worker;
     configureTestGitIdentity(cloner.workdir);
 
     // Worker commits inside its isolated clone
@@ -729,12 +764,12 @@ describe("mpi-swarm store & hub", () => {
     expect(fs.existsSync(cloner.workdir)).toBe(true);
 
     // Share mode: worker switches to another branch inside worktree and commits there
-    const shareAdded = await hub.addWorkers(coordActor, {
+    const shareAdded = await hub.addWorker(coordActor, {
       name: "switcher",
       brief: "Work in worktree on custom branch",
       workspace: "share",
     });
-    const switcher = shareAdded.added[0]!;
+    const switcher = shareAdded.worker;
     execFileSync("git", ["checkout", "-q", "-b", "custom-worker-branch"], {
       cwd: switcher.workdir,
     });
@@ -795,14 +830,18 @@ describe("mpi-swarm store & hub", () => {
     const owner = new SwarmHub(repoDir, { transport, now: () => clock });
     const peer = new SwarmHub(repoDir, { transport: mirror, now: () => clock });
     const actor = { sessionId: "sess-coord", cwd: repoDir, availableModels: sampleModels };
-    const { state, added } = await owner.addWorkers(actor, {
-      name: "qa",
-      brief: "Inspect the two worktrees",
-      n: 2,
+    const { state, worker } = await owner.addWorker(actor, {
+      name: "qa-1",
+      brief: "Inspect the first worktree",
       workspace: "share",
     });
-    const first = added[0]!.sessionId!;
-    const second = added[1]!.sessionId!;
+    const other = await owner.addWorker(actor, {
+      name: "qa-2",
+      brief: "Inspect the second worktree",
+      workspace: "share",
+    });
+    const first = worker.sessionId!;
+    const second = other.worker.sessionId!;
     mirror.tabs.push({ ...transport.tabs[1]!, status: "idle", tokensTotal: 2512 });
     Object.assign(transport.tabs[1]!, { status: "running", tokensTotal: 82896, lastTool: "read" });
     Object.assign(transport.tabs[2]!, { status: "thinking", tokensTotal: 85408 });
@@ -823,9 +862,9 @@ describe("mpi-swarm store & hub", () => {
       expect(owner.runWatchdogCheck(state.id)).toEqual([]);
       expect(fs.statSync(statePath).ino).toBe(inode);
     }
-    expect(owner.store.readMessages(state.id)).toHaveLength(1);
-    await peer.postToBoard(actor, "Recorded a note, no wakeup");
     expect(owner.store.readMessages(state.id)).toHaveLength(2);
+    await peer.postToBoard(actor, "Recorded a note, no wakeup");
+    expect(owner.store.readMessages(state.id)).toHaveLength(3);
     transport.tabs[1]!.status = "idle";
     expect(owner.runWatchdogCheck(state.id).map((a) => a.kind)).toEqual(["silent-finish"]);
     expect(peer.runWatchdogCheck(state.id)).toEqual([]);
@@ -840,7 +879,7 @@ describe("mpi-swarm store & hub", () => {
     transport.pid = previousPid;
     const actor = { sessionId: "sess-coord", cwd: repoDir, availableModels: sampleModels };
     const original = new SwarmHub(repoDir, { transport });
-    const { state } = await original.addWorkers(actor, { name: "qa", brief: "Review" });
+    const { state } = await original.addWorker(actor, { name: "qa", brief: "Review" });
     transport.pid = process.pid;
     const restored = new SwarmHub(repoDir, { transport });
     transport.tabs[1]!.status = "running";
@@ -863,12 +902,12 @@ describe("mpi-swarm store & hub", () => {
       currentModelRef: "anthropic/claude-sonnet-4",
     };
 
-    const added = await hub.addWorkers(coordActor, {
+    const added = await hub.addWorker(coordActor, {
       name: "analyst",
       brief: "Analyze traces",
       workspace: "inherit",
     });
-    const analyst = added.added[0]!;
+    const analyst = added.worker;
     const tab = transport.tabs.find((t) => t.sessionId === analyst.sessionId)!;
     tab.status = "running";
     tab.lastTool = "bash: bun test";
@@ -896,7 +935,7 @@ describe("mpi-swarm store & hub", () => {
     expect(afterSwitch?.sessionFile).toBe("/tmp/sessions/analyst-concurrent.jsonl");
   });
 
-  test("addWorkers closes orphan tab if explicit /model command fails after createTab", async () => {
+  test("addWorker closes orphan tab if explicit /model command fails after createTab", async () => {
     const transport = new FakeMultiTabTransport();
     const origSendPrompt = transport.sendPrompt.bind(transport);
     transport.sendPrompt = async (opts) => {
@@ -914,7 +953,7 @@ describe("mpi-swarm store & hub", () => {
     };
 
     await expect(
-      hub.addWorkers(coordActor, {
+      hub.addWorker(coordActor, {
         name: "badmodel",
         brief: "Should clean up tab",
         workspace: "inherit",
@@ -923,6 +962,9 @@ describe("mpi-swarm store & hub", () => {
     ).rejects.toThrow("model switch failed");
     // Only the coordinator tab remains; the half-initialized worker tab was closed
     expect(transport.tabs.map((t) => t.sessionId)).toEqual(["sess-coord"]);
+    transport.sendPrompt = origSendPrompt;
+    const retry = await hub.addWorker(coordActor, { name: "badmodel", brief: "Retry" });
+    expect(retry.worker.tabTitle).toBe("S:badmodel");
   });
 
   test("diffWorker & mergeWorker land share worktree cleanly, abort conflicts safely, and kill deletes merged branch", async () => {
@@ -935,12 +977,12 @@ describe("mpi-swarm store & hub", () => {
       currentModelRef: "anthropic/claude-sonnet-4",
     };
 
-    const added = await hub.addWorkers(coordActor, {
+    const added = await hub.addWorker(coordActor, {
       name: "merger",
       brief: "Implement feature in worktree",
       workspace: "share",
     });
-    const merger = added.added[0]!;
+    const merger = added.worker;
     const tab = transport.tabs.find((t) => t.sessionId === merger.sessionId)!;
     tab.status = "idle";
 
@@ -967,12 +1009,12 @@ describe("mpi-swarm store & hub", () => {
     expect(branches).toBe("");
 
     // Conflict safety: conflicting worker branch aborts cleanly leaving root repo clean
-    const conflictAdded = await hub.addWorkers(coordActor, {
+    const conflictAdded = await hub.addWorker(coordActor, {
       name: "conflicter",
       brief: "Edit README",
       workspace: "share",
     });
-    const conflicter = conflictAdded.added[0]!;
+    const conflicter = conflictAdded.worker;
     const cTab = transport.tabs.find((t) => t.sessionId === conflicter.sessionId)!;
     cTab.status = "idle";
     fs.writeFileSync(path.join(conflicter.workdir, "README.md"), "# worker change\n");
@@ -1018,12 +1060,12 @@ describe("mpi-swarm store & hub", () => {
       currentModelRef: "anthropic/claude-sonnet-4",
     };
 
-    const added = await hub.addWorkers(coordActor, {
+    const added = await hub.addWorker(coordActor, {
       name: "focused",
       brief: "Needs permission",
       workspace: "inherit",
     });
-    const worker = added.added[0]!;
+    const worker = added.worker;
     const tab = transport.tabs.find((t) => t.sessionId === worker.sessionId)!;
     tab.status = "running";
     tab.waitingForInputCount = 1;

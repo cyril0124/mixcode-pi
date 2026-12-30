@@ -39,12 +39,12 @@ const swarmToolSchema = Type.Object({
   name: Type.Optional(
     Type.String({
       description:
-        "Worker roster name for add/model/peek/diff/merge/interrupt/kill (lowercase [a-z0-9_-], up to 24 chars; base name when n or tasks is set; 'all' for model/interrupt; specific worker or group for kill; or 'coordinator' for peek).",
+        "Worker roster name for add/model/peek/diff/merge/interrupt/kill (lowercase [a-z0-9_-], up to 24 chars; for add, use a unique role such as frontend; 'all' for model/interrupt; specific worker or group for kill; or 'coordinator' for peek).",
     }),
   ),
   brief: Type.Optional(
     Type.String({
-      description: "Assignment posted publicly on the shared board for add.",
+      description: "One worker’s assignment for add, posted publicly on the shared board.",
     }),
   ),
   workspace: Type.Optional(swarmWorkspaceSchema),
@@ -57,16 +57,6 @@ const swarmToolSchema = Type.Object({
     Type.String({
       description:
         "Existing member name (or 'coordinator') whose conversation history the new worker forks from.",
-    }),
-  ),
-  n: Type.Optional(
-    Type.Number({
-      description: "Spawn n homogeneous copies (<name>-1..<name>-n) for add.",
-    }),
-  ),
-  tasks: Type.Optional(
-    Type.Array(Type.String(), {
-      description: "Per-worker slice targets (<name>-1..<name>-k) for add.",
     }),
   ),
   title: Type.Optional(
@@ -286,7 +276,7 @@ export function createSwarmTool(options: {
     label: "Swarm",
     defaultActive: false,
     description:
-      'Coordinate a multi-agent swarm on a shared message board backed by MixCode multi-tab (or in-process sessions on pure Pi). While a swarm is active, proactively delegate bounded subtasks to 2-4 specialized workers with `add` (use `workspace: "share"` for parallel edits), check progress with `status`/`peek`, land isolated branches with `diff`/`merge`, and steer with `model`/`interrupt`/`title`. Keep workers in `waiting` after finishing a round (0 tokens until woken via `swarm_post`); do NOT auto-`kill` workers on completion (use `kill` only for a specific broken/obsolete worker; closing the whole swarm via `/swarm close` is user-controlled).',
+      'Coordinate a multi-agent swarm on a shared message board backed by MixCode multi-tab (or in-process sessions on pure Pi). While a swarm is active, proactively delegate bounded subtasks to 2-4 specialized workers by issuing one `add` call per worker in parallel, each with a unique `name` and its own `brief` (use `workspace: "share"` for parallel edits), check progress with `status`/`peek`, land isolated branches with `diff`/`merge`, and steer with `model`/`interrupt`/`title`. Keep workers in `waiting` after finishing a round (0 tokens until woken via `swarm_post`); do NOT auto-`kill` workers on completion (use `kill` only for a specific broken/obsolete worker; closing the whole swarm via `/swarm close` is user-controlled).',
     parameters: swarmToolSchema,
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
       const hub = options.getHub(ctx.cwd);
@@ -362,31 +352,32 @@ export function createSwarmTool(options: {
           case "add": {
             if (!params.name) throw new Error("add action requires `name`.");
             if (!params.brief) throw new Error("add action requires `brief`.");
-            const res = await hub.addWorkers(actor, {
+            if ("n" in params || "tasks" in params) {
+              throw new Error(
+                "add creates one worker. Send separate calls in parallel with distinct names and briefs, without n or tasks.",
+              );
+            }
+            const res = await hub.addWorker(actor, {
               name: params.name,
               brief: params.brief,
               workspace: params.workspace,
               model: params.model,
               fork: params.fork,
-              n: params.n,
-              tasks: params.tasks,
             });
             options.onMutated(ctx);
-            const names = res.added
-              .map((m) => `${m.name}${m.tabTitle ? ` (${m.tabTitle})` : ""}`)
-              .join(", ");
+            const { name, tabTitle } = res.worker;
             return {
               content: [
                 {
                   type: "text",
-                  text: `Spawned ${res.added.length} worker(s): ${names}\nBoard message #${res.message.id} posted.`,
+                  text: `Spawned worker: ${name}${tabTitle ? ` (${tabTitle})` : ""}\nBoard message #${res.message.id} posted.`,
                 },
               ],
               details: {
                 action: "add",
                 swarmId: res.state.id,
                 title: res.state.title,
-                summary: `Added ${res.added.map((m) => m.name).join(", ")}`,
+                summary: `Added ${name}`,
               },
             };
           }

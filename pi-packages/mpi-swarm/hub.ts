@@ -147,13 +147,11 @@ export interface AddWorkerOptions {
   readonly workspace?: SwarmWorkspaceMode;
   readonly model?: string;
   readonly fork?: string;
-  readonly n?: number;
-  readonly tasks?: readonly string[];
 }
 
 export interface AddWorkerResult {
   readonly state: SwarmState;
-  readonly added: readonly SwarmMember[];
+  readonly worker: SwarmMember;
   readonly message: SwarmBoardMessage;
 }
 
@@ -252,6 +250,7 @@ export class SwarmHub {
   private readonly listeners = new Set<() => void>();
   private readonly inProcessWorkers = new Map<string, InProcessWorkerHandle>();
   private readonly recentWakeTimestamps = new Map<string, number[]>();
+  private readonly pendingAdds = new Set<string>();
   private readonly killingMembers = new Set<string>();
   private readonly alertedHealthByMember = new Map<string, SwarmWatchdogAlertKind>();
   private readonly silentFinishNotifiedDispatch = new Map<string, number>();
@@ -925,48 +924,22 @@ export class SwarmHub {
     return next;
   }
 
-  /** Spawn one worker, `n` copies (`<name>-1..n`), or sharded `tasks`, and post their brief on the board. */
-  async addWorkers(actor: SwarmActorContext, options: AddWorkerOptions): Promise<AddWorkerResult> {
-    const baseName = validateWorkerName(options.name);
+  async addWorker(actor: SwarmActorContext, options: AddWorkerOptions): Promise<AddWorkerResult> {
+    const name = validateWorkerName(options.name);
     const brief = options.brief.trim();
     if (!brief) throw new Error("add requires a non-empty brief.");
-    const workspace: SwarmWorkspaceMode = options.workspace ?? "inherit";
-
-    if (options.n !== undefined && options.tasks !== undefined && options.tasks.length > 0) {
-      throw new Error("Pass either `n` or `tasks`, not both.");
+    const workspace = options.workspace ?? "inherit";
+    const { swarm: state, memberName: creatorName } = this.ensureSwarm(actor);
+    const key = state.id + ":" + name;
+    const existing = state.members.find(
+      (member) => member.name === name && member.status !== "killed",
+    );
+    if (existing) {
+      throw new Error(
+        `Worker "${name}" already exists (status: ${existing.status}). Use swarm_post with @${name} to follow up.`,
+      );
     }
-
-    const targets: Array<{ name: string; taskBrief: string }> = [];
-    if (options.tasks && options.tasks.length > 0) {
-      for (let i = 0; i < options.tasks.length; i++) {
-        const name = validateWorkerName(`${baseName}-${i + 1}`);
-        targets.push({
-          name,
-          taskBrief: `${brief}\n\nAssigned slice: ${options.tasks[i]}`,
-        });
-      }
-    } else if (options.n !== undefined && options.n > 1) {
-      if (!Number.isInteger(options.n) || options.n < 1 || options.n > 12) {
-        throw new Error("`n` must be an integer between 1 and 12.");
-      }
-      for (let i = 1; i <= options.n; i++) {
-        targets.push({ name: validateWorkerName(`${baseName}-${i}`), taskBrief: brief });
-      }
-    } else {
-      targets.push({ name: baseName, taskBrief: brief });
-    }
-
-    const { swarm: initialSwarm, memberName: creatorName } = this.ensureSwarm(actor);
-    let state = initialSwarm;
-
-    // Validate no live collision before mutating disk/tabs.
-    for (const target of targets) {
-      const existing = state.members.find((m) => m.name === target.name);
-      if (existing && existing.status !== "killed") {
-        throw new Error(`Worker "${target.name}" already exists (status: ${existing.status}).`);
-      }
-    }
-
+    if (this.pendingAdds.has(key)) throw new Error(`Worker "${name}" is already being created.`);
     const chosenModel = options.model
       ? findMatchingModelChoice(options.model, actor.availableModels)
       : undefined;
@@ -997,27 +970,27 @@ export class SwarmHub {
 
     const effectiveModelRef = chosenModel?.ref ?? forkSourceModelRef ?? actor.currentModelRef;
 
-    const useMultiTab = this.transport.isAvailable();
-    if (useMultiTab) {
-      await this.syncMultiSwarmTabVisuals(state);
-    }
-    const numberedTabs = (state.badge ?? 1) > 1 || this.countActiveSwarms() >= 2;
-    const added: SwarmMember[] = [];
-    let anchorSessionId = state.coordinatorSessionId;
-    const liveMembers = state.members.filter((m) => m.status !== "killed" && m.sessionId);
-    if (liveMembers.length > 0) {
-      anchorSessionId = liveMembers[liveMembers.length - 1]!.sessionId!;
-    }
+    this.pendingAdds.add(key);
+    try {
+      const useMultiTab = this.transport.isAvailable();
+      if (useMultiTab) {
+        await this.syncMultiSwarmTabVisuals(state);
+      }
+      const numberedTabs = (state.badge ?? 1) > 1 || this.countActiveSwarms() >= 2;
+      let anchorSessionId = state.coordinatorSessionId;
+      const liveMembers = state.members.filter((m) => m.status !== "killed" && m.sessionId);
+      if (liveMembers.length > 0) {
+        anchorSessionId = liveMembers[liveMembers.length - 1]!.sessionId!;
+      }
 
-    for (const target of targets) {
       const prepared = await prepareWorkerWorkspace({
         rootCwd: this.rootCwd,
         swarmId: state.id,
-        workerName: target.name,
+        workerName: name,
         mode: workspace,
       });
 
-      const tabTitle = formatWorkerTabTitle(state, target.name, numberedTabs);
+      const tabTitle = formatWorkerTabTitle(state, name, numberedTabs);
       let sessionId: string | undefined;
       let actualTabTitle: string | undefined;
       let runtimeKind: "multi-tab" | "in-process" = "in-process";
@@ -1041,7 +1014,6 @@ export class SwarmHub {
               });
           sessionId = created.session;
           actualTabTitle = created.tab;
-          anchorSessionId = created.session;
           if (state.color && this.transport.setTabColor) {
             try {
               await this.transport.setTabColor(created.session, state.color);
@@ -1087,7 +1059,7 @@ export class SwarmHub {
           ...(resolvedModel ? { model: resolvedModel } : {}),
         });
         sessionId = created.session.sessionId;
-        this.inProcessWorkers.set(`${state.id}:${target.name}`, {
+        this.inProcessWorkers.set(`${state.id}:${name}`, {
           session: created.session,
           busy: false,
         });
@@ -1095,13 +1067,13 @@ export class SwarmHub {
 
       const now = Date.now();
       const member: SwarmMember = {
-        name: target.name,
+        name,
         role: "worker",
         workspace,
         workdir: prepared.workdir,
         branch: prepared.branch,
         model: effectiveModelRef,
-        brief: target.taskBrief,
+        brief,
         parentName: creatorName,
         forkedFrom: options.fork?.trim().toLowerCase(),
         sessionId,
@@ -1111,36 +1083,20 @@ export class SwarmHub {
         createdAt: now,
         updatedAt: now,
       };
-      state = this.store.upsertMember(state.id, member);
-      added.push(member);
+      this.store.upsertMember(state.id, member);
+      const posted = this.store.appendMessage(state.id, {
+        from: creatorName,
+        text: `@${name} ${brief}`,
+        mentions: [name],
+        kind: "brief",
+      });
+      const recent = this.store.readMessages(state.id, { limit: 10 });
+      await this.wakeMember(posted.state, member, posted.message, recent, actor);
+      this.emitChange();
+      return { state: posted.state, worker: member, message: posted.message };
+    } finally {
+      this.pendingAdds.delete(key);
     }
-
-    // Post the assignment brief onto the public shared board and wake every newly added worker.
-    const mentionLine = added.map((m) => `@${m.name}`).join(" ");
-    const boardText =
-      added.length === 1
-        ? `${mentionLine} ${added[0]!.brief}`
-        : `${mentionLine} ${brief}\n${added.map((m) => `- @${m.name}: ${m.brief}`).join("\n")}`;
-
-    const posted = this.store.appendMessage(state.id, {
-      from: creatorName,
-      text: boardText,
-      mentions: added.map((m) => m.name),
-      kind: "brief",
-    });
-    state = posted.state;
-
-    const recentMessages = this.store.readMessages(state.id, { limit: 10 });
-    for (const member of added) {
-      const targetMsg: SwarmBoardMessage = {
-        ...posted.message,
-        text: `@${member.name} ${member.brief ?? brief}`,
-      };
-      await this.wakeMember(state, member, targetMsg, recentMessages, actor);
-    }
-
-    this.emitChange();
-    return { state, added, message: posted.message };
   }
 
   /** Post a message onto the shared board and wake every explicitly `@mentioned` member. */
@@ -1580,7 +1536,7 @@ export class SwarmHub {
       let tabTitle = member.tabTitle;
       const snap = this.transport.readSnapshot();
       const exists = sessionId && snap?.tabs.some((t) => t.sessionId === sessionId);
-      if (!exists) {
+      if (!exists && message.kind !== "brief") {
         // Revive a stopped tab in its preserved workdir.
         const numberedTabs = (swarm.badge ?? 1) > 1 || this.countActiveSwarms() >= 2;
         const created = await this.transport.createTab({

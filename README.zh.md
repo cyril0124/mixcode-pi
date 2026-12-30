@@ -111,7 +111,7 @@ cd mixcode-pi
 - [`mpi-skill-refs`](pi-packages/mpi-skill-refs/README.zh.md)：行内 `$skill` 模糊补全与提示词展开。
 - [`mpi-subagent-watchdog`](pi-packages/mpi-subagent-watchdog/README.zh.md)：后台子代理连续 5 分钟没有活动时提醒主代理，不会自动停止任务。
 - [`mpi-stuck-guard`](pi-packages/mpi-stuck-guard/README.zh.md)：拦截超大递归搜索，识别无进展重复调用、Provider 流停滞和反复参数校验失败（`/stuck-guard`）。
-- [`mpi-swarm`](pi-packages/mpi-swarm/README.zh.md)：通过 `/swarm` 协调多个 Agent，共享消息看板，管理隔离工作区，查看各 Agent 的运行状态。
+- [`mpi-swarm`](pi-packages/mpi-swarm/README.zh.md)：用 `/swarm` 并行创建各有分工的具名 worker，通过共享看板协作，查看成员状态并管理隔离工作区。
 - [`mpi-system-inspect`](pi-packages/mpi-system-inspect/README.zh.md)：查看实际生效的系统提示词、已启用工具定义及 token 占比（`/system-prompt`、`/system-tools`）。
 - [`mpi-tool-display`](pi-packages/mpi-tool-display/README.zh.md)：工具调用与思考块的紧凑分组渲染。
 - [`mpi-tool-toggle`](pi-packages/mpi-tool-toggle/README.zh.md)：按需对模型隐藏或恢复指定工具（`/tool-toggle`）。
