@@ -74,7 +74,9 @@ Omit `--expect-response` unless explicitly requested. After ACK, **end your turn
 
 ## Tab lifecycle
 
-Prefer native ctl over `/new-session` and `/close-session`. Confirm before closing a tab you didn't create. For create/clone, use at most one title (positional or `--title`), `--cwd` only with an existing directory, and `--after-session <id>` for placement.
+Prefer ctl over `/new-session` and `/close-session`. Confirm before closing a tab you didn't create. Create/clone: one optional title (positional or `--title`), existing `--cwd` directory, `--after-session <id>` for placement.
+
+`abort-tab` stops the current turn, not the tab. Verify `--pid` and `--session`; interrupt only on explicit user request.
 
 # Reference
 
@@ -101,11 +103,11 @@ agentDir = $PI_CODING_AGENT_DIR   # if set, non-empty; leading ~ is expanded
 
 ## Targeting and focus
 
-- `--tab <title>` and `--session <id>` (`home` for Home) are mutually exclusive and **do not switch UI focus** by default.
-- Add `--focus` alongside `--tab` or `--session` to switch UI focus before executing (required for live keys without a waiting overlay) (`--focus` alone is an error except on `create-tab` and `clone-tab`, where it focuses the new tab).
-- Omit `--tab` and `--session` to target the live UI focus (output notes `live focus` / `reason`). Exceptions: `create-tab` rejects `--tab`/`--session`, and `close-tab` requires `--tab` or `--session`.
-- Duplicate tab titles require `--session <id>`.
-- A tab still loading extensions has status `Not Ready` and rejects ctl commands until ready.
+- Choose `--tab <title>` or `--session <id>` (`home` for Home). Use `--session` for duplicate titles or across renames. Neither switches focus by default.
+- `--focus` switches to the target before execution (required for live keys without a waiting overlay). It requires a target except on create/clone, where it focuses the new tab.
+- `set-color`, `rename-tab` and `abort-tab` ignore `--focus` and reject Home.
+- No target: live UI focus (`live focus` / `reason`). `create-tab` forbids a target; `close-tab` requires one.
+- `Not Ready`: wait for extensions to load before sending commands.
 
 ## Commands
 
@@ -123,6 +125,9 @@ load-extension <path...> [--continue <prompt>]
 create-tab [title | --title <title>] [--cwd <path>] [--after-session <id>]
 clone-tab [title | --title <title>] [--cwd <path>] [--after-session <id>]
 close-tab
+set-color <color|clear>
+rename-tab <title> | --title <title>
+abort-tab
 ```
 
 - `last-message` requires `--role`; count from 1, newest first.
@@ -161,14 +166,15 @@ close-tab
 
 ### `mpi ctl ... --json`
 
-Common envelope: `{ "ok", "op", "pid", "tab", "session", "reason"?, ... }` (plus `"error"` when `ok` is `false`).
+Envelope: `{ ok, op, pid, tab, session, reason? }` plus `error` on failure.
 
-- `last-message --role a|u --json`: adds `role`, `from`, `to`, `messages: [{ role, text, timestamp?, time }]`.
-- `last-tool --json`: adds `from`, `to`, `tools: [{ title, status, command?, text, timestamp?, time }]`.
-- `wait --json`: adds `status`, `timeout`, `timedOut`.
-- `dump-screen --json`: adds `width`, `text` (ANSI stripped unless `--ansi`).
-- `compact --json`: adds `status` (`"started" | "queued"`), `queued`, `continued`, and optional `modelRef`.
-- `load-extension --json`: adds `status` (`"loaded" | "queued"`), `paths`, `queued`, `continued`.
-- `create-tab --json` / `clone-tab --json`: `tab` and `session` identify the newly created/cloned tab; adds `workdir`.
-- `close-tab --json`: adds `workdir`, `closed: true`.
-- `send-prompt --json` / `send-keys --json`: envelope only (`ok: true`).
+- `last-message --role a|u`: `role`, `from`, `to`, `messages: [{ role, text, timestamp?, time }]`.
+- `last-tool`: `from`, `to`, `tools: [{ title, status, command?, text, timestamp?, time }]`.
+- `wait`: `status`, `timeout`, `timedOut`.
+- `dump-screen`: `width`, `text` (ANSI stripped unless `--ansi`).
+- `compact`: `status` (`"started" | "queued"`), `queued`, `continued`, and optional `modelRef`.
+- `load-extension`: `status` (`"loaded" | "queued"`), `paths`, `queued`, `continued`.
+- `create-tab` / `clone-tab`: `tab` and `session` identify the newly created/cloned tab; adds `workdir`.
+- `close-tab`: `workdir`, `closed: true`.
+- `set-color` / `rename-tab`: `workdir`.
+- `send-prompt` / `send-keys` / `abort-tab`: envelope only (`ok: true`).

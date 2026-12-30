@@ -141,6 +141,11 @@ describe("mpi-ctl skill and @tab references", () => {
     expect(content).toContain("close-tab");
     expect(content).toContain("clone-tab");
     expect(content).toContain("--after-session");
+    expect(content).toMatch(/^compact .*--continue <prompt>/m);
+    expect(content).toMatch(/^set-color <color\|clear>$/m);
+    expect(content).toMatch(/^rename-tab <title> \| --title <title>$/m);
+    expect(content).toMatch(/^abort-tab$/m);
+    expect(content).toMatch(/set-color.*rename-tab.*abort-tab.*ignore `--focus`/);
     expect(content).not.toContain("last-assistant-message");
     expect(content).not.toContain("last-user-message");
     expect(content).not.toContain("--focus-tab");
