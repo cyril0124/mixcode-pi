@@ -5,22 +5,24 @@ description: Use to inspect live MixCode instances or control their tabs with mp
 
 # mpi status / ctl
 
-Agent Tab collaboration: drive a **live** MixCode TUI. Never start a new TUI for this. The target process must already be running and listening on `<agentDir>/mixcode-pi/instances/<hostname>/<pid>.sock`.
+Use only a running MixCode TUI listening on the [ctl socket](#agentdir-and-instance-files). If the tab is missing, ask the user to open it. Never launch a TUI.
 
-Two roles, two flows. Flow A covers driving another tab. Flow B covers answering a prompt that arrived via ctl. The reference sections after the flows carry the command, flag, and JSON schema details.
+## Destructive actions
 
-## Flow A: drive another tab (sender)
+Before irreversible actions on a live TUI, recheck the target with `mpi status --json` and get explicit user approval **in the same turn**. This includes `/delete-*`, `/delete-session yes`, `/delete-all-sessions`, `/close-all-sessions` and `--focus send-keys C-q` followed by `y` (quits the entire TUI). Plain prompts, reads, `wait`, `/model` and `/thinking` need no approval.
 
-**1. Locate.** Read your env, then list live instances:
+## Send to a peer
+
+**1. Identify yourself and the target.**
 
 ```text
 echo "$MIXCODE" "$MIXCODE_TAB_TITLE" "$MIXCODE_FOCUSED_TAB_TITLE"
 mpi status --json
 ```
 
-Use `MIXCODE_TAB_TITLE` as "me"; never default a target to your own title. Pick the target instance's `pid` and the target `tabs[].tabTitle` / `sessionId` from the status output. Target with `--tab` or `--session`, which **never changes UI focus by default**. Add `--focus` only when you intentionally want to switch the human's UI to that target or inject live keys with no overlay waiting. Full rules: [Targeting and focus](#targeting-and-focus).
+`MIXCODE_TAB_TITLE` is you. Never prompt yourself. Select the peer's `pid` and `tabs[].tabTitle` or `sessionId` from status. Use [background targeting](#targeting-and-focus) unless switching focus intentionally.
 
-**2. Send.** Use `send-prompt` (not `send-keys`) for every text prompt or `/slash` command. Multi-line via heredoc:
+**2. Send text and slash commands with `send-prompt`.** It attributes plain prompts automatically; omit “I am <title>”. `send-keys` loses attribution and breaks multiline text.
 
 ```text
 mpi ctl --pid <n> --tab <title> send-prompt 'Review the current diff for risks only.'
@@ -30,77 +32,53 @@ line2
 EOF
 ```
 
-Plain prompts are auto-wrapped so the receiver sees they came from another tab via ctl. Do not write "I am <title>" yourself.
+**3. Choose one completion mode.** ACK means accepted, not done.
 
-**3. Close the loop in exactly one mode per prompt.** ACK from `send-prompt` means accepted, not done. Fire-and-forget is a bug.
+- **Reply requested** (`--expect-response` or in the prompt): after ACK, check at most once (`wait --timeout 5`). Unblock `wait-for-input` first. Say which tab you're waiting for and **end your turn**. Replies queue until the tool returns; long waits delay delivery and can stall both tabs.
+- **No reply requested** (default): poll with `mpi ctl --tab <title> wait --timeout 90 --json`.
 
-**Poll** (default, when you did not request a reply):
+| Poll result | Action |
+|---|---|
+| `finished` | Read `last-message --role a --json` or `last-tool --json`. |
+| `wait-for-input` | Read the question at the **tail of `dump-screen`**, not in chat history. Answer as below. |
+| `error` / `Not Ready` | Command failed. Check `last-message --role a` or `dump-screen`. |
+| `running` / `thinking` | Timeout (`timedOut: true`); turn still live. |
 
-```text
-mpi ctl --tab <title> wait --timeout 90 --json
-# finished            -> last-message --role a --json (or last-tool --json)
-# wait-for-input      -> dump-screen, read from the tail. The question lives on the
-#                        screen, not in chat history, so answer from the tail.
-#                        An open overlay is answered with keys, never with send-prompt:
-#                        Y/N confirm  -> --tab send-keys y  (STOP: read the question first) or n
-#                        DELETE-all confirm -> --tab send-keys delete (ignores y)
-#                        picker       -> --tab send-keys Escape to leave it unchanged
-#                        question / settings -> --tab send-keys, then wait again
-# error | Not Ready   -> command failed; read last-message --role a / dump-screen for cause
-# running | thinking  -> timed out (timedOut: true); the turn is still live
-```
+For open overlays use `--tab <title> send-keys`, never `send-prompt`. Read before answering: `y`/`n` for confirmation, `delete` for DELETE-all (ignores `y`), `Escape` to leave a picker unchanged. For questions/settings, send keys and wait again.
 
-**Callback** (`--expect-response`, or your prompt asks for a reply): the peer pushes the result back to your tab. After the ACK, at most one short check (`wait --timeout 5`; on `wait-for-input`, unblock the peer first), then **end your turn** and say you are waiting for that tab's reply. Never sit in a long `wait` for it: the reply is a queued message injected only after your current tool call returns, so a long wait delays your own wake-up and risks a mutual wait.
-
-**Slash commands.** Send with `send-prompt`, and prefer direct argument forms so no overlay opens: `/model <id>`, `/thinking <level>`, `/context-limit <value>`, `/load-extension <path...>`, `/new-session --no-focus <title>` all work in background `--tab` mode (for `/compact`, prefer native `mpi ctl compact`; `send-prompt '/compact ...'` is rejected on your own tab or any busy tab because it aborts the turn without resuming). Commands that mutate the mounted UI or open interactive pickers/selectors (including `/close-session yes`, `/delete-session yes`, `/settings`, `/model` without arguments) reject in background `--tab` mode and require `--focus`. Slash execution is asynchronous after ACK; check `wait` and `dump-screen` tail for errors. Before `/model` or `/thinking`, read valid IDs with `mpi --list-models`.
-
-**Context compaction (`compact`).** Use `mpi ctl [--tab <title>] compact [args...] [--continue <prompt>] [--json]` to compact a tab without aborting an active turn (supports the same optional leading `provider/modelId` + custom instructions syntax as `/compact`). If the target tab is idle, compaction starts immediately (`status: "started"`). If the target tab is busy (including compacting **your own** tab via `--tab "$MIXCODE_TAB_TITLE"`), `compact` returns immediately with `queued: true`; pass `--continue <prompt>` and **end your turn immediately** (never run `wait` on yourself) so the host compacts at the turn boundary and resumes you with the compacted context.
-
-**Dynamic extension loading (`load-extension`).** Use `mpi ctl [--tab <title>] load-extension <path...> [--continue <prompt>] [--json]` to temporarily load local file/directory extensions into one tab without touching `settings.json` or stealing focus. When writing a temporary extension for this, prefer a single self-contained file for easier management and cleanup, and do **not** put it inside `.pi/` (project `.pi/` or `~/.pi/`) unless the user explicitly asks, so Pi does not auto-discover it across other tabs or sessions. If the target tab is currently busy (including loading an extension into **your own** tab via `--tab "$MIXCODE_TAB_TITLE"`), `load-extension` returns immediately with `queued: true`; pass `--continue <prompt>` and **end your turn immediately** (never run `wait` on yourself) so the host reloads the tab at the turn boundary and resumes you with the new extension's tools and skills active.
-
-**Tab lifecycle (`create-tab`, `clone-tab`, `close-tab`).** Prefer native ctl subcommands over `/new-session` or `/close-session` when creating, cloning, or closing tabs: all three keep UI focus unchanged by default (`--focus` switches to the created/cloned tab), and `create-tab` / `clone-tab` accept `[title]` or `--title <title>` (not both), `--cwd <path>` (existing directory), and `--after-session <id>` for placement. `create-tab` rejects `--tab`/`--session`; `close-tab` requires `--tab` or `--session` and refuses Home, the last remaining tab, or a busy tab. Confirm with the user before closing a tab you did not create.
-
-**STOP: confirm with the user before sending destructive commands.** They affect a live tab a human may be watching and cannot be undone: `/delete-session yes`, `/delete-all-sessions`, `/close-all-sessions`, and `--focus send-keys C-q` + `y` (quits the whole TUI). Re-read the target from `mpi status --json` and get an explicit OK in the same turn. Plain prompts, reads, `wait`, `/model`, and `/thinking` need no confirmation.
-
-## Flow B: you received a prompt via ctl (receiver)
+## Receive from a peer
 
 Your prompt starts with `This prompt came from another MixCode tab (<title>, pid <n>) via \`mpi ctl\`, not from the human user.`
 
-- **Without reply instructions.** Treat it as a normal request from a peer agent. Do not add "I am <tab>" prefaces; ctl adds attribution automatically when you send.
-- **With `--expect-response` instructions.** Finish the request, then send the result back using the exact `--pid` and `--tab` shown in the prompt:
+Handle as a peer request. If `--expect-response` instructions are present, finish the task and reply to the exact `--pid` and `--tab` provided:
 
-  ```text
-  mpi ctl --pid <n> --tab '<sender title>' send-prompt <<'EOF'
-  <your result>
-  EOF
-  ```
+```text
+mpi ctl --pid <n> --tab '<sender title>' send-prompt <<'EOF'
+<your result>
+EOF
+```
 
-  - Do **not** pass `--expect-response` on that reply unless explicitly asked.
-  - After the reply is ACKed, **end your turn**. Do not `wait` on the requester.
+Omit `--expect-response` unless explicitly requested. After ACK, **end your turn** without waiting on the sender.
 
----
+## Slash commands
 
-## Red lines
+- Prefer background arguments: `/model <id>`, `/thinking <level>`, `/context-limit <value>`, `/load-extension <path...>`, `/new-session --no-focus <title>`. Check `mpi --list-models` before `/model` or `/thinking`.
+- Mounted UI changes and pickers reject background `--tab`: use `--focus` for `/close-session yes`, `/delete-session yes`, `/settings`, bare `/model`, etc.
+- Execution is asynchronous. After ACK, check `wait` and the `dump-screen` tail for errors.
 
-| Never | Why | Instead |
-|---|---|---|
-| Start a new TUI to get a target | ctl only drives an already-running instance | Ask the user to open the tab |
-| `send-keys` to submit a prompt | Unwrapped, unattributed, breaks multi-line text | `send-prompt` |
-| Stop at the ACK | ACK means accepted, not done | Poll or callback, exactly one per prompt |
-| Long `wait` for an `--expect-response` reply | Mutual wait stalls both tabs until timeout | Short check, then end your turn |
-| Answer `wait-for-input` from `last-message` | The prompt lives on screen, not in chat history | `dump-screen`, read the tail |
-| Target your own `MIXCODE_TAB_TITLE` | You prompt yourself (only `load-extension --continue` and `compact --continue` safely self-target) | Pick the target from `mpi status --json`, or use `compact --continue` / `load-extension --continue` for self |
-| Send `/compact` via `send-prompt` to yourself or a busy tab | Aborts the active turn without resuming (and ctl rejects it) | Use `mpi ctl --tab "$MIXCODE_TAB_TITLE" compact [args...] --continue "<prompt>"` and end your turn |
-| Pass `--focus` by default | Steals UI focus from the human | Use `--tab` / `--session` without `--focus` |
-| Omit `--role` on `last-message` | `last-message` requires `--role <a\|u>` | Pass `--role a` (assistant) or `--role u` (user) |
-| Send destructive commands without user OK | `/delete-*` and `*-all-sessions` are irreversible | Confirm with the user first |
-| Put ad-hoc `load-extension` files inside `.pi/` without user request | Pi auto-discovers `.pi/` across tabs/sessions | Keep it as a single file outside `.pi/` (e.g., `/tmp/`), unless the user asks for `.pi/` |
+## Compact or load extensions
 
----
+- Prefer native `compact` (optional leading `provider/modelId` and custom instructions, as in `/compact`). Idle tabs start immediately. `send-prompt '/compact ...'` is rejected on self or busy tabs because it aborts the turn without resuming.
+- `load-extension` temporarily loads local files/directories in one tab without editing `settings.json` or changing focus by default. Prefer one self-contained file in `/tmp/` for easy cleanup. Avoid project and user `.pi/` unless explicitly requested: Pi auto-discovers extensions across tabs/sessions.
+- **Busy tab:** both return immediately with `queued: true`. Pass `--continue <prompt>` and **end your turn immediately**. At the turn boundary the host compacts or reloads, then resumes with compacted context or new tools and skills. Only these two operations with `--continue` safely target `--tab "$MIXCODE_TAB_TITLE"`. Never wait on yourself.
+
+## Tab lifecycle
+
+Prefer native ctl over `/new-session` and `/close-session`. Confirm before closing a tab you didn't create. For create/clone, use at most one title (positional or `--title`), `--cwd` only with an existing directory, and `--after-session <id>` for placement.
 
 # Reference
 
-Run `mpi ctl --help` for the authoritative command and flag list.
+See `mpi ctl --help` for authoritative commands and flags.
 
 ## agentDir and instance files
 
@@ -124,26 +102,32 @@ agentDir = $PI_CODING_AGENT_DIR   # if set, non-empty; leading ~ is expanded
 ## Targeting and focus
 
 - `--tab <title>` and `--session <id>` (`home` for Home) are mutually exclusive and **do not switch UI focus** by default.
-- Add `--focus` alongside `--tab` or `--session` to switch UI focus before executing (`--focus` alone is an error except on `create-tab` and `clone-tab`, where it focuses the new tab).
-- Omit `--tab` and `--session` to target the live UI focus (output notes `live focus` / `reason`). Exceptions: `create-tab` rejects `--tab`/`--session` (use `--after-session <id>` for placement), and `close-tab` requires `--tab` or `--session`.
+- Add `--focus` alongside `--tab` or `--session` to switch UI focus before executing (required for live keys without a waiting overlay) (`--focus` alone is an error except on `create-tab` and `clone-tab`, where it focuses the new tab).
+- Omit `--tab` and `--session` to target the live UI focus (output notes `live focus` / `reason`). Exceptions: `create-tab` rejects `--tab`/`--session`, and `close-tab` requires `--tab` or `--session`.
 - Duplicate tab titles require `--session <id>`.
 - A tab still loading extensions has status `Not Ready` and rejects ctl commands until ready.
 
 ## Commands
 
-| Command | Usage |
-|---|---|
-| `last-message` | `mpi ctl [--tab <title>] last-message --role <assistant\|a\|user\|u> [--from <n> --to <m>] [--json]` (`--role` is required; 1-based from newest) |
-| `last-tool` | `mpi ctl [--tab <title>] last-tool [--from <n> --to <m>] [--json]` |
-| `wait` | `mpi ctl [--tab <title>] wait [--timeout <sec>] [--json]` (default 60s; `0` checks once) |
-| `dump-screen` | `mpi ctl [--tab <title>] [--focus] dump-screen [--ansi] [--width <n>] [--json]` |
-| `send-keys` | `mpi ctl [--tab <title>] [--focus] send-keys [-l\|--literal] [key...] [--json]` |
-| `send-prompt` | `mpi ctl [--tab <title>] [--focus] send-prompt [--expect-response] [text...] [--json]` (omit text or pass `-` to read stdin; rejects `/compact` on self or busy tab) |
-| `compact` | `mpi ctl [--tab <title>] [--focus] compact [args...] [--continue <prompt>] [--json]` (starts if idle, queues until turn end if busy) |
-| `load-extension` | `mpi ctl [--tab <title>] [--focus] load-extension <path...> [--continue <prompt>] [--json]` (local paths only; queues until turn end when busy) |
-| `create-tab` | `mpi ctl [--focus] create-tab [title] [--title <title>] [--cwd <path>] [--after-session <id>] [--json]` (background by default; rejects `--tab`/`--session`) |
-| `close-tab` | `mpi ctl (--tab <title> \| --session <id>) close-tab [--json]` (background; refuses Home, last tab, or busy tab) |
-| `clone-tab` | `mpi ctl [--tab <title> \| --session <id>] [--focus] clone-tab [title] [--title <title>] [--cwd <path>] [--after-session <id>] [--json]` (clones into sibling tab; background by default; rejects Home / `Not Ready`) |
+Use `mpi ctl [--pid <n>] [--tab <title> | --session <id>] [--focus] <command> [--json]` subject to the targeting rules above.
+
+```text
+last-message --role <assistant|a|user|u> [--from <n> --to <m>]
+last-tool [--from <n> --to <m>]
+wait [--timeout <sec>]
+dump-screen [--ansi] [--width <n>]
+send-keys [-l|--literal] [key...]
+send-prompt [--expect-response] [text...]
+compact [args...] [--continue <prompt>]
+load-extension <path...> [--continue <prompt>]
+create-tab [title | --title <title>] [--cwd <path>] [--after-session <id>]
+clone-tab [title | --title <title>] [--cwd <path>] [--after-session <id>]
+close-tab
+```
+
+- `last-message` requires `--role`; count from 1, newest first.
+- `wait` defaults to 60s; `0` checks once. For stdin, omit `send-prompt` text or pass `-`.
+- `clone-tab` creates a sibling and rejects Home or `Not Ready`. `close-tab` runs in the background and refuses Home, the last tab or a busy tab.
 
 ## Output truncation & `--json`
 
