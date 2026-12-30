@@ -25,6 +25,8 @@ prompt 召回数据文件和锁文件位于 `<agentDir>/mpi-prompt-history/`（`
 | `session_start` | 每进程每 sessions root 一次：从 session JSONL 回填最近 30 天（按 `session_id`+`ts`+`text` 去重）、重建过期索引，并更新当前 session 记录 |
 | `before_agent_start` | 将两个文件的路径写入 `systemPromptOptions.sections["mpi-prompt-history"]` |
 
+录入、回填和浏览历史时，插件会检查提示词的首行。如果首行是 `mpi ctl` 来源声明、Swarm 看板消息标题或看门狗告警标题，插件就会跳过这条提示词。在正文中引用这些内容不影响录入。历史视图只隐藏匹配的记录，不删除原文。回填时，插件还会跳过标为非交互输入的消息。没有标题或来源标记时，插件无法区分自动消息和手动输入。
+
 启动时覆盖活跃 session 文件所在目录和当前 workdir 的默认 Pi session 目录，每进程对每个不同目录扫描一次。扫描只读目录顶层的 `.jsonl`，存放在 `<root>/<parentSessionId>/` 下的子代理会话会被跳过。切换 workdir 后，活跃 session 文件可能仍留在原目录。索引由所有 workdir 共享。索引时间较新不代表已经覆盖当前目录：缺少 session 路径也会触发重建。重建在共享锁内按 session id 合并记录，保留最新元数据，不删除其他 workdir 或尚未落盘的活跃会话。
 
 后台扫描和 prompt 写入在 I/O 前保存来源会话的身份信息，可在会话替换或重载后完成。`session_shutdown` 会停用该会话的通知。共享扫描的结果独立于 UI 上下文保存；等待扫描的活跃会话分别报告扫描警告。

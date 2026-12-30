@@ -5,6 +5,7 @@ import {
   appendHistoryEntry,
   buildPromptHistoryPrompt,
   ensurePromptHistoryState,
+  isHumanPrompt,
   loadGlobalPromptItems,
   loadWorkdirPromptItems,
   promptHistoryPaths,
@@ -110,7 +111,9 @@ export default function (pi: ExtensionAPI) {
               .map((c) => c.text)
               .join("\n");
           }
-          if (text.length > 0) {
+          const source = "source" in entry ? entry.source : undefined;
+          const legacySource = "source" in msg ? msg.source : undefined;
+          if (text.length > 0 && isHumanPrompt(text, source ?? legacySource)) {
             userMessages.push({
               text,
               timestamp: entry.timestamp,
@@ -204,7 +207,7 @@ export default function (pi: ExtensionAPI) {
 
   // Interactive input excludes messages injected by extensions via sendUserMessage.
   pi.on("input", (event, ctx) => {
-    if (!isMixCodeTabSession(ctx) || event.source !== "interactive") return;
+    if (!isMixCodeTabSession(ctx) || !isHumanPrompt(event.text, event.source)) return;
     recordPrompt(ctx, event.text);
   });
 
@@ -212,7 +215,7 @@ export default function (pi: ExtensionAPI) {
     const target = recordTarget;
     if (!target || target.generation !== sessionGeneration) return;
     const text = recordEventText(data);
-    if (text !== undefined) recordPrompt(target.ctx, text);
+    if (text !== undefined && isHumanPrompt(text)) recordPrompt(target.ctx, text);
   });
 
   // Expose history file paths without injecting their contents.

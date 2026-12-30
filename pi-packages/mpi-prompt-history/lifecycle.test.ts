@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { type TestContext, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
+  createEventBus,
   DefaultResourceLoader,
   ExtensionRunner,
   ModelRegistry,
@@ -49,7 +50,9 @@ async function fixture(t: TestContext) {
     refreshOnCreate: false,
   });
   async function createSession(id: string) {
+    const events = createEventBus();
     const loader = new DefaultResourceLoader({
+      eventBus: events,
       cwd: dir,
       agentDir,
       settingsManager: SettingsManager.inMemory({ packages: [] }),
@@ -76,7 +79,7 @@ async function fixture(t: TestContext) {
       "tui",
     );
     runners.add(runner);
-    return { runner, manager, notifications };
+    return { runner, manager, notifications, events };
   }
 
   async function retire(runner: ExtensionRunner, reason: SessionShutdownEvent["reason"]) {
@@ -150,9 +153,33 @@ test("a retired scan reports its warning only to a live waiter and does not pois
   assert.ok(replacement.notifications.every((message) => !message.includes("stale")));
 });
 
+test("command recording skips Swarm alerts but keeps quoted alerts", async (t) => {
+  const { paths, createSession } = await fixture(t);
+  const { runner, events } = await createSession("commands");
+  await runner.emit({ type: "session_start", reason: "startup" });
+  await waitFor(async () => (await readRecords(paths.sessionIndexFile)).length === 1);
+  const alert = '[Swarm "Team" · watchdog alert]\nWorker stalled';
+  const quoted = `Explain:\n${alert}`;
+  events.emit("mpi:prompt-history:record", { text: alert });
+  events.emit("mpi:prompt-history:record", { text: quoted });
+  const texts = async () => (await readRecords<{ text: string }>(paths.historyFile)).map((row) => row.text);
+  await waitFor(async () => (await texts()).includes(quoted));
+  assert.deepEqual(await texts(), [quoted]);
+});
+
 test("queued prompt writes retain their original session after replacement", async (t) => {
   const { paths, createSession, retire } = await fixture(t);
   const original = await createSession("original");
+  await original.runner.emitInput(
+    "This prompt came via `mpi ctl`, not from the human user.\n\noriginal prompt",
+    undefined,
+    "interactive",
+  );
+  await original.runner.emitInput(
+    "This prompt came from another MixCode tab (S:worker) via `mpi ctl`, not from the human user.\nReply instructions",
+    undefined,
+    "interactive",
+  );
   const input = original.runner.emitInput("original prompt", undefined, "interactive");
   await retire(original.runner, "resume");
   await input;

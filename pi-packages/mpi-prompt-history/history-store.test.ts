@@ -366,6 +366,51 @@ test("ensurePromptHistoryState deduplicates against already-recorded prompts", a
   }
 });
 
+test("backfill skips ctl and internal Swarm headers without hiding launches or quoted headers", async () => {
+  const agentDir = await tempDir("sources");
+  try {
+    const sessionsRoot = nodePath.join(agentDir, "sessions");
+    const { historyFile } = promptHistoryPaths(agentDir);
+    const timestamp = "2026-06-20T01:02:03.000Z";
+    const ctl =
+      "This prompt came from another MixCode tab (S:worker, pid 123) via `mpi ctl`, not from the human user.\n\nTask";
+    const messages = [
+      { source: "extension", content: "same" },
+      { source: "rpc", content: "RPC" },
+      { content: ctl },
+      { content: ctl.split("\n")[0] },
+      { content: '[Swarm "Team" · watchdog alert]' },
+      { content: "This prompt came via `mpi ctl`, not from the human user.\n\ncheck tests" },
+      { content: '[Swarm "Team" · Board Message #42]\nFrom: @worker' },
+      { content: '[Swarm "Team" · watchdog alert]\r\nWorker stalled' },
+      { content: "[Swarm #1] launch" },
+      { content: `Explain:\n${ctl}` },
+      { source: "interactive", content: "same" },
+      { content: "legacy" },
+      { source: "extension", content: [{ type: "text", text: "watchdog" }] },
+    ];
+    await writeSessionFixture(sessionsRoot, "s1", [
+      { type: "session", id: "s1", cwd: "/repo", timestamp },
+      ...messages.map(({ source, content }, i) => ({
+        source,
+        type: "message",
+        id: String(i),
+        message: { role: "user", timestamp: Date.parse(timestamp) + i * 1000, content },
+      })),
+      { type: "message", id: "old", timestamp, message: { role: "user", source: "extension", content: "old injected" } },
+    ]);
+    await ensurePromptHistoryState({ agentDir, sessionsRoot, now: () => new Date(timestamp) });
+    const expected = ["[Swarm #1] launch", `Explain:\n${ctl}`, "same", "legacy"];
+    assert.deepEqual((await readJsonl(historyFile)).map((row) => row.text), expected);
+    const old = { session_id: "s1", ts: 1, text: ctl };
+    await fsPromises.appendFile(historyFile, JSON.stringify(old) + "\n");
+    assert.deepEqual((await loadGlobalPromptItems(historyFile)).map((item) => item.text), expected);
+    assert.equal((await readJsonl(historyFile)).length, expected.length + 1);
+  } finally {
+    await fsPromises.rm(agentDir, { recursive: true, force: true });
+  }
+});
+
 test("ensurePromptHistoryState accepts entry timestamp strings", async () => {
   const agentDir = await tempDir("string-ts");
   try {

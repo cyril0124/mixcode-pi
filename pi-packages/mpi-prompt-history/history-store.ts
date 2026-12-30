@@ -61,7 +61,17 @@ interface RawSessionMessageEntry {
   timestamp?: string;
   cwd?: string;
   name?: string;
-  message?: { role?: string; content?: unknown; timestamp?: number | string };
+  source?: unknown;
+  message?: { role?: string; source?: unknown; content?: unknown; timestamp?: number | string };
+}
+
+export function isHumanPrompt(text: string, source?: unknown): boolean {
+  if (source !== undefined && source !== "interactive") return false;
+  const prompt = text.trimStart();
+  if (/^This prompt came(?: from another MixCode tab \([^\r\n]+\))? via `mpi ctl`, not from the human user\.(?:\r?\n|$)/.test(prompt)) {
+    return false;
+  }
+  return !/^\[Swarm "[^\r\n]+" · (?:Board Message #\d+|watchdog alert)\](?:\r?\n|$)/.test(prompt);
 }
 
 interface SessionPrompt {
@@ -263,6 +273,7 @@ async function loadPromptItems(
   const newestByText = new Map<string, number>();
   for (const record of await readHistoryRecords(historyFile)) {
     if (sessionIds && !sessionIds.has(record.session_id)) continue;
+    if (!isHumanPrompt(record.text)) continue;
     const seen = newestByText.get(record.text);
     if (seen === undefined || record.ts > seen) newestByText.set(record.text, record.ts);
   }
@@ -547,6 +558,7 @@ async function parseSessionFile(filePath: string): Promise<SessionHistorySummary
     }
     if (entry.type !== "message" || entry.message?.role !== "user") continue;
     const text = extractText(entry.message.content);
+    if (!isHumanPrompt(text, entry.source ?? entry.message.source)) continue;
     if (!firstPrompt) firstPrompt = firstLine(text);
     const trimmed = text.trim();
     if (timestampMs !== undefined && trimmed) {
