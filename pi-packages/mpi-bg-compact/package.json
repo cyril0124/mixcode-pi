@@ -4,6 +4,7 @@
   "type": "module",
   "description": "Prepare context summaries in the background and show the remaining token budget in Pi's status line.",
   "pi": {
+    "skills": ["./skills"],
     "extensions": [
       "./index.ts"
     ]

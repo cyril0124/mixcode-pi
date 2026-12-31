@@ -43,6 +43,8 @@ import askUserTranscript from "../pi-packages/mpi-ask-user-question/transcript.t
   type: "text",
 };
 import askUserTypes from "../pi-packages/mpi-ask-user-question/types.ts" with { type: "text" };
+import bgCompactConfig from "../pi-packages/mpi-bg-compact/config.ts" with { type: "text" };
+import bgCompactSkill from "../pi-packages/mpi-bg-compact/skills/mpi-bg-compact/SKILL.md" with { type: "text" };
 import bgCompactDetails from "../pi-packages/mpi-bg-compact/details.ts" with { type: "text" };
 import bgCompactIndex from "../pi-packages/mpi-bg-compact/index.ts" with { type: "text" };
 import bgCompactPackageJson from "../pi-packages/mpi-bg-compact/package.json" with { type: "text" };
@@ -1160,6 +1162,8 @@ if (!(await tryFastMixcodeCliSubcommand())) {
       },
       "mpi-bg-compact": {
         "index.ts": bgCompactIndex,
+        "config.ts": bgCompactConfig,
+        "skills/mpi-bg-compact/SKILL.md": bgCompactSkill,
         "summary.ts": bgCompactSummary,
         "details.ts": bgCompactDetails,
         "package.json": bgCompactPackageJson,

@@ -4,6 +4,7 @@ import {
   estimateTokens,
   type SessionCompactFailedEvent,
 } from "@earendil-works/pi-coding-agent";
+import { configPath, readDefault, saveDefault } from "./config.js";
 import { showDetails } from "./details.js";
 import {
   type Budget,
@@ -21,6 +22,7 @@ const PREPARATION_TIMEOUT_MS = 300_000;
 const SAVINGS_DURATION_MS = 4_000;
 const HELP = [
   "/bg-compact — Show thresholds and current status",
+  "/bg-compact config — Save the default for this and future sessions",
   "/bg-compact on — Enable background requests for this session",
   "/bg-compact off — Cancel and discard the prepared summary",
   "/bg-compact model session|provider/model — Choose the summary model",
@@ -88,7 +90,7 @@ export default function backgroundCompact(pi: ExtensionAPI) {
   let modelRef = "session";
   let job: Job = { kind: "waiting" };
   let timer: ReturnType<typeof setInterval> | undefined;
-  let sessionId: string | undefined;
+  let defaultEnabled = false;
   let completed: string | undefined;
   let compaction: Compaction | undefined;
   let live: ExtensionContext | undefined;
@@ -176,13 +178,16 @@ export default function backgroundCompact(pi: ExtensionAPI) {
   }
 
   pi.on("session_start", (_event, ctx) => {
-    const id = ctx.sessionManager.getSessionId();
-    if (sessionId !== id) {
-      clear();
-      enabled = false;
-      modelRef = "session";
-      sessionId = id;
+    clear();
+    modelRef = "session";
+    const path = configPath();
+    try {
+      defaultEnabled = readDefault(path);
+    } catch (error) {
+      defaultEnabled = false;
+      ctx.ui.notify(`Background compaction config: ${path}: ${error}`, "error");
     }
+    enabled = defaultEnabled;
     lastStatus = undefined;
     refresh(ctx);
   });
@@ -241,20 +246,49 @@ export default function backgroundCompact(pi: ExtensionAPI) {
 
   pi.registerCommand("bg-compact", {
     description: "Show or toggle background compaction and choose the summary model",
-    ...({ argumentHint: "[on|off|model session|provider/model|help]" } as Record<string, unknown>),
+    ...({ argumentHint: "[config|on|off|model session|provider/model|help]" } as Record<
+      string,
+      unknown
+    >),
     getArgumentCompletions(prefix) {
       const options = prefix.startsWith("model ")
         ? [
             "model session",
             ...(live?.modelRegistry.getAvailable() ?? []).map((m) => `model ${m.provider}/${m.id}`),
           ]
-        : ["on", "off", "model ", "help", "--help", "-h"];
+        : ["config", "on", "off", "model ", "help", "--help", "-h"];
       return options.filter((v) => v.startsWith(prefix)).map((value) => ({ value, label: value }));
     },
     async handler(args, ctx) {
       live = ctx;
       const arg = args.trim();
       if (["help", "-h", "--help"].includes(arg)) return ctx.ui.notify(HELP, "info");
+      if (arg === "config") {
+        const path = configPath();
+        try {
+          const saved = readDefault(path);
+          if (!ctx.hasUI) {
+            ctx.ui.notify(`Default: ${saved ? "On" : "Off"} · ${path}`, "info");
+            return;
+          }
+          const choice = await ctx.ui.select(
+            `Background compaction · Default: ${saved ? "On" : "Off"}\nApply now and to future sessions. Requests may incur charges.`,
+            saved ? ["On", "Off"] : ["Off", "On"],
+          );
+          if (choice !== "On" && choice !== "Off") return;
+          const next = choice === "On";
+          saveDefault(path, next);
+          defaultEnabled = next;
+          enabled = next;
+          if (!enabled) clear();
+          refresh(ctx);
+          publish();
+          ctx.ui.notify(`Background compaction default: ${choice} · ${path}`, "info");
+        } catch (error) {
+          ctx.ui.notify(`Background compaction config: ${path}: ${error}`, "error");
+        }
+        return;
+      }
       if (arg === "off") {
         clear();
         enabled = false;
@@ -300,7 +334,10 @@ export default function backgroundCompact(pi: ExtensionAPI) {
           failed: "Summary failed",
           timeout: "Timed out",
         }[job.kind];
-      const lines = [`State: ${enabled ? state : "Off"}`];
+      const lines = [
+        `State: ${enabled ? state : "Off"}`,
+        `Default: ${defaultEnabled ? "On" : "Off"}`,
+      ];
       if (compaction && compaction.state !== "Compacting") {
         lines.push(
           `Trigger: ${compaction.reason}`,

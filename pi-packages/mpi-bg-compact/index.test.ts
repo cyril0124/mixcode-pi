@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -16,6 +16,7 @@ import { createAuxModelRegistry } from "../../test/helpers/aux-model-registry.js
 import backgroundCompact from "./index.js";
 
 for (const scenario of [
+  "config",
   "ready",
   "failed",
   "pending",
@@ -28,6 +29,9 @@ for (const scenario of [
 ] as const) {
   test(`background summary at a real Pi compaction boundary: ${scenario}`, async () => {
     const cwd = await mkdtemp(join(tmpdir(), "mpi-bg-compact-"));
+    const previousDir = process.env.PI_CODING_AGENT_DIR;
+    process.env.PI_CODING_AGENT_DIR = cwd;
+    const choices = [undefined, "On", "Off"];
     const status: (string | undefined)[] = [];
     const notices: string[] = [];
     const release = Promise.withResolvers<void>();
@@ -84,6 +88,11 @@ for (const scenario of [
             status.push(value);
             if (/ready|failed/i.test(value ?? "")) finished.resolve();
           },
+          select: (_title: string, options: string[]) => {
+            const choice = choices.shift();
+            if (choice) assert.ok(options.includes(choice));
+            return Promise.resolve(choice);
+          },
           notify: (s: string) => notices.push(s),
         } as unknown as ExtensionUIContext,
         "tui",
@@ -117,6 +126,32 @@ for (const scenario of [
       };
       await session.prompt("early decision: preserve the schema. " + "archive ".repeat(3000));
       assert.deepEqual(requests, []);
+      if (scenario === "config") {
+        const path = join(cwd, "mpi-bg-compact.json");
+        const reload = async () => {
+          await session.extensionRunner.emit({ type: "session_shutdown", reason: "reload" });
+          await session.extensionRunner.emit({ type: "session_start", reason: "reload" });
+        };
+        await session.prompt("/bg-compact config");
+        await assert.rejects(readFile(path), { code: "ENOENT" });
+        await session.prompt("/bg-compact config");
+        assert.deepEqual(JSON.parse(await readFile(path, "utf8")), { enabled: true });
+        assert.match(status.at(-1) ?? "", /^BG 28K/);
+        await session.prompt("/bg-compact off");
+        assert.equal(status.at(-1), undefined);
+        await reload();
+        assert.match(status.at(-1) ?? "", /^BG 28K/);
+        await session.prompt("/bg-compact config");
+        assert.equal(status.at(-1), undefined);
+        assert.deepEqual(JSON.parse(await readFile(path, "utf8")), { enabled: false });
+        await writeFile(path, '{"enabled":"false"}');
+        await reload();
+        assert.match(notices.at(-1) ?? "", /enabled.*boolean/);
+        await session.prompt("/bg-compact config");
+        assert.equal(await readFile(path, "utf8"), '{"enabled":"false"}');
+        assert.deepEqual(requests, []);
+        return;
+      }
       await session.prompt("/bg-compact model local/summary");
       await session.prompt("/bg-compact on");
       assert.match(status.at(-1) ?? "", /^BG 28K to prepare/);
@@ -202,6 +237,8 @@ for (const scenario of [
       await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
       release.resolve();
       await session.dispose();
+      if (previousDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+      else process.env.PI_CODING_AGENT_DIR = previousDir;
       await rm(cwd, { recursive: true, force: true });
     }
   });

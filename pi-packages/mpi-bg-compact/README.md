@@ -2,7 +2,11 @@
 
 [中文](README.zh.md)
 
-Run `/bg-compact on` to prepare a summary while the agent keeps working. This is off by default and lasts only for the current session runtime. Reloading extensions or reopening the session resets it. Pi auto-compaction must be enabled.
+Run `/bg-compact on` to prepare a summary while the agent keeps working. Pi auto-compaction must be enabled.
+
+Use `/bg-compact config` to select **On** or **Off**. The choice applies immediately and to future sessions. Esc cancels. The initial default is **Off**. The `on`, `off` and `model` commands only affect the current session. Reloading extensions restores the saved default and follows the session model.
+
+The settings file is `mpi-bg-compact.json` under `PI_CODING_AGENT_DIR` (default `~/.pi/agent`). Set its contents to `{"enabled":true}` or `{"enabled":false}` and reload extensions. Missing or invalid settings leave preparation off. Correct invalid JSON before using the configuration page.
 
 Background requests can cost tokens even if the summary is never used. By default they use the session model. Choosing another provider sends the conversation prefix to that provider. Use a model with enough input capacity.
 
@@ -10,6 +14,7 @@ Background requests can cost tokens even if the summary is never used. By defaul
 
 | Command | Result |
 | --- | --- |
+| `/bg-compact config` | Save the default for this and future sessions. |
 | `/bg-compact` | Show the current thresholds, usage estimate, summary model and job status. |
 | `/bg-compact on` | Enable preparation and check the current context. |
 | `/bg-compact off` | Cancel the job, discard its summary and clear the footer. Native compaction stays enabled. |
