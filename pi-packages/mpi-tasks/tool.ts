@@ -1,37 +1,44 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { Type } from "typebox";
+import { type Static, type TSchema, Type } from "typebox";
 import type { Task, TaskActions, TaskInput } from "./types.js";
 
 const nonBlank = Type.String({ pattern: "\\S" });
 const subjects = Type.Array(nonBlank, { minItems: 1 });
+
+function optional<T extends TSchema>(schema: T) {
+  // Pi’s strict schema converter rejects arrays nested in anyOf.
+  if ("type" in schema && schema.type === "array") {
+    return Type.Optional(Type.Unsafe<Static<T> | null>({ ...schema, type: ["array", "null"] }));
+  }
+  return Type.Optional(Type.Union([schema, Type.Null()]));
+}
+
 const parameters = Type.Object(
   {
     action: Type.Enum(["init", "add", "update", "list", "remove"], {
       type: "string",
       description:
-        "Omit unrelated fields and placeholders. init: phases OR tasks. add: subject OR tasks. list: action only. remove: action and id only. update: id and only changed fields.",
+        "Omit unused fields or pass null. init: phases OR tasks. add: subject OR tasks. list: action only. remove: action and id only. update: id and status OR id and changed fields. Edit details separately; empty strings and [] clear values.",
     }),
-    phases: Type.Optional(
+    phases: optional(
       Type.Array(
         Type.Object({ name: nonBlank, tasks: subjects }, { additionalProperties: false }),
         { minItems: 1 },
       ),
     ),
-    tasks: Type.Optional(subjects),
-    id: Type.Optional(nonBlank),
-    subject: Type.Optional(nonBlank),
-    description: Type.Optional(Type.String()),
-    phase: Type.Optional(Type.String()),
-    owner: Type.Optional(
-      Type.String({ description: "Clear with an empty string before reassigning." }),
-    ),
-    blockedBy: Type.Optional(
+    tasks: optional(subjects),
+    id: optional(nonBlank),
+    subject: optional(nonBlank),
+    description: optional(Type.String()),
+    phase: optional(Type.String()),
+    owner: optional(Type.String({ description: "Clear with an empty string before reassigning." })),
+    blockedBy: optional(
       Type.Array(nonBlank, {
         description:
           "Replace prerequisites with these task IDs. Only completed tasks unblock dependents.",
       }),
     ),
-    status: Type.Optional(
+    status: optional(
       Type.Enum(["pending", "in_progress", "completed", "abandoned"], { type: "string" }),
     ),
   },
@@ -44,7 +51,14 @@ function sameTitles(left: string[], right: string[]) {
   );
 }
 
-function normalizeTaskInput(raw: TaskInput): { input: TaskInput; expectedSubject?: string } {
+function normalizeTaskInput(args: Static<typeof parameters>): {
+  input: TaskInput;
+  expectedSubject?: string;
+} {
+  const raw: TaskInput = {
+    action: args.action,
+    ...Object.fromEntries(Object.entries(args).filter(([, value]) => value != null)),
+  };
   const { action, tasks, phases, subject, id, status } = raw;
   switch (action) {
     case "list":
@@ -74,22 +88,15 @@ function normalizeTaskInput(raw: TaskInput): { input: TaskInput; expectedSubject
     }
     case "update": {
       if (!id) throw new Error("update needs id");
-      if (tasks || phases) {
-        // Creation arrays distinguish padded status updates from explicit field clears.
-        if (
-          status === "completed" &&
-          subject &&
-          raw.description === "" &&
-          raw.phase === "" &&
-          raw.owner === "" &&
-          raw.blockedBy?.length === 0
-        ) {
-          return { input: { action, id, status }, expectedSubject: subject };
-        }
-        throw new Error(
-          "update does not accept tasks or phases. Send id and only the fields to change.",
-        );
+      if (status !== undefined) {
+        if (Object.keys(raw).length === 3) return { input: { action, id, status } };
+        if (!subject)
+          throw new Error(
+            "Separate status changes from field edits. Send only action, id and status.",
+          );
+        return { input: { action, id, status }, expectedSubject: subject };
       }
+      if (tasks || phases) throw new Error("An edit cannot include creation arrays.");
       if (Object.keys(raw).length === 2) throw new Error("update needs at least one change");
       return { input: raw };
     }
@@ -138,6 +145,7 @@ export function registerTaskTool(
       "For multi-step work, use task to record the plan and update it as work proceeds. List existing tasks before resuming. Mark only finished work completed.",
     ],
     parameters,
+    constrainedSampling: { type: "json_schema", strict: "prefer" },
     executionMode: "sequential",
     async execute(_id, raw, _signal, _onUpdate, ctx) {
       const { input, expectedSubject } = normalizeTaskInput(raw);

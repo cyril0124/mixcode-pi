@@ -108,7 +108,29 @@ test("padded tool calls preserve a shared plan, including edits made by another 
       subject: "Verify",
       status: "completed",
     };
+    const verbose = {
+      ...complete,
+      description: "Reported progress",
+      phase: "Release",
+      owner: "someone else",
+      tasks: ["Other"],
+      phases: [{ name: "Other", tasks: ["Other"] }],
+    };
     const before = snapshot();
+    await expect(
+      first.run({ action: "update", id: "2", status: "completed", blockedBy: [] }),
+    ).rejects.toThrow(/separate/i);
+    await expect(
+      first.run({
+        action: "update",
+        id: "2",
+        status: "completed",
+        subject: "Verify",
+        blockedBy: [],
+        owner: "",
+      }),
+    ).rejects.toThrow(/blocked by #1/);
+    await expect(first.run(verbose)).rejects.toThrow(/blocked by #1/);
     await expect(first.run(complete)).rejects.toThrow(/blocked by #1/);
     await expect(first.run({ ...padded, action: "init" })).rejects.toThrow(/unfinished tasks/);
     await expect(first.run({ ...padded, action: "remove" })).rejects.toThrow();
@@ -118,7 +140,22 @@ test("padded tool calls preserve a shared plan, including edits made by another 
     const renamed = snapshot();
     await expect(first.run(complete)).rejects.toThrow(/title mismatch/);
     expect(snapshot()).toBe(renamed);
-    await first.run({ ...complete, subject: "Review" });
+    await first.run({
+      action: "update",
+      id: "2",
+      status: "pending",
+      subject: "Review",
+      description: "Unrelated",
+      owner: "",
+      blockedBy: [],
+    });
+    expect(JSON.parse(snapshot()).tasks[1]).toMatchObject({
+      status: "pending",
+      description: "Check logs",
+      owner: "reviewer",
+      blockedBy: ["1"],
+    });
+    await first.run({ ...verbose, subject: "Review" });
     expect(JSON.parse(snapshot()).tasks[1]).toMatchObject({
       subject: "Review",
       status: "completed",

@@ -18,6 +18,7 @@ import {
   SessionManager,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { Check } from "typebox/value";
 import { registerReminders } from "./reminders.js";
 import { registerTaskTool } from "./tool.js";
 import type { Task, TaskInput } from "./types.js";
@@ -225,6 +226,43 @@ test("task validates actions, bounds progress nudges and only continues once aft
     );
     assert.deepEqual(writes.slice(4), [init, phased, add]);
 
+    const missing = {
+      id: null,
+      status: null,
+      subject: null,
+      owner: null,
+      blockedBy: null,
+      description: null,
+      phase: null,
+      phases: null,
+      tasks: null,
+    };
+    const definition = active.getAllTools().find((t) => t.name === "task");
+    assert.ok(definition);
+    assert.equal(Check(definition.parameters, { action: "list", ...missing }), true);
+    assert.equal(Check(definition.parameters, { action: "list" }), true);
+    assert.equal(Check(definition.parameters, { action: "add", tasks: [null] }), false);
+    const changes = [
+      { action: "init", tasks: ["Build", "Test"] },
+      { action: "add", subject: "Publish", description: "Document release" },
+      { action: "update", id: "4", status: "completed" },
+      { action: "update", id: "5", owner: "", description: "", blockedBy: [] },
+      { action: "remove", id: "5" },
+    ];
+    const offset = writes.length;
+    provider.setResponses([
+      call({ ...missing, action: "list" }),
+      ...changes.map((c) => call({ ...missing, ...c })),
+      end(),
+    ]);
+    const messageOffset = active.messages.length;
+    await active.prompt("Check null and omission equivalence.", { source: "extension" });
+    const nullResults = active.messages.slice(messageOffset).filter((m) => m.role === "toolResult");
+    assert.deepEqual(
+      nullResults.map((m) => m.isError),
+      Array(6).fill(false),
+    );
+    assert.deepEqual(writes.slice(offset), changes);
     provider.setResponses([call(update), end("是否继续发布？")]);
     await active.prompt("Ask me first.");
     provider.setResponses([call(update), call({ action: "start" }, "process"), end()]);

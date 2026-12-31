@@ -24,7 +24,9 @@ The single `task` tool accepts one action per call. For example, in a new list:
 
 If a model sends both forms of a plan, `init` keeps the phases only when the flattened titles match `tasks` in order, including duplicates. For `add`, a subject and a one-item list with the same title create one task. Both comparisons ignore surrounding whitespace. Conflicting titles fail before any write.
 
-`list` ignores extra schema-valid fields. If a completion includes creation arrays and empty placeholders for the description, phase, owner and dependencies, the tool checks the ID and title under the write lock and applies only the status. To clear fields intentionally, omit the creation arrays.
+Omit unused fields or pass `null`. `list` ignores extra schema-valid fields. To change status, send only `action`, `id` and `status`. Edit other fields in a separate call without `status`: an empty string clears the description, phase or owner, and `blockedBy: []` clears prerequisites.
+
+If a model sends extra fields with a status change, the tool checks the ID and title under the write lock. A missing or mismatched title rejects the request. A match applies only the status, so extra values cannot silently clear dependencies or overwrite notes.
 
 When no item is active, a write advances the first ready item. Explicitly deferred items skip that promotion for this write. Parallel work is allowed. Only completion satisfies a dependency; abandoning a task does not. Phases group tasks, not enforce dependencies. The tool does not run commands or start agents.
 
