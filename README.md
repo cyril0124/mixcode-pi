@@ -28,7 +28,7 @@ A **multi-tab**, terminal-native AI coding agent powered by the pinned [Pi fork]
 - **Zen, compact & inline widget modes.** Hide the tab bar while keeping live peer status markers on the top rule, collapse all chrome into a single-row borderless bar for narrow terminals, or render widgets inline in the chat tail or right-hand side panel.
 - **Terminal-first navigation.** Fullscreen windowed transcript with mouse selection, Vim transcript navigation, `Ctrl+P` command palette, `$skill` / `@file` / `@tab` autocomplete, and `/fzf` path insertion.
 - **Declarative batch automation.** Open and dispatch a fleet of agent tabs from Lua or TypeScript scripts, with `--batch-dry-run` validation.
-- **Runtime diagnostics & controls.** Per-turn inference speed (`tok/s`, `TTFT`, `stall`, `cost`) via [`/tps`](pi-packages/mpi-tps/README.md), footer elapsed and average response timing via [`mpi-working-timer`](pi-packages/mpi-working-timer/README.md), external session reload via [`/session-sync`](pi-packages/mpi-session-sync/README.md), system prompt/tool inspection via [`/system-prompt` and `/system-tools`](pi-packages/mpi-system-inspect/README.md), nested tool transcripts via [`/transcript chatlog`](pi-packages/mpi-transcript/README.md#nested-tool-calls), and loop protection via [`mpi-stuck-guard`](pi-packages/mpi-stuck-guard/README.md#doom-loop).
+- **Runtime diagnostics & controls.** Per-turn inference speed (`tok/s`, `TTFT`, `stall`, `cost`) via [`/tps`](pi-packages/mpi-tps/README.md), elapsed run time and prolonged inactivity via [`mpi-working-timer`](pi-packages/mpi-working-timer/README.md), external session reload via [`/session-sync`](pi-packages/mpi-session-sync/README.md), system prompt/tool inspection via [`/system-prompt` and `/system-tools`](pi-packages/mpi-system-inspect/README.md), nested tool transcripts via [`/transcript chatlog`](pi-packages/mpi-transcript/README.md#nested-tool-calls), and loop protection via [`mpi-stuck-guard`](pi-packages/mpi-stuck-guard/README.md#doom-loop).
 
 ---
 
@@ -119,7 +119,7 @@ Install community Pi packages directly through `mpi install` or `settings.json` 
 - [`mpi-tool-toggle`](pi-packages/mpi-tool-toggle/README.md): Selectively hide or restore tools from model context (`/tool-toggle`).
 - [`mpi-tps`](pi-packages/mpi-tps/README.md): Configurable statusline metrics (`tok/s`, `TTFT`, `stall`, `duration`, `tokens`, `cost`) via `/tps` and `mpi-tps.json`.
 - [`mpi-transcript`](pi-packages/mpi-transcript/README.md): View effective LLM context, nested tool chatlog, thinking, and latest replies in nvim, vim, or the in-app viewer (`/transcript`).
-- [`mpi-working-timer`](pi-packages/mpi-working-timer/README.md): Footer elapsed run time and live average response time per assistant message.
+- [`mpi-working-timer`](pi-packages/mpi-working-timer/README.md): Shows elapsed run time in the footer and adds idle time after 30 seconds without activity.
 
 <p align="center">
   <img src="assets/readme-right-widget.gif" alt="Extension side panel" width="900">

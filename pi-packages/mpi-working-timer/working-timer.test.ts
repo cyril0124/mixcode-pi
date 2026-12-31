@@ -1,17 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import {
-  SessionManager,
   AssistantMessageComponent,
-  initTheme,
   type ExtensionAPI,
   type ExtensionContext,
+  initTheme,
+  SessionManager,
 } from "@earendil-works/pi-coding-agent";
 import workingTimer, { formatClockTime, formatElapsed, WORKING_TIMER_STATUS_KEY } from "./index.js";
 
-const DONE_TEXT = /^✔ done .+ at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/;
+const DONE_TEXT = /^✓ .+ · \d{2}:\d{2}$/;
 
 interface StatusWrite {
   key: string;
@@ -182,7 +181,7 @@ test("restores the last visible message timestamp on the active branch despite a
     harness.session.appendContextEdit(visibleId, null);
 
     harness.fire("session_start");
-    assert.equal(harness.latest(), "✔ done at 2026-10-03 15:39:00");
+    assert.equal(harness.latest(), "10-03 15:39");
     assert.equal(harness.liveTickerCount(), 0);
     const restoredWrites = harness.writes.length;
     harness.advance(60_000);
@@ -219,7 +218,7 @@ test("restores a tool result's timestamp only when its call is visible on the ac
       timestamp: new Date(2026, 9, 3, 15, 40).getTime(),
     });
     harness.fire("session_start");
-    assert.equal(harness.latest(), "✔ done at 2026-10-03 15:39:00");
+    assert.equal(harness.latest(), "10-03 15:39");
   } finally {
     harness.dispose();
   }
@@ -258,7 +257,7 @@ test("MixCode restore ignores results whose tool call was compacted out of the d
     harness.fire("session_start");
     assert.equal(
       harness.latest(),
-      `✔ done at ${new Date(summary.timestamp).toLocaleString("sv-SE", { hour12: false })}`,
+      new Date(summary.timestamp).toLocaleString("sv-SE", { hour12: false }).slice(5, 16),
     );
   } finally {
     harness.dispose();
@@ -284,10 +283,7 @@ for (const host of ["mixcode", "pi"] as const) {
         assert.deepEqual(new AssistantMessageComponent(message).render(80), []);
       }
       harness.fire("session_start");
-      assert.equal(
-        harness.latest(),
-        host === "mixcode" ? "✔ done at 2026-01-02 12:00:00" : "✔ done at 2026-01-01 12:00:00",
-      );
+      assert.equal(harness.latest(), host === "mixcode" ? "01-02 12:00" : "01-01 12:00");
     } finally {
       harness.dispose();
     }
@@ -318,10 +314,7 @@ for (const host of ["mixcode", "pi"] as const) {
         });
       }
       harness.fire("session_start");
-      assert.equal(
-        harness.latest(),
-        host === "mixcode" ? "✔ done at 2026-01-03 12:00:00" : "✔ done at 2026-01-02 12:00:00",
-      );
+      assert.equal(harness.latest(), host === "mixcode" ? "01-03 12:00" : "01-02 12:00");
     } finally {
       harness.dispose();
     }
@@ -365,8 +358,8 @@ for (const host of ["mixcode", "pi"] as const) {
       assert.equal(
         harness.latest(),
         host === "mixcode"
-          ? `✔ done at ${new Date(summary.timestamp).toLocaleString("sv-SE", { hour12: false })}`
-          : "✔ done at 2026-01-02 12:00:00",
+          ? new Date(summary.timestamp).toLocaleString("sv-SE", { hour12: false }).slice(5, 16)
+          : "01-02 12:00",
       );
     } finally {
       harness.dispose();
@@ -400,10 +393,7 @@ for (const host of ["mixcode", "pi"] as const) {
           timestamp: new Date(2026, 0, 2, 12).getTime(),
         });
         harness.fire("session_start");
-        assert.equal(
-          harness.latest(),
-          host === "mixcode" ? "✔ done at 2026-01-02 12:00:00" : "✔ done at 2026-01-01 12:00:00",
-        );
+        assert.equal(harness.latest(), host === "mixcode" ? "01-02 12:00" : "01-01 12:00");
       } finally {
         harness.dispose();
       }
@@ -423,10 +413,7 @@ for (const host of ["mixcode", "pi"] as const) {
         timestamp: new Date(2026, 0, 2, 12).getTime(),
       });
       harness.fire("session_start");
-      assert.equal(
-        harness.latest(),
-        host === "mixcode" ? "✔ done at 2026-01-02 12:00:00" : "✔ done at 2026-01-01 12:00:00",
-      );
+      assert.equal(harness.latest(), host === "mixcode" ? "01-02 12:00" : "01-01 12:00");
     } finally {
       harness.dispose();
     }
@@ -453,10 +440,7 @@ for (const host of ["mixcode", "pi"] as const) {
         );
       }
       harness.fire("session_start");
-      assert.equal(
-        harness.latest(),
-        host === "mixcode" ? "✔ done at 2026-01-01 12:00:00" : "✔ done at 2026-01-02 12:00:00",
-      );
+      assert.equal(harness.latest(), host === "mixcode" ? "01-01 12:00" : "01-02 12:00");
     } finally {
       harness.dispose();
     }
@@ -475,7 +459,7 @@ test("restores a visible custom message's own timestamp", () => {
     });
     harness.session.appendCustomMessageEntry("background-context", "Hidden context", false);
     harness.fire("session_start");
-    assert.equal(harness.latest(), "✔ done at 2026-01-09 04:05:06");
+    assert.equal(harness.latest(), "01-09 04:05");
   } finally {
     harness.dispose();
   }
@@ -503,7 +487,7 @@ for (const kind of ["custom_message", "compaction", "branch_summary"] as const) 
       const expectedClock = new Date(entry.timestamp).toLocaleString("sv-SE", { hour12: false });
       harness.session.appendSessionInfo("Newer metadata");
       harness.fire("session_start");
-      assert.equal(harness.latest(), `✔ done at ${expectedClock}`);
+      assert.equal(harness.latest(), expectedClock.slice(5, 16));
     } finally {
       harness.dispose();
     }
@@ -522,21 +506,21 @@ test("tree navigation restores the selected branch and a subsequent run keeps it
       timestamp: new Date(2026, 9, 4, 16, 40).getTime(),
     });
     harness.fire("session_start");
-    assert.equal(harness.latest(), "✔ done at 2026-10-04 16:40:00");
+    assert.equal(harness.latest(), "10-04 16:40");
     harness.session.branch(firstId);
     harness.fire("session_tree");
-    assert.equal(harness.latest(), "✔ done at 2026-10-03 15:39:00");
+    assert.equal(harness.latest(), "10-03 15:39");
     assert.equal(harness.liveTickerCount(), 0);
 
     harness.fire("agent_start");
     harness.advance(3_000);
     harness.tick();
-    assert.equal(harness.latest(), "⏱ 3s · 3s idle");
+    assert.equal(harness.latest(), "⏱ 3s");
     harness.fire("message_update");
-    assert.equal(harness.latest(), "⏱ 3s · 0s idle");
+    assert.equal(harness.latest(), "⏱ 3s");
     harness.advance(2_000);
     harness.fire("agent_settled");
-    assert.equal(harness.latest(), "✔ done 5s at 2026-10-09 12:00:05");
+    assert.equal(harness.latest(), "✓ 5s · 12:00");
     assert.equal(harness.liveTickerCount(), 0);
     harness.fire("session_shutdown");
     assert.equal(harness.latest(), undefined);
@@ -567,30 +551,30 @@ test("holds the running clock across agent loops and settles it once agent_settl
     assert.equal(harness.latest(), undefined);
 
     harness.fire("agent_start");
-    assert.equal(harness.latest(), "⏱ 0s · 0s idle");
+    assert.equal(harness.latest(), "⏱ 0s");
 
     harness.advance(3_000);
     harness.fire("tool_execution_start");
-    assert.equal(harness.latest(), "⏱ 3s · 0s idle");
+    assert.equal(harness.latest(), "⏱ 3s");
 
     // An auto-retry / compaction / continuation run ends one agent loop without
     // ending the run: the clock keeps counting into the next loop.
     harness.emitIfHandled("agent_end");
-    assert.equal(harness.latest(), "⏱ 3s · 0s idle");
+    assert.equal(harness.latest(), "⏱ 3s");
 
     harness.advance(2_000);
     harness.fire("agent_start");
-    assert.equal(harness.latest(), "⏱ 5s · 0s idle");
+    assert.equal(harness.latest(), "⏱ 5s");
 
     harness.fire("agent_settled");
     assert.match(harness.latest() ?? "", DONE_TEXT);
-    assert.ok(harness.latest()?.startsWith("✔ done 5s at "), harness.latest());
+    assert.ok(harness.latest()?.startsWith("✓ 5s · "), harness.latest());
     assert.equal(harness.liveTickerCount(), 0);
 
     // The next run starts a fresh clock.
     harness.advance(1_000);
     harness.fire("agent_start");
-    assert.equal(harness.latest(), "⏱ 0s · 0s idle");
+    assert.equal(harness.latest(), "⏱ 0s");
   } finally {
     harness.dispose();
   }
@@ -604,152 +588,54 @@ test("aborted settlement shows the cancellation and stops the ticker", () => {
     harness.advance(4_000);
     harness.fire("agent_settled", { aborted: true });
 
-    assert.equal(harness.latest(), `✋ aborted 4s at ${formatClockTime(1_004_000)}`);
+    assert.equal(harness.latest(), "× aborted 4s");
     assert.equal(harness.liveTickerCount(), 0);
 
     harness.advance(1_000);
     harness.fire("agent_start");
     harness.advance(2_000);
     harness.fire("agent_settled", { aborted: false });
-    assert.equal(harness.latest(), `✔ done 2s at ${formatClockTime(1_007_000)}`);
-  } finally {
-    harness.dispose();
-  }
-});
-
-test("averages completed assistant messages within one run without counting other events", () => {
-  const harness = createHarness();
-  try {
-    const assistant = fauxAssistantMessage("Answer");
-    const user: AgentMessage = { role: "user", content: "Question", timestamp: 1 };
-    const toolResult: AgentMessage = {
-      role: "toolResult",
-      toolCallId: "example-call",
-      toolName: "read",
-      content: [],
-      isError: false,
-      timestamp: 2,
-    };
-
-    harness.fire("session_start");
-    harness.fire("agent_start");
-    assert.equal(harness.latest(), "⏱ 0s · 0s idle");
-
-    harness.fire("message_start", { message: user });
-    harness.advance(2_000);
-    harness.fire("message_end", { message: user });
-    harness.fire("message_start", { message: assistant });
-    harness.advance(2_000);
-    harness.fire("message_update");
-    harness.advance(1_000);
-    harness.fire("message_end", { message: assistant });
-    assert.equal(harness.latest(), "⏱ 5s · avg 3s/msg · 1s idle");
-
-    harness.fire("tool_execution_start");
-    harness.fire("message_start", { message: toolResult });
-    harness.advance(8_000);
-    harness.fire("message_end", { message: toolResult });
-    harness.fire("tool_execution_end");
-    assert.equal(harness.latest(), "⏱ 13s · avg 3s/msg · 0s idle");
-
-    harness.fire("message_start", { message: assistant });
-    harness.advance(5_000);
-    harness.fire("message_end", { message: assistant });
-    harness.fire("agent_settled");
-    assert.equal(harness.latest(), `✔ done 18s · avg 4s/msg at ${formatClockTime(1_018_000)}`);
-    assert.equal(harness.liveTickerCount(), 0);
-
-    harness.advance(1_000);
-    harness.fire("agent_start");
-    assert.equal(harness.latest(), "⏱ 0s · 0s idle");
-    harness.fire("message_start", { message: assistant });
-    harness.advance(7_000);
-    harness.fire("message_end", { message: assistant });
-    harness.fire("agent_settled");
-    assert.equal(harness.latest(), `✔ done 7s · avg 7s/msg at ${formatClockTime(1_026_000)}`);
+    assert.equal(harness.latest(), `✓ 2s · ${formatClockTime(1_007_000)}`);
   } finally {
     harness.dispose();
   }
 });
 
 for (const host of ["mixcode", "pi"] as const) {
-  test(`${host} times model requests before and during streaming`, () => {
+  test(`${host} shows idle after 30 seconds and clears it on activity`, () => {
     const harness = createHarness(undefined, host);
     try {
-      const assistant = fauxAssistantMessage("Streaming reply");
       assert.equal(harness.hasHandler("context"), false);
-      harness.fire("session_start");
       harness.fire("agent_start");
-      assert.equal(harness.latest(), "⏱ 0s · 0s idle");
-      harness.fire("turn_start");
-
-      harness.advance(2_500);
+      for (const event of [
+        "turn_start",
+        "message_update",
+        "tool_execution_start",
+        "tool_execution_end",
+      ]) {
+        harness.advance(29_999);
+        harness.tick();
+        assert.doesNotMatch(harness.latest() ?? "", /idle/);
+        harness.advance(1);
+        harness.tick();
+        assert.match(harness.latest() ?? "", / · 30s idle$/);
+        harness.fire(event);
+        assert.doesNotMatch(harness.latest() ?? "", /idle/);
+      }
+      harness.advance(35_000);
       harness.tick();
-      assert.equal(harness.latest(), "⏱ 2s · avg 2s/msg · 2s idle");
-      harness.fire("message_start", { message: assistant });
-      assert.equal(harness.latest(), "⏱ 2s · avg 2s/msg · 2s idle");
-      harness.advance(1_500);
-      harness.fire("message_update");
-      assert.equal(harness.latest(), "⏱ 4s · avg 4s/msg · 0s idle");
-      harness.fire("message_end", { message: assistant });
-      harness.fire("tool_execution_start");
-      harness.advance(6_000);
-      harness.tick();
-      assert.equal(harness.latest(), "⏱ 10s · avg 4s/msg · 6s idle");
-      harness.fire("tool_execution_end");
-
-      harness.emitIfHandled("agent_end");
-      harness.fire("agent_start");
-      assert.equal(harness.latest(), "⏱ 10s · avg 4s/msg · 0s idle");
-      assert.equal(harness.liveTickerCount(), 1);
-      harness.fire("turn_start");
-      assert.equal(harness.latest(), "⏱ 10s · avg 2s/msg · 0s idle");
-      harness.advance(6_000);
-      harness.tick();
-      assert.equal(harness.latest(), "⏱ 16s · avg 5s/msg · 6s idle");
-      harness.fire("message_start", { message: assistant });
-      harness.advance(2_000);
-      harness.tick();
-      assert.equal(harness.latest(), "⏱ 18s · avg 6s/msg · 8s idle");
-      harness.fire("message_end", { message: assistant });
-      harness.fire("message_end", { message: assistant });
+      assert.equal(harness.latest(), "⏱ 2m 35s · 35s idle");
       harness.fire("agent_settled");
-      assert.equal(harness.latest(), `✔ done 18s · avg 6s/msg at ${formatClockTime(1_018_000)}`);
-
-      harness.advance(1_000);
-      harness.fire("agent_start");
-      assert.equal(harness.latest(), "⏱ 0s · 0s idle");
-      harness.fire("message_start", { message: assistant });
-      harness.advance(10_000);
-      harness.tick();
-      assert.equal(harness.latest(), "⏱ 10s · avg 10s/msg · 10s idle");
-      harness.advance(2_000);
-      harness.fire("message_update");
-      assert.equal(harness.latest(), "⏱ 12s · avg 12s/msg · 0s idle");
-      harness.fire("message_end", { message: assistant });
-      harness.fire("agent_settled");
-      assert.equal(harness.latest(), `✔ done 12s · avg 12s/msg at ${formatClockTime(1_031_000)}`);
-
-      harness.fire("agent_start");
-      harness.fire("turn_start");
-      harness.advance(9_000);
-      harness.tick();
-      assert.equal(harness.latest(), "⏱ 9s · avg 9s/msg · 9s idle");
-      harness.fire("agent_settled");
-      assert.equal(harness.latest(), `✔ done 9s at ${formatClockTime(1_040_000)}`);
+      assert.equal(harness.latest(), `✓ 2m 35s · ${formatClockTime(1_155_000)}`);
       assert.equal(harness.liveTickerCount(), 0);
       assert.deepEqual(harness.session.getBranch(), []);
-      const writesAfterSettlement = harness.writes.length;
-      harness.advance(5_000);
-      harness.tick();
-      assert.equal(harness.writes.length, writesAfterSettlement);
     } finally {
       harness.dispose();
     }
   });
 }
 
-test("ignores incomplete messages and resets only the navigated session's average", () => {
+test("restoring one session leaves the other session's finished time intact", () => {
   const harness = createHarness();
   try {
     const first = harness.openSession();
@@ -762,31 +648,32 @@ test("ignores incomplete messages and resets only the navigated session's averag
     first.fire("agent_start");
     second.fire("agent_start");
 
-    first.fire("message_end", { message: assistant });
-    first.fire("message_start", { message: assistant });
     harness.advance(2_000);
-    second.fire("message_start", { message: assistant });
     harness.advance(3_000);
-    first.fire("message_end", { message: assistant });
-    assert.equal(first.latest(), "⏱ 5s · avg 5s/msg · 5s idle");
+    harness.tick();
+    assert.equal(first.latest(), "⏱ 5s");
 
     harness.advance(1_000);
-    second.fire("message_end", { message: assistant });
     second.fire("agent_settled");
-    assert.equal(second.latest(), `✔ done 6s · avg 4s/msg at ${formatClockTime(1_006_000)}`);
+    assert.equal(second.latest(), `✓ 6s · ${formatClockTime(1_006_000)}`);
 
-    first.fire("message_start", { message: assistant });
     first.session.branch(firstAnswerId);
     first.fire("session_tree");
-    assert.equal(first.latest(), `✔ done at ${formatClockTime(1_000_000)}`);
-    assert.equal(second.latest(), `✔ done 6s · avg 4s/msg at ${formatClockTime(1_006_000)}`);
+    assert.equal(
+      first.latest(),
+      new Date(1_000_000).toLocaleString("sv-SE", { hour12: false }).slice(5, 16),
+    );
+    assert.equal(second.latest(), `✓ 6s · ${formatClockTime(1_006_000)}`);
     assert.equal(harness.liveTickerCount(), 0);
 
     first.fire("agent_start");
-    assert.equal(first.latest(), "⏱ 0s · 0s idle");
+    assert.equal(first.latest(), "⏱ 0s");
     first.fire("agent_settled");
     first.fire("session_start");
-    assert.equal(first.latest(), `✔ done at ${formatClockTime(1_000_000)}`);
+    assert.equal(
+      first.latest(),
+      new Date(1_000_000).toLocaleString("sv-SE", { hour12: false }).slice(5, 16),
+    );
   } finally {
     harness.dispose();
   }
@@ -800,7 +687,7 @@ test("keeps exactly one ticker per run and stops it on agent_settled", () => {
 
     harness.advance(1_000);
     harness.tick();
-    assert.equal(harness.latest(), "⏱ 1s · 1s idle");
+    assert.equal(harness.latest(), "⏱ 1s");
 
     // A second agent_start in the same run replaces the ticker instead of stacking.
     harness.fire("agent_start");
@@ -809,7 +696,7 @@ test("keeps exactly one ticker per run and stops it on agent_settled", () => {
     harness.advance(4_000);
     harness.fire("agent_settled");
     assert.equal(harness.liveTickerCount(), 0);
-    assert.ok(harness.latest()?.startsWith("✔ done 5s at "), harness.latest());
+    assert.ok(harness.latest()?.startsWith("✓ 5s · "), harness.latest());
 
     // An idle session schedules no further renders.
     const writesAfterEnd = harness.writes.length;
@@ -833,23 +720,23 @@ test("keeps one instance's concurrent sessions on separate clocks and tickers", 
     first.fire("agent_start");
     harness.advance(5_000);
     harness.tick();
-    assert.equal(first.latest(), "⏱ 5s · 5s idle");
+    assert.equal(first.latest(), "⏱ 5s");
 
     second.fire("agent_start");
     assert.equal(harness.liveTickerCount(), 2);
-    assert.equal(second.latest(), "⏱ 0s · 0s idle");
+    assert.equal(second.latest(), "⏱ 0s");
 
     harness.advance(3_000);
     harness.tick();
-    assert.equal(first.latest(), "⏱ 8s · 8s idle");
-    assert.equal(second.latest(), "⏱ 3s · 3s idle");
+    assert.equal(first.latest(), "⏱ 8s");
+    assert.equal(second.latest(), "⏱ 3s");
 
     first.fire("agent_settled");
     assert.equal(harness.liveTickerCount(), 1);
-    assert.match(first.latest() ?? "", /^✔ done 8s at /);
+    assert.match(first.latest() ?? "", /^✓ 8s · /);
     harness.advance(1_000);
     harness.tick();
-    assert.equal(second.latest(), "⏱ 4s · 4s idle");
+    assert.equal(second.latest(), "⏱ 4s");
   } finally {
     harness.dispose();
   }
@@ -867,7 +754,7 @@ test("session_shutdown clears only its own footer entry and ticker", () => {
 
     first.fire("session_shutdown");
     assert.equal(first.latest(), undefined);
-    assert.ok(second.latest()?.startsWith("✔ done 2s at "), second.latest());
+    assert.ok(second.latest()?.startsWith("✓ 2s · "), second.latest());
     assert.equal(harness.liveTickerCount(), 0);
   } finally {
     harness.dispose();
@@ -880,7 +767,7 @@ test("clears the footer entry and the ticker on session boundaries", () => {
     harness.fire("agent_start");
     harness.advance(2_000);
     harness.fire("agent_settled");
-    assert.ok(harness.latest()?.startsWith("✔ done 2s at "), harness.latest());
+    assert.ok(harness.latest()?.startsWith("✓ 2s · "), harness.latest());
 
     harness.fire("session_start");
     assert.equal(harness.latest(), undefined);
@@ -906,7 +793,7 @@ test("writes every status under the documented key", () => {
       harness.writes.map((write) => write.key),
       [WORKING_TIMER_STATUS_KEY, WORKING_TIMER_STATUS_KEY, WORKING_TIMER_STATUS_KEY],
     );
-    assert.ok(harness.latest()?.startsWith("✔ done 1m 01s at "), harness.latest());
+    assert.ok(harness.latest()?.startsWith("✓ 1m 01s · "), harness.latest());
   } finally {
     harness.dispose();
   }
@@ -928,38 +815,21 @@ test("skips redundant setStatus writes when rendered text is unchanged", () => {
     harness.advance(600);
     harness.fire("message_update");
     assert.equal(harness.writes.length, writesAfterTurnStart + 1);
-    assert.equal(harness.latest(), "⏱ 1s · avg 1s/msg · 0s idle");
+    assert.equal(harness.latest(), "⏱ 1s");
   } finally {
     harness.dispose();
   }
 });
 
-test("excludes error/aborted assistant messages and resets dangling turn timing", () => {
+test("cancelling a silent run clears the idle suffix", () => {
   const harness = createHarness();
   try {
-    const errorMsg = fauxAssistantMessage("", { stopReason: "error", errorMessage: "429" });
-    const abortedMsg = fauxAssistantMessage("", { stopReason: "aborted" });
-    const okMsg = fauxAssistantMessage("Done");
-
     harness.fire("agent_start");
-    harness.fire("turn_start");
-    harness.advance(2_000);
-    harness.fire("message_end", { message: errorMsg });
-    assert.equal(harness.latest(), "⏱ 2s · 2s idle");
-
-    // Dangling turn without message_end must not bleed into the next turn's sample.
-    harness.fire("turn_start");
-    harness.advance(4_000);
-    harness.fire("turn_start");
-    harness.advance(3_000);
-    harness.fire("message_end", { message: okMsg });
-    assert.equal(harness.latest(), "⏱ 9s · avg 3s/msg · 3s idle");
-
-    harness.fire("turn_start");
-    harness.advance(5_000);
-    harness.fire("message_end", { message: abortedMsg });
+    harness.advance(65_000);
+    harness.tick();
+    assert.equal(harness.latest(), "⏱ 1m 05s · 1m 05s idle");
     harness.fire("agent_settled", { aborted: true });
-    assert.equal(harness.latest(), `✋ aborted 14s · avg 3s/msg at ${formatClockTime(1_014_000)}`);
+    assert.equal(harness.latest(), "× aborted 1m 05s");
   } finally {
     harness.dispose();
   }
@@ -980,10 +850,10 @@ test("stops ticking cleanly when the captured context becomes stale", () => {
   }
 });
 
-test("formats the finish stamp as a local YYYY-MM-DD HH:MM:SS clock", () => {
+test("formats the finish stamp as a local HH:MM clock", () => {
   // Both the construction and the formatting use local time, so this holds in any TZ.
-  assert.equal(formatClockTime(new Date(2026, 9, 3, 15, 39, 0).getTime()), "2026-10-03 15:39:00");
-  assert.equal(formatClockTime(new Date(2026, 0, 9, 4, 5, 6).getTime()), "2026-01-09 04:05:06");
+  assert.equal(formatClockTime(new Date(2026, 9, 3, 15, 39, 0).getTime()), "15:39");
+  assert.equal(formatClockTime(new Date(2026, 0, 9, 4, 5, 6).getTime()), "04:05");
 });
 
 test("formats durations with mixed units", () => {

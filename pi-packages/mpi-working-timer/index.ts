@@ -1,13 +1,10 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import { sessionEntryToContextMessages } from "@earendil-works/pi-coding-agent";
 import type {
   AgentSettledEvent,
   AgentStartEvent,
   ExtensionAPI,
   ExtensionContext,
   ExtensionFactory,
-  MessageEndEvent,
-  MessageStartEvent,
   MessageUpdateEvent,
   SessionEntry,
   SessionShutdownEvent,
@@ -17,6 +14,7 @@ import type {
   ToolExecutionStartEvent,
   TurnStartEvent,
 } from "@earendil-works/pi-coding-agent";
+import { sessionEntryToContextMessages } from "@earendil-works/pi-coding-agent";
 
 /** Footer status key. Both hosts sort extension statuses by key. */
 export const WORKING_TIMER_STATUS_KEY = "mpi-working-timer";
@@ -24,6 +22,7 @@ export const WORKING_TIMER_STATUS_KEY = "mpi-working-timer";
 /** Active-run refresh cadence. Events already refresh during streaming; the
  *  interval keeps the seconds moving through long silent tool calls. */
 const TICK_INTERVAL_MS = 1000;
+const IDLE_THRESHOLD_MS = 30_000;
 
 function padTwoDigits(value: number): string {
   return String(value).padStart(2, "0");
@@ -43,10 +42,14 @@ export function formatElapsed(elapsedMs: number): string {
   return `${minutes}m ${padTwoDigits(seconds)}s`;
 }
 
-/** Render an epoch timestamp as local `YYYY-MM-DD HH:MM:SS`. */
-export function formatClockTime(finishedAtMs: number): string {
-  const finishedAt = new Date(finishedAtMs);
-  return `${finishedAt.getFullYear()}-${padTwoDigits(finishedAt.getMonth() + 1)}-${padTwoDigits(finishedAt.getDate())} ${padTwoDigits(finishedAt.getHours())}:${padTwoDigits(finishedAt.getMinutes())}:${padTwoDigits(finishedAt.getSeconds())}`;
+export function formatClockTime(timestamp: number): string {
+  const date = new Date(timestamp);
+  return `${padTwoDigits(date.getHours())}:${padTwoDigits(date.getMinutes())}`;
+}
+
+function formatHistoryTime(timestamp: number): string {
+  const date = new Date(timestamp);
+  return `${padTwoDigits(date.getMonth() + 1)}-${padTwoDigits(date.getDate())} ${formatClockTime(timestamp)}`;
 }
 
 /** Whether a message has visible content or a visible transcript container. */
@@ -142,10 +145,6 @@ interface WorkingTimerState {
   workingSince?: number;
   /** Epoch ms the last streaming activity occurred in the current run (message_update, tool events). */
   lastActivityAt?: number;
-  /** Start time for the pending or streaming assistant response. */
-  assistantTimingStartedAtMs?: number;
-  completedAssistantDurationMs: number;
-  completedAssistantMessageCount: number;
   /** Last status text written for this session; skips redundant host renders when unchanged. */
   lastRenderedText?: string;
   /** True once a status value (including undefined) has been synced for this session. */
@@ -163,26 +162,17 @@ interface WorkingTimerState {
 
 /** Return the status text, or undefined to clear the footer entry. */
 function workingTimerText(state: WorkingTimerState, now: number): string | undefined {
-  const { workingSince, lastActivityAt, settled, assistantTimingStartedAtMs } = state;
-  let totalDurationMs = state.completedAssistantDurationMs;
-  let messageCount = state.completedAssistantMessageCount;
-  if (workingSince !== undefined && assistantTimingStartedAtMs !== undefined) {
-    totalDurationMs += Math.max(0, now - assistantTimingStartedAtMs);
-    messageCount++;
-  }
-  const average =
-    messageCount > 0 ? ` · avg ${formatElapsed(totalDurationMs / messageCount)}/msg` : "";
+  const { workingSince, lastActivityAt, settled } = state;
   if (workingSince !== undefined) {
     const elapsed = `⏱ ${formatElapsed(now - workingSince)}`;
-    if (lastActivityAt !== undefined) {
-      return `${elapsed}${average} · ${formatElapsed(now - lastActivityAt)} idle`;
-    }
-    return `${elapsed}${average}`;
+    const idleMs = now - (lastActivityAt ?? workingSince);
+    return idleMs >= IDLE_THRESHOLD_MS ? `${elapsed} · ${formatElapsed(idleMs)} idle` : elapsed;
   }
-  if (settled === undefined) return undefined;
-  const duration = settled.durationMs === undefined ? "" : ` ${formatElapsed(settled.durationMs)}`;
-  const label = settled.aborted ? "✋ aborted" : "✔ done";
-  return `${label}${duration}${average} at ${formatClockTime(settled.finishedAtMs)}`;
+  if (!settled) return undefined;
+  if (settled.durationMs === undefined) return formatHistoryTime(settled.finishedAtMs);
+  const duration = formatElapsed(settled.durationMs);
+  if (settled.aborted) return `× aborted ${duration}`;
+  return `✓ ${duration} · ${formatClockTime(settled.finishedAtMs)}`;
 }
 
 const extension: ExtensionFactory = (pi: ExtensionAPI) => {
@@ -204,10 +194,7 @@ const extension: ExtensionFactory = (pi: ExtensionAPI) => {
     const sessionId = sessionIdOf(ctx);
     const existing = states.get(sessionId);
     if (existing) return existing;
-    const created: WorkingTimerState = {
-      completedAssistantDurationMs: 0,
-      completedAssistantMessageCount: 0,
-    };
+    const created: WorkingTimerState = {};
     states.set(sessionId, created);
     return created;
   };
@@ -248,23 +235,12 @@ const extension: ExtensionFactory = (pi: ExtensionAPI) => {
     tickers.set(sessionId, ticker);
   };
 
-  /** Clear measurements before a new run or history restoration. */
-  const resetState = (state: WorkingTimerState): void => {
-    state.workingSince = undefined;
-    state.lastActivityAt = undefined;
-    state.assistantTimingStartedAtMs = undefined;
-    state.completedAssistantDurationMs = 0;
-    state.completedAssistantMessageCount = 0;
-    state.settled = undefined;
-  };
-
   /** Restore the visible message time with no measured duration or active ticker. */
   const restoreState = (ctx: ExtensionContext): void => {
-    stopTicker(sessionIdOf(ctx));
-    const state = stateFor(ctx);
-    resetState(state);
-    state.hasRenderedStatus = false;
-    state.lastRenderedText = undefined;
+    const sessionId = sessionIdOf(ctx);
+    stopTicker(sessionId);
+    const state: WorkingTimerState = {};
+    states.set(sessionId, state);
     const entries = displayedHistoryEntries(ctx, isMixCode);
     const finishedAtMs = lastVisibleMessageTimestamp(entries, isMixCode);
     if (finishedAtMs !== undefined) state.settled = { finishedAtMs };
@@ -276,12 +252,10 @@ const extension: ExtensionFactory = (pi: ExtensionAPI) => {
 
   pi.on("agent_start", (_event: AgentStartEvent, ctx) => {
     const state = stateFor(ctx);
-    if (state.workingSince === undefined) resetState(state);
     // Retry, compaction, and queued continuations share one clock until agent_settled.
     const now = Date.now();
     state.workingSince ??= now;
     state.lastActivityAt = now;
-    state.assistantTimingStartedAtMs = undefined;
     state.settled = undefined;
     render(ctx);
     startTicker(ctx);
@@ -295,38 +269,8 @@ const extension: ExtensionFactory = (pi: ExtensionAPI) => {
     render(ctx);
   };
 
-  // Start assistant timing at turn_start rather than `context`, avoiding the host's
-  // full transcript clone and per-handler filtering on every model request.
-  pi.on("turn_start", (_event: TurnStartEvent, ctx) => {
-    const state = states.get(sessionIdOf(ctx));
-    if (state?.workingSince === undefined) return;
-    const now = Date.now();
-    state.lastActivityAt = now;
-    state.assistantTimingStartedAtMs = now;
-    render(ctx);
-  });
-  pi.on("message_start", (event: MessageStartEvent, ctx) => {
-    if (event.message.role !== "assistant") return;
-    const state = states.get(sessionIdOf(ctx));
-    if (state?.workingSince === undefined) return;
-    state.assistantTimingStartedAtMs ??= Date.now();
-    render(ctx);
-  });
+  pi.on("turn_start", (_event: TurnStartEvent, ctx) => recordActivity(ctx));
   pi.on("message_update", (_event: MessageUpdateEvent, ctx) => recordActivity(ctx));
-  pi.on("message_end", (event: MessageEndEvent, ctx) => {
-    if (event.message.role !== "assistant") return;
-    const state = states.get(sessionIdOf(ctx));
-    if (state?.workingSince === undefined) return;
-    const startedAtMs = state.assistantTimingStartedAtMs;
-    if (startedAtMs === undefined) return;
-
-    state.assistantTimingStartedAtMs = undefined;
-    if (event.message.stopReason !== "error" && event.message.stopReason !== "aborted") {
-      state.completedAssistantDurationMs += Math.max(0, Date.now() - startedAtMs);
-      state.completedAssistantMessageCount++;
-    }
-    render(ctx);
-  });
   pi.on("tool_execution_start", (_event: ToolExecutionStartEvent, ctx) => recordActivity(ctx));
   pi.on("tool_execution_end", (_event: ToolExecutionEndEvent, ctx) => recordActivity(ctx));
 
@@ -342,7 +286,6 @@ const extension: ExtensionFactory = (pi: ExtensionAPI) => {
       };
       state.workingSince = undefined;
       state.lastActivityAt = undefined;
-      state.assistantTimingStartedAtMs = undefined;
     }
     render(ctx);
   });

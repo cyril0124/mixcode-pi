@@ -28,7 +28,7 @@
 - **Zen、Compact 与灵活挂件布局。** 可隐藏顶部 Tab 栏保留后台状态标记，或在窄屏下折叠顶栏、底栏与边框为单行输入框，也支持把扩展挂件放进对话流尾部或右侧分栏。
 - **终端优先交互。** 全屏窗口化对话与鼠标划选复制、Vim 对话浏览、`Ctrl+P` 命令面板、`$skill` / `@file` / `@tab` 补全以及 `/fzf` 路径插入。
 - **声明式 Batch 自动化。** 用 Lua 或 TypeScript 一次拉起整队 Agent Tab 并分发任务，支持 `--batch-dry-run` 预演校验。
-- **运行诊断与控制。** [`/tps`](pi-packages/mpi-tps/README.zh.md) 显示每轮推理速度（`tok/s`、`TTFT`、`stall`、`cost`）；[`mpi-working-timer`](pi-packages/mpi-working-timer/README.zh.md) 统计整次运行与单条回复平均耗时；[`/session-sync`](pi-packages/mpi-session-sync/README.zh.md) 检测外部会话写入并重载；[`/system-prompt` 与 `/system-tools`](pi-packages/mpi-system-inspect/README.zh.md) 检查生效提示词和工具 token 占比；[`/transcript chatlog`](pi-packages/mpi-transcript/README.zh.md#嵌套工具调用) 查看嵌套工具调用；[`mpi-stuck-guard`](pi-packages/mpi-stuck-guard/README.zh.md#doom-loop) 防护无进展循环调用。
+- **运行诊断与控制。** [`/tps`](pi-packages/mpi-tps/README.zh.md) 显示每轮推理速度（`tok/s`、`TTFT`、`stall`、`cost`）；[`mpi-working-timer`](pi-packages/mpi-working-timer/README.zh.md) 显示本轮耗时和长时间静默提醒；[`/session-sync`](pi-packages/mpi-session-sync/README.zh.md) 检测外部会话写入并重载；[`/system-prompt` 与 `/system-tools`](pi-packages/mpi-system-inspect/README.zh.md) 检查生效提示词和工具 token 占比；[`/transcript chatlog`](pi-packages/mpi-transcript/README.zh.md#嵌套工具调用) 查看嵌套工具调用；[`mpi-stuck-guard`](pi-packages/mpi-stuck-guard/README.zh.md#doom-loop) 防护无进展循环调用。
 
 ---
 
@@ -119,7 +119,7 @@ cd mixcode-pi
 - [`mpi-tool-toggle`](pi-packages/mpi-tool-toggle/README.zh.md)：按需对模型隐藏或恢复指定工具（`/tool-toggle`）。
 - [`mpi-tps`](pi-packages/mpi-tps/README.zh.md)：状态行展示可配置的每轮推理指标（默认 `tok/s` 与 `TTFT`，可选 `stall`、`duration`、`tokens`、`cost`），支持 `/tps` 与 `mpi-tps.json`。
 - [`mpi-transcript`](pi-packages/mpi-transcript/README.zh.md)：用 nvim、vim 或内置查看器查看实际上下文、含嵌套工具调用的对话记录、Thinking 与最新回复（`/transcript`）。
-- [`mpi-working-timer`](pi-packages/mpi-working-timer/README.zh.md)：在 footer 显示本次运行耗时与每条助手消息的实时平均响应耗时。
+- [`mpi-working-timer`](pi-packages/mpi-working-timer/README.zh.md)：底栏显示本轮耗时，连续 30 秒没有活动时加上静默时长。
 
 <p align="center">
   <img src="assets/readme-right-widget.gif" alt="扩展侧栏" width="900">
