@@ -1,0 +1,71 @@
+import { describe, expect, test } from "bun:test";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import install from "./index.js";
+import { restartArguments } from "./launch.js";
+
+test("closing one session keeps the other session's restart checks active", async () => {
+  const events = new Map<string, (event: object, ctx: ExtensionContext) => void>();
+  const checked: string[] = [];
+  const notices: string[] = [];
+  let command!: (args: string, ctx: ExtensionContext) => Promise<void>;
+  install({
+    on: (name: string, handler: (event: object, ctx: ExtensionContext) => void) =>
+      events.set(name, handler),
+    registerCommand: (_name: string, options: { handler: typeof command }) => {
+      command = options.handler;
+    },
+  } as unknown as ExtensionAPI);
+  const context = (id: string) =>
+    ({
+      mode: "tui",
+      sessionManager: { getSessionId: () => id },
+      ui: { notify: (message: string) => notices.push(message) },
+      isIdle: () => {
+        checked.push(id);
+        return false;
+      },
+    }) as unknown as ExtensionContext;
+  const start = events.get("session_start")!;
+  const stop = events.get("session_shutdown")!;
+  start({ reason: "startup" }, context("A"));
+  start({ reason: "startup" }, context("B"));
+  try {
+    stop({ reason: "resume" }, context("A"));
+    await command("", context("B"));
+    if (process.platform !== "linux" || !process.execve) {
+      expect(notices[0]).toContain("requires Linux");
+      return;
+    }
+    expect(checked).toEqual(["B"]);
+    expect(notices[0]).toContain("Finish active work");
+  } finally {
+    stop({ reason: "quit" }, context("B"));
+  }
+});
+
+describe("restart launch policy", () => {
+  test("keeps resource restrictions and resumes the current Pi file, not the original session", () => {
+    const flags = ["--offline", "-ne", "-e", "/opt/a b.ts", "--no-tools"];
+    expect(restartArguments([...flags, "--session", "old"], "/sessions/new.jsonl")).toEqual([
+      ...flags,
+      "--session",
+      "/sessions/new.jsonl",
+    ]);
+  });
+
+  test("does not replay a session selector when starting without a saved file", () => {
+    expect(restartArguments(["--offline", "--continue"])).toEqual(["--offline"]);
+  });
+
+  test("refuses ambiguous launches instead of replaying work or dropping restrictions", () => {
+    for (const args of [
+      ["--batch", "run.ts"],
+      ["--no-session"],
+      ["--unknown"],
+      ["run again"],
+      ["-e"],
+    ]) {
+      expect(() => restartArguments(args)).toThrow();
+    }
+  });
+});

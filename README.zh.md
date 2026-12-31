@@ -108,6 +108,7 @@ cd mixcode-pi
 - [`mpi-permission`](pi-packages/mpi-permission/README.zh.md)：细粒度 `allow` / `ask` / `deny` 工具调用权限规则（`/permission`），支持 Tern TSP 原生规则管理界面。
 - [`mpi-processes`](pi-packages/mpi-processes/README.zh.md)：通过 `process` 工具管理长期运行的服务和监听任务。用 `/ps` 查看进程、发送输入或停止任务，经典 TUI 和 Tern TSP 在有进程记录时显示一行状态，点击即可展开实时日志。
 - [`mpi-prompt-history`](pi-packages/mpi-prompt-history/README.zh.md)：提示词历史记录与交互浏览器，正则搜索实时高亮匹配文本（`/prompt-history`，`Ctrl+G` 切换范围），支持 Tern TSP 原生浏览器界面。
+- [`mpi-restart`](pi-packages/mpi-restart/README.zh.md)：安装新版后，在 Agent 标签页输入 `/restart`，在原 Linux 终端重启并恢复已保存的会话。
 - [`mpi-session-sync`](pi-packages/mpi-session-sync/README.zh.md)：轮询当前会话文件的外部写入，支持手动重载或定时自动同步（`/session-sync`）。
 - [`mpi-skill-refs`](pi-packages/mpi-skill-refs/README.zh.md)：行内 `$skill` 模糊补全与提示词展开。
 - [`mpi-subagent-watchdog`](pi-packages/mpi-subagent-watchdog/README.zh.md)：后台子代理连续 5 分钟没有活动时提醒主代理，不会自动停止任务。

@@ -1,0 +1,11 @@
+{
+  "name": "mpi-restart",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Restart the interactive Pi or MixCode CLI in the same Linux terminal.",
+  "pi": {
+    "extensions": [
+      "./index.ts"
+    ]
+  }
+}

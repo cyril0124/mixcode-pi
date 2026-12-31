@@ -447,6 +447,9 @@ import promptHistoryPidLock from "../pi-packages/mpi-prompt-history/pid-lock.ts"
 import promptHistoryBrowser from "../pi-packages/mpi-prompt-history/prompt-history-browser.ts" with {
   type: "text",
 };
+import restartIndex from "../pi-packages/mpi-restart/index.ts" with { type: "text" };
+import restartLaunch from "../pi-packages/mpi-restart/launch.ts" with { type: "text" };
+import restartPackageJson from "../pi-packages/mpi-restart/package.json" with { type: "text" };
 import sessionSyncIndex from "../pi-packages/mpi-session-sync/index.ts" with { type: "text" };
 import sessionSyncPackageJson from "../pi-packages/mpi-session-sync/package.json" with {
   type: "text",
@@ -1194,6 +1197,11 @@ if (!(await tryFastMixcodeCliSubcommand())) {
       "mpi-working-timer": {
         "index.ts": workingTimerIndex,
         "package.json": workingTimerPackageJson,
+      },
+      "mpi-restart": {
+        "index.ts": restartIndex,
+        "launch.ts": restartLaunch,
+        "package.json": restartPackageJson,
       },
       "mpi-session-sync": {
         "index.ts": sessionSyncIndex,
