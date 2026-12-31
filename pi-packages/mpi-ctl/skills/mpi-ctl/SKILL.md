@@ -68,7 +68,7 @@ Omit `--expect-response` unless explicitly requested. After ACK, **end your turn
 
 ## Compact or load extensions
 
-- Prefer native `compact` (optional leading `provider/modelId` and custom instructions, as in `/compact`). Idle tabs start immediately. `send-prompt '/compact ...'` is rejected on self or busy tabs because it aborts the turn without resuming.
+- Prefer native `compact [provider/modelId] [instructions]` (same syntax as `/compact`; the model override applies only to this summary and does not change the tab's active model). Run `mpi --list-models [search]` and combine the `provider` and `model` columns into `provider/modelId` — a leading word without `provider/` is treated as instruction text. Idle tabs start immediately. `send-prompt '/compact ...'` is rejected on self or busy tabs because it aborts the turn without resuming.
 - `load-extension` temporarily loads local files/directories in one tab without editing `settings.json` or changing focus by default. Prefer one self-contained file in `/tmp/` for easy cleanup. Avoid project and user `.pi/` unless explicitly requested: Pi auto-discovers extensions across tabs/sessions.
 - **Busy tab:** both return immediately with `queued: true`. Pass `--continue <prompt>` and **end your turn immediately**. At the turn boundary the host compacts or reloads, then resumes with compacted context or new tools and skills. Only these two operations with `--continue` safely target `--tab "$MIXCODE_TAB_TITLE"`. Never wait on yourself.
 
@@ -120,7 +120,7 @@ wait [--timeout <sec>]
 dump-screen [--ansi] [--width <n>]
 send-keys [-l|--literal] [key...]
 send-prompt [--expect-response] [text...]
-compact [args...] [--continue <prompt>]
+compact [provider/modelId] [instructions] [--continue <prompt>]
 load-extension <path...> [--continue <prompt>]
 create-tab [title | --title <title>] [--cwd <path>] [--after-session <id>]
 clone-tab [title | --title <title>] [--cwd <path>] [--after-session <id>]
