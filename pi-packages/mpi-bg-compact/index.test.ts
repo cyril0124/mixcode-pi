@@ -38,12 +38,14 @@ for (const scenario of [
     const started = Promise.withResolvers<void>();
     const finished = Promise.withResolvers<void>();
     const requests: string[] = [];
+    let reasoning: string | undefined;
     const { runtime, registry } = await createAuxModelRegistry({
       models: [
         { provider: "local", id: "main" },
         { provider: "local", id: "summary" },
       ],
-      complete: async (model, context) => {
+      complete: async (model, context, options) => {
+        reasoning = options?.reasoning;
         requests.push(model.id);
         assert.match(JSON.stringify(context.messages), /early decision/);
         started.resolve();
@@ -82,26 +84,33 @@ for (const scenario of [
     });
     try {
       await session.bindExtensions({});
-      session.extensionRunner.setUIContext(
-        {
-          setStatus: (_key: string, value?: string) => {
-            status.push(value);
-            if (/ready|failed/i.test(value ?? "")) finished.resolve();
-          },
-          select: async (_title: string, options: string[]) => {
-            const next = choices.shift();
-            const choice = typeof next === "function" ? await next() : next;
-            if (!choice) return;
-            const selected = options.find((option) => option.startsWith(choice));
-            assert.ok(selected, JSON.stringify(options));
-            return selected;
-          },
-          input: async () => "SUMM",
-          confirm: async () => true,
-          notify: (s: string) => notices.push(s),
-        } as unknown as ExtensionUIContext,
-        "tui",
-      );
+      const ui = {
+        setStatus: (_key: string, value?: string) => {
+          status.push(value);
+          if (/ready|failed/i.test(value ?? "")) finished.resolve();
+        },
+        select: async (_title: string, options: string[]) => {
+          const next = choices.shift();
+          const choice = typeof next === "function" ? await next() : next;
+          if (!choice) return;
+          const selected = options.find((option) => option.startsWith(choice));
+          assert.ok(selected, JSON.stringify(options));
+          return selected;
+        },
+        input: async () => "SUMM",
+        confirm: async () => true,
+        notify: (s: string) => notices.push(s),
+      } as unknown as ExtensionUIContext;
+      session.extensionRunner.setUIContext(ui, "tui");
+      const details = async () => {
+        session.extensionRunner.setUIContext(ui, "print");
+        try {
+          await session.prompt("/bg-compact");
+          return notices.at(-1) ?? "";
+        } finally {
+          session.extensionRunner.setUIContext(ui, "tui");
+        }
+      };
       session.setActiveToolsByName([]);
       const counts = [32_000, 61_000, 65_000, 71_000];
       let native = 0;
@@ -145,16 +154,25 @@ for (const scenario of [
         assert.match(status.at(-1) ?? "", /^BG 28K/);
         await session.prompt("/bg-compact off");
         assert.equal(status.at(-1), undefined);
-        choices.push("Summary model", "Search", "local/summary", undefined);
+        choices.push("Summary model", "Search", "local/summary", "Thinking: off", "low", undefined);
         await session.prompt("/bg-compact config");
         assert.equal(status.at(-1), undefined);
         assert.deepEqual(JSON.parse(await readFile(path, "utf8")), {
           enabled: true,
           model: "local/summary",
+          thinking: "low",
         });
         await reload();
         assert.match(status.at(-1) ?? "", /^BG 28K/);
-        choices.push("Summary model", "Follow session", "Enabled by default", "Off", undefined);
+        choices.push(
+          "Thinking: low",
+          "off",
+          "Summary model",
+          "Follow session",
+          "Enabled by default",
+          "Off",
+          undefined,
+        );
         await session.prompt("/bg-compact config");
         assert.equal(status.at(-1), undefined);
         assert.deepEqual(JSON.parse(await readFile(path, "utf8")), { enabled: false });
@@ -167,6 +185,9 @@ for (const scenario of [
         assert.deepEqual(JSON.parse(await readFile(path, "utf8")), concurrent);
         assert.match(notices.at(-1) ?? "", /summary model changed/i);
         assert.equal(status.at(-1), undefined);
+        await writeFile(path, '{"enabled":true,"thinking":"unknown"}');
+        await reload();
+        assert.match(notices.at(-1) ?? "", /thinking/);
         await writeFile(path, '{"enabled":"false"}');
         await reload();
         assert.match(notices.at(-1) ?? "", /enabled.*boolean/);
@@ -175,7 +196,9 @@ for (const scenario of [
         assert.deepEqual(requests, []);
         return;
       }
-      choices.push("Summary model", "local/summary", undefined);
+      choices.push("Summary model", "local/summary");
+      if (scenario === "ready") choices.push("Thinking", "high");
+      choices.push(undefined);
       await session.prompt("/bg-compact config");
       await session.extensionRunner.emit({ type: "session_shutdown", reason: "reload" });
       await session.extensionRunner.emit({ type: "session_start", reason: "reload" });
@@ -190,6 +213,7 @@ for (const scenario of [
         narrow ? /^BG 9K left.*\d+s$/ : /^BG 9K to compact.*Preparing/,
       );
       await started.promise;
+      assert.equal(reasoning, scenario === "ready" ? "high" : undefined);
       await session.prompt("new input while preparing");
       assert.match(status.at(-1) ?? "", narrow ? /^BG 5K left/ : /^BG 5K to compact/);
       if (scenario === "off") await session.prompt("/bg-compact off");
@@ -227,6 +251,11 @@ for (const scenario of [
         assert.deepEqual(requests, ["summary"]);
         await session.compact();
         assert.equal(native, 2);
+        assert.ok(
+          (await details()).includes(
+            `Auto-compaction triggers: ${scenario === "auto-failure" ? 1 : 0}`,
+          ),
+        );
         assert.match(status.at(-1) ?? "", /freed/);
         assert.equal(manager.getBranch().filter((e) => e.type === "compaction").length, 1);
         return;
@@ -258,6 +287,27 @@ for (const scenario of [
         assert.match(transcript, /last input/);
         assert.doesNotMatch(transcript, /early decision/);
       }
+      const report = await details();
+      assert.match(report, /Preparation triggers: 1/);
+      const automatic = scenario !== "manual" && scenario !== "off";
+      assert.ok(report.includes(`Auto-compaction triggers: ${automatic ? 1 : 0}`), report);
+      assert.ok(report.includes(`Native fallbacks: ${automatic && scenario !== "ready" ? 1 : 0}`));
+      if (scenario === "ready") {
+        assert.match(report, /Cache hits: 1\/1 · 100%/);
+        assert.match(report, /Context freed: ~[1-9]/);
+        assert.match(report, /Token usage: [1-9],[0-9]{3} in · 5 out/);
+        assert.match(report, /Estimated cost: —/);
+        assert.match(report, /Avg. wait: [0-9.]+s cached/);
+        await session.prompt("/bg-compact off");
+        await session.prompt("/bg-compact on");
+        assert.match(await details(), /Cache hits: 1\/1/);
+        await session.extensionRunner.emit({ type: "session_shutdown", reason: "reload" });
+        await session.extensionRunner.emit({ type: "session_start", reason: "reload" });
+        assert.match(await details(), /Preparation triggers: 0/);
+      }
+      if (scenario === "off" || scenario === "pending")
+        assert.match(report, /Failed \/ Cancelled: 0 \/ 1/);
+      if (scenario === "failed") assert.match(report, /Failed \/ Cancelled: 1 \/ 0/);
       if (scenario === "off") assert.equal(status.at(-1), undefined);
       if (scenario === "failed") assert.ok(status.some((s) => s?.includes("Summary failed")));
     } finally {

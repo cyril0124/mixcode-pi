@@ -4,7 +4,7 @@ import {
   estimateTokens,
   type SessionCompactFailedEvent,
 } from "@earendil-works/pi-coding-agent";
-import { configPath, configure, readConfig } from "./config.js";
+import { type Config, configPath, configure, readConfig, summaryModel } from "./config.js";
 import { showDetails } from "./details.js";
 import {
   type Budget,
@@ -21,8 +21,8 @@ const STATUS = "mpi-bg-compact";
 const PREPARATION_TIMEOUT_MS = 300_000;
 const SAVINGS_DURATION_MS = 4_000;
 const HELP = [
-  "/bg-compact — Show thresholds and current status",
-  "/bg-compact config — Save the default switch and summary model",
+  "/bg-compact — Show thresholds, current status and session statistics",
+  "/bg-compact config — Save the default switch, summary model and thinking level",
   "/bg-compact on — Enable background requests for this session",
   "/bg-compact off — Cancel and discard the prepared summary",
   "Background requests can incur additional charges. Pi handles manual and overflow compaction.",
@@ -38,6 +38,55 @@ type Job =
   | { kind: "preparing"; snapshot: Snapshot; controller: AbortController; started: number }
   | { kind: "ready"; snapshot: Snapshot; summary: Summary; seconds: number }
   | { kind: "failed" | "timeout"; snapshot: Snapshot };
+
+function sessionStats() {
+  return {
+    preparations: 0,
+    completed: 0,
+    failed: 0,
+    cancelled: 0,
+    generationSeconds: 0,
+    triggers: 0,
+    hits: 0,
+    fallbacks: 0,
+    freed: 0,
+    cachedWait: 0,
+    nativeWait: 0,
+    input: 0,
+    output: 0,
+    cost: 0,
+  };
+}
+
+const dollars = new Intl.NumberFormat("en-US", {
+  style: "currency",
+  currency: "USD",
+  maximumFractionDigits: 6,
+});
+
+function statisticsLines(stats: ReturnType<typeof sessionStats>) {
+  const rate = stats.triggers ? ` · ${Math.round((100 * stats.hits) / stats.triggers)}%` : "";
+  const waits = [];
+  if (stats.hits) waits.push(`${(stats.cachedWait / stats.hits).toFixed(2)}s cached`);
+  if (stats.fallbacks) waits.push(`${(stats.nativeWait / stats.fallbacks).toFixed(2)}s native`);
+  const usage =
+    stats.input || stats.output
+      ? `${number.format(stats.input)} in · ${number.format(stats.output)} out`
+      : "—";
+  return [
+    "This session",
+    `Preparation triggers: ${stats.preparations}`,
+    `Auto-compaction triggers: ${stats.triggers}`,
+    `Cache hits: ${stats.hits}/${stats.triggers}${rate}`,
+    `Native fallbacks: ${stats.fallbacks}`,
+    `Failed / Cancelled: ${stats.failed} / ${stats.cancelled}`,
+    `Context freed: ~${number.format(stats.freed)} tokens`,
+    `Avg. generation: ${stats.completed ? (stats.generationSeconds / stats.completed).toFixed(1) + "s" : "—"}`,
+    `Avg. wait: ${waits.join(" · ") || "—"}`,
+    `Token usage: ${usage}`,
+    `Estimated cost: ${stats.cost > 0 ? dollars.format(stats.cost) : "—"}`,
+  ];
+}
 
 type Compaction = {
   state: "Compacting" | "Compact failed" | "Cancelled";
@@ -85,11 +134,12 @@ function statusLine(budget: Budget, job: Job, compaction?: Compaction): string {
 }
 
 export default function backgroundCompact(pi: ExtensionAPI) {
+  let stats = sessionStats();
+  let pendingAuto: { started: number; summary?: string } | undefined;
   let enabled = false;
-  let modelRef = "session";
+  let config: Config = { enabled: false };
   let job: Job = { kind: "waiting" };
   let timer: ReturnType<typeof setInterval> | undefined;
-  let defaultEnabled = false;
   let completed: string | undefined;
   let compaction: Compaction | undefined;
   let live: ExtensionContext | undefined;
@@ -104,19 +154,21 @@ export default function backgroundCompact(pi: ExtensionAPI) {
     lastStatus = text;
   }
 
-  function clear() {
+  function clear(reason: "cancel" | "timeout" = "cancel") {
     compaction = undefined;
     completed = undefined;
     clearInterval(timer);
     timer = undefined;
-    if (job.kind === "preparing") job.controller.abort();
+    if (job.kind === "preparing") {
+      if (reason === "timeout") stats.failed++;
+      else stats.cancelled++;
+      job.controller.abort();
+    }
     job = { kind: "waiting" };
   }
 
   function target(ctx: ExtensionContext) {
-    if (modelRef === "session") return ctx.model;
-    const slash = modelRef.indexOf("/");
-    return ctx.modelRegistry.find(modelRef.slice(0, slash), modelRef.slice(slash + 1));
+    return summaryModel(ctx, config.model);
   }
 
   function start(ctx: ExtensionContext, current: Budget) {
@@ -132,24 +184,33 @@ export default function backgroundCompact(pi: ExtensionAPI) {
     const started = Date.now();
     const running = { kind: "preparing", snapshot, controller, started } as const;
     job = running;
+    stats.preparations++;
     timer = setInterval(() => {
       if (Date.now() - started >= PREPARATION_TIMEOUT_MS) {
-        clear();
+        clear("timeout");
         job = { kind: "timeout", snapshot };
       }
       publish();
     }, 1000);
     timer.unref();
-    void summarize(ctx, plan, model, controller.signal).then(
+    void summarize(ctx, plan, model, controller.signal, config.thinking).then(
       (summary) => {
         if (job !== running) return;
         clearInterval(timer);
-        job = { kind: "ready", snapshot, summary, seconds: (Date.now() - started) / 1000 };
+        const seconds = (Date.now() - started) / 1000;
+        stats.completed++;
+        stats.generationSeconds += seconds;
+        const { usage } = summary;
+        stats.input += usage.input + usage.cacheRead + usage.cacheWrite;
+        stats.output += usage.output;
+        stats.cost += usage.cost.total;
+        job = { kind: "ready", snapshot, summary, seconds };
         publish();
       },
       () => {
         if (job !== running) return;
         clearInterval(timer);
+        stats.failed++;
         job = { kind: "failed", snapshot };
         publish();
       },
@@ -178,17 +239,16 @@ export default function backgroundCompact(pi: ExtensionAPI) {
 
   pi.on("session_start", (_event, ctx) => {
     clear();
-    modelRef = "session";
+    stats = sessionStats();
+    pendingAuto = undefined;
     const path = configPath();
     try {
-      const saved = readConfig(path);
-      defaultEnabled = saved.enabled;
-      modelRef = saved.model ?? "session";
+      config = readConfig(path);
     } catch (error) {
-      defaultEnabled = false;
+      config = { enabled: false };
       ctx.ui.notify(`Background compaction config: ${path}: ${error}`, "error");
     }
-    enabled = defaultEnabled;
+    enabled = config.enabled;
     lastStatus = undefined;
     refresh(ctx);
   });
@@ -211,23 +271,45 @@ export default function backgroundCompact(pi: ExtensionAPI) {
   });
   pi.on("session_before_compact", (event, ctx) => {
     if (!enabled) return;
+    if (event.reason === "threshold") {
+      stats.triggers++;
+      pendingAuto = { started: performance.now() };
+    }
     const previous = job;
     clear();
     compaction = { state: "Compacting", reason: event.reason };
     refresh(ctx);
     if (previous.kind !== "ready" || !budget) return;
     const result = reuse(event, ctx, budget, previous.snapshot, previous.summary);
-    if (result) return { compaction: result };
+    if (result) {
+      if (pendingAuto) pendingAuto.summary = result.summary;
+      return { compaction: result };
+    }
   });
   pi.on("session_compact", (event, ctx) => {
+    const attempt = event.reason === "threshold" ? pendingAuto : undefined;
+    pendingAuto = undefined;
+    const hit = attempt && event.fromExtension && attempt.summary === event.compactionEntry.summary;
+    if (attempt) {
+      const seconds = (performance.now() - attempt.started) / 1000;
+      if (hit) {
+        stats.hits++;
+        stats.cachedWait += seconds;
+      } else if (!event.fromExtension) {
+        stats.fallbacks++;
+        stats.nativeWait += seconds;
+      }
+    }
     clear();
-    if (!enabled) return;
+    if (!enabled && !hit) return;
     live = ctx;
     budget = budgetFor(pi, ctx);
     const before = event.compactionEntry.tokensBefore;
     const after = ctx.sessionManager
       .buildSessionProjection()
       .messages.reduce((sum, message) => sum + estimateTokens(message), 0);
+    if (hit && after > 0) stats.freed += Math.max(0, before - after);
+    if (!enabled) return;
     if (before > after && after > 0) {
       completed = `BG ${compactNumber.format(before)} → ~${compactNumber.format(after)} · ~${compactNumber.format(before - after)} freed`;
       timer = setTimeout(() => {
@@ -239,6 +321,7 @@ export default function backgroundCompact(pi: ExtensionAPI) {
     publish();
   });
   pi.on("session_compact_failed", (event, ctx) => {
+    pendingAuto = undefined;
     if (!enabled) return;
     clear();
     compaction = { state: event.aborted ? "Cancelled" : "Compact failed", reason: event.reason };
@@ -260,11 +343,10 @@ export default function backgroundCompact(pi: ExtensionAPI) {
         const path = configPath();
         try {
           await configure(ctx, path, (saved, field) => {
-            const nextModel = saved.model ?? "session";
             if (field === "enabled") enabled = saved.enabled;
-            if (!enabled || nextModel !== modelRef) clear();
-            modelRef = nextModel;
-            defaultEnabled = saved.enabled;
+            if (!enabled || saved.model !== config.model || saved.thinking !== config.thinking)
+              clear();
+            config = saved;
             refresh(ctx);
             publish();
           });
@@ -293,7 +375,7 @@ export default function backgroundCompact(pi: ExtensionAPI) {
         enabled = true;
         refresh(ctx);
         return ctx.ui.notify(
-          `Background compaction on · ${modelRef}. Background requests may incur charges.`,
+          `Background compaction on · ${config.model ?? "session"}. Background requests may incur charges.`,
           "info",
         );
       }
@@ -311,7 +393,7 @@ export default function backgroundCompact(pi: ExtensionAPI) {
         }[job.kind];
       const lines = [
         `State: ${enabled ? state : "Off"}`,
-        `Default: ${defaultEnabled ? "On" : "Off"}`,
+        `Default: ${config.enabled ? "On" : "Off"}`,
       ];
       if (compaction && compaction.state !== "Compacting") {
         lines.push(
@@ -343,7 +425,10 @@ export default function backgroundCompact(pi: ExtensionAPI) {
             lines.push(`Elapsed: ${Math.floor((Date.now() - job.started) / 1000)}s`);
         }
       }
-      lines.push(`Summary model: ${model ? `${model.provider}/${model.id}` : modelRef}`);
+      lines.push(
+        `Summary model: ${model ? `${model.provider}/${model.id}` : (config.model ?? "session")}`,
+      );
+      lines.push(`Thinking: ${config.thinking ?? "off"}`);
       if (job.kind === "ready") {
         lines.push(
           `Generation: ${job.seconds.toFixed(1)}s · ${job.summary.usage.output} output tokens`,
@@ -355,6 +440,7 @@ export default function backgroundCompact(pi: ExtensionAPI) {
       }
       lines.push(
         ...(compaction ? [] : ["Fallback: Native compaction"]),
+        ...statisticsLines(stats),
         enabled ? "/bg-compact off to disable" : "/bg-compact on to enable",
       );
       if (ctx.mode === "tui") await showDetails(ctx, lines, current);

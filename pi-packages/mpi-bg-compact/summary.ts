@@ -1,3 +1,4 @@
+import { clampThinkingLevel, type ModelThinkingLevel } from "@earendil-works/pi-ai";
 import {
   type CompactionResult,
   DEFAULT_COMPACTION_SETTINGS,
@@ -117,6 +118,7 @@ export async function summarize(
   plan: Plan,
   model: NonNullable<ExtensionContext["model"]>,
   signal: AbortSignal,
+  thinking?: ModelThinkingLevel,
 ) {
   const registry = ctx.modelRegistry;
   const result = await generateSummaryWithUsage(
@@ -128,7 +130,7 @@ export async function summarize(
     signal,
     undefined,
     plan.previousSummary,
-    undefined,
+    thinking && thinking !== "off" ? clampThinkingLevel(model, thinking) : undefined,
     registry.streamSimple.bind(registry),
   );
   signal.throwIfAborted();

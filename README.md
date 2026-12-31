@@ -93,7 +93,7 @@ Install community Pi packages directly through `mpi install` or `settings.json` 
 
 - [`mpi-ask-user-question`](pi-packages/mpi-ask-user-question/README.md): Structured user questionnaire tool (`ask_user_question`) with native TUI and Tern TSP rendering.
 - [`mpi-auto-rename`](pi-packages/mpi-auto-rename/README.md): Context-derived session titles (`/auto-rename`).
-- [`mpi-bg-compact`](pi-packages/mpi-bg-compact/README.md): Use `/bg-compact config` to save the default switch and summary model, or `/bg-compact on` for this session only. The footer shows tokens left until preparation or auto-compaction.
+- [`mpi-bg-compact`](pi-packages/mpi-bg-compact/README.md): Use `/bg-compact config` to save the default switch, summary model and thinking level, or `/bg-compact on` for this session only. The footer shows tokens left until preparation or auto-compaction. `/bg-compact` shows trigger counts and cache hits for this session only.
 - [`mpi-bash`](pi-packages/mpi-bash/README.md): Foreground window that auto-detaches long commands to the background with completion notices, `/bash-jobs`, and native Tern TSP widget/log overlay.
 - [`mpi-batch-skill`](pi-packages/mpi-batch-skill/README.md): Bundled skill for authoring and validating batch scripts (`$mpi-batch`, `/skill:mpi-batch`).
 - [`mpi-codex-relay`](pi-packages/mpi-codex-relay/README.md): Adds the `codex-relay` provider for a relay's Codex-style endpoint using local Codex credentials.

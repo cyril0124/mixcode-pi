@@ -4,9 +4,9 @@
 
 Run `/bg-compact on` to prepare a summary while the agent keeps working. Pi auto-compaction must be enabled.
 
-Open `/bg-compact config`. **Enabled by default** starts off. Under **Summary model**, choose **Search models…** to filter by provider or model, or **Follow session** to use the session model. Each selection saves immediately. Changing models preserves the current switch, cancels pending preparation and rechecks usage. `on` and `off` override the switch for this session only.
+Open `/bg-compact config`. **Enabled by default** starts off. Under **Summary model**, choose **Search models…** to filter by provider or model, or **Follow session** to use the session model. **Thinking** sets the reasoning level for background summaries only. It defaults to `off` (no explicit reasoning request). Pi adjusts unsupported levels when the model changes. Each selection saves immediately. Changing the model or thinking level preserves the current switch, cancels pending preparation and rechecks usage. `on` and `off` override the switch for this session only.
 
-The file is `mpi-bg-compact.json` under `PI_CODING_AGENT_DIR` (default `~/.pi/agent`). Example: `{"enabled":true,"model":"provider/model-id"}`. Replace the example model or omit `model` to follow the session. Reload extensions after manual edits. Missing or invalid settings leave preparation off.
+The file is `mpi-bg-compact.json` under `PI_CODING_AGENT_DIR` (default `~/.pi/agent`). Example: `{"enabled":true,"model":"provider/model-id","thinking":"low"}`. Replace the example model or omit `model` to follow the session. Reload extensions after manual edits. Missing or invalid settings leave preparation off.
 
 Background requests can cost tokens even if the summary is never used. By default they use the session model. Choosing another provider sends the conversation prefix to that provider. Use a model with enough input capacity.
 
@@ -14,13 +14,21 @@ Background requests can cost tokens even if the summary is never used. By defaul
 
 | Command | Result |
 | --- | --- |
-| `/bg-compact config` | Save the default switch and summary model across sessions. |
-| `/bg-compact` | Show the current thresholds, usage estimate, summary model and job status. |
+| `/bg-compact config` | Save the default switch, summary model and thinking level across sessions. |
+| `/bg-compact` | Show thresholds, usage, summary model, job status and session statistics. |
 | `/bg-compact on` | Enable preparation and check the current context. |
 | `/bg-compact off` | Cancel the job, discard its summary and clear the footer. Native compaction stays enabled. |
 | `/bg-compact help` | Show help. Also accepts `-h` and `--help`. |
 
 In the details view, use / to filter, Enter to leave the filter, j/k or arrow keys to scroll, Ctrl+D/U for half pages, Ctrl+F/B for pages, g/G for the ends, and q or Esc to close. Esc clears an active filter first. Touch users can filter, page and close with the on-screen controls.
+
+## Session statistics
+
+In `/bg-compact`, filter by `triggers` to compare background requests with automatic threshold compactions. Counts are in memory only. Turning preparation off or changing the model or thinking level preserves them. Starting or switching sessions or reloading extensions resets them.
+
+- Cache hits count summaries actually applied, divided by threshold triggers while enabled. Manual and overflow compactions are excluded. Native fallbacks count successful native completions. Average wait runs from the pre-compaction hook to completion for each path.
+- Failed / Cancelled counts background preparations, with timeouts counted as failures. Generation time, token usage (including cached input) and estimated cost cover completed preparations even if unused. A dash means no data or no reported price.
+- Context freed estimates tokens removed by cache hits, not billing savings.
 
 ## Reading the footer
 

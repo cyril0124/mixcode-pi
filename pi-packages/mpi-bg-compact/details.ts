@@ -53,6 +53,14 @@ function fields(line: string) {
     : { label: line.slice(0, split), value: line.slice(split + 2) };
 }
 
+function highlighted(label: string) {
+  return (
+    label === "Remaining" ||
+    label === "Preparation triggers" ||
+    label === "Auto-compaction triggers"
+  );
+}
+
 function stateTone(value: string) {
   switch (value) {
     case "Ready":
@@ -90,10 +98,10 @@ function detailRow(line: string, index: number, cols: number) {
             id: id + ".value",
             k: "text",
             p: {
-              ...(label === "Remaining" || label === "Over threshold"
+              ...(highlighted(label) || label === "Over threshold"
                 ? {
                     spans: [
-                      { t: value, s: label === "Remaining" ? "accent strong" : "warning strong" },
+                      { t: value, s: highlighted(label) ? "accent strong" : "warning strong" },
                     ],
                   }
                 : { text: value }),
@@ -178,7 +186,7 @@ export async function showDetails(
               ? stateTone(value)
               : label === "Over threshold"
                 ? "warning"
-                : label === "Remaining"
+                : highlighted(label)
                   ? "accent"
                   : undefined;
           const shown = tone ? theme.fg(tone, theme.bold(value)) : value;
@@ -218,7 +226,8 @@ export async function showDetails(
           capabilities?.features?.has("touch") ||
           (capabilities?.viewportPx?.w ?? Infinity) <= 600;
         const found = matches();
-        const visible = windowOf(found, Math.floor((rows - 9) / (narrow ? 2 : 1)));
+        const availableRows = Math.floor((rows - 9) / (narrow ? 2 : 1));
+        const visible = windowOf(found, Math.min(12, availableRows));
         const text = filter.getValue();
         const button = (act: string, label: string) => ({
           id: `${root}.${act}`,

@@ -46,6 +46,11 @@ const lines = [
   "Remaining: 15,616 tokens to compact",
   "Summary model: provider/quick-model",
   "Fallback: Native compaction",
+  "Thinking: high",
+  "This session",
+  "Preparation triggers: 8",
+  "Auto-compaction triggers: 5",
+  "Cache hits: 4/5 · 80%",
 ];
 
 function open(rows = 24, content = lines) {
@@ -180,7 +185,8 @@ test("touch paging and keyboard share position; outside click dismisses", async 
   expect(view.handleTspEvent({ ev: "action", id: "mpi.bg-compact.next", act: "next" })).toBe(true);
   expect(details(render())).not.toContain(lines[0]!);
   view.handleInput("G");
-  expect(details(render())).toContain(lines[6]!);
+  expect(details(render())).toContain("Cache hits: 4/5 · 80%");
+  expect(details(render())).toContain("Auto-compaction triggers: 5");
   view.handleInput("g");
   expect(details(render())).toContain(lines[0]!);
   expect(view.handleTspEvent({ ev: "action", id: tree.id, act: "close" })).toBe(true);

@@ -1,15 +1,25 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { getSupportedThinkingLevels, type ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
 
 export function configPath() {
   return join(getAgentDir(), "mpi-bg-compact.json");
 }
 
-interface Config {
+const levels: ModelThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+export interface Config {
   enabled: boolean;
   model?: string;
+  thinking?: ModelThinkingLevel;
+}
+
+export function summaryModel(ctx: ExtensionContext, ref?: string) {
+  if (!ref) return ctx.model;
+  const slash = ref.indexOf("/");
+  return ctx.modelRegistry.find(ref.slice(0, slash), ref.slice(slash + 1));
 }
 
 export function readConfig(path: string): Config {
@@ -23,8 +33,10 @@ export function readConfig(path: string): Config {
   const config = JSON.parse(source);
   if (!config || typeof config.enabled !== "boolean")
     throw new Error('Expected "enabled" (boolean).');
-  if (Object.keys(config).some((key) => key !== "enabled" && key !== "model"))
-    throw new Error('Only "enabled" and "model" are supported.');
+  if (Object.keys(config).some((key) => !["enabled", "model", "thinking"].includes(key)))
+    throw new Error('Only "enabled", "model" and "thinking" are supported.');
+  if (config.thinking !== undefined && !levels.includes(config.thinking))
+    throw new Error(`Expected "thinking" to be one of: ${levels.join(", ")}.`);
   if (
     config.model !== undefined &&
     (typeof config.model !== "string" || !/^[^/\s]+\/\S+$/.test(config.model))
@@ -81,6 +93,14 @@ async function chooseModel(ctx: ExtensionContext, current?: string) {
   }
 }
 
+async function chooseThinking(ctx: ExtensionContext, config: Config) {
+  const model = summaryModel(ctx, config.model);
+  const supported = model ? getSupportedThinkingLevels(model) : levels;
+  const choices = [...new Set<ModelThinkingLevel>(["off", ...supported])];
+  const selected = await ctx.ui.select("Thinking for background summaries", choices);
+  return choices.find((level) => level === selected);
+}
+
 export async function configure(
   ctx: ExtensionContext,
   path: string,
@@ -89,7 +109,7 @@ export async function configure(
   let saved = readConfig(path);
   if (!ctx.hasUI) {
     ctx.ui.notify(
-      `Default: ${saved.enabled ? "On" : "Off"} · Summary model: ${saved.model ?? follow} · ${path}`,
+      `Default: ${saved.enabled ? "On" : "Off"} · Summary model: ${saved.model ?? follow} · Thinking: ${saved.thinking ?? "off"} · ${path}`,
       "info",
     );
     return;
@@ -98,30 +118,40 @@ export async function configure(
   for (;;) {
     const toggle = `Enabled by default: ${saved.enabled ? "On" : "Off"}`;
     const model = `Summary model: ${saved.model ?? follow}`;
+    const thinking = `Thinking: ${saved.thinking ?? "off"}`;
     const field = await ctx.ui.select(
       `BG compact\n${changed ? "Saved. " : ""}Changes apply now and to future sessions. Requests may incur charges.`,
-      [toggle, model, "Close"],
+      [toggle, model, thinking, "Close"],
     );
-    if (field !== toggle && field !== model) return;
+    let key: keyof Config;
+    const previousModel = saved.model;
     if (field === toggle) {
+      key = "enabled";
       const choice = await ctx.ui.select(
         "Enabled by default",
         saved.enabled ? ["On", "Off"] : ["Off", "On"],
       );
       if (!choice) continue;
-      const latest = readConfig(path);
-      if (latest.model !== saved.model)
-        throw new Error("Summary model changed in another session. Reopen config to review it.");
-      saved = { ...latest, enabled: choice === "On" };
-    } else {
+      saved = { ...readConfig(path), enabled: choice === "On" };
+    } else if (field === thinking) {
+      key = "thinking";
+      const choice = await chooseThinking(ctx, saved);
+      if (!choice) continue;
+      saved = readConfig(path);
+      if (choice === "off") delete saved.thinking;
+      else saved.thinking = choice;
+    } else if (field === model) {
+      key = "model";
       const choice = await chooseModel(ctx, saved.model);
       if (!choice) continue;
       saved = readConfig(path);
       if (choice === follow) delete saved.model;
       else saved.model = choice;
-    }
+    } else return;
+    if (key !== "model" && saved.model !== previousModel)
+      throw new Error("Summary model changed in another session. Reopen config to review it.");
     saveConfig(path, saved);
-    apply(saved, field === toggle ? "enabled" : "model");
+    apply(saved, key);
     changed = true;
   }
 }
