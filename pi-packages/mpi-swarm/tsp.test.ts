@@ -598,7 +598,11 @@ describe("mpi-swarm native TSP (widget + overlay)", () => {
     view.handleInput("y");
     expect(killCalls).toHaveLength(1);
     expect(
-      view.handleTspEvent({ ev: "action", id: "mpi.swarm.ov.confirm.yes", act: "confirm-force-kill" }),
+      view.handleTspEvent({
+        ev: "action",
+        id: "mpi.swarm.ov.confirm.yes",
+        act: "confirm-force-kill",
+      }),
     ).toBe(true);
     await Promise.resolve();
     expect(killCalls).toEqual([
