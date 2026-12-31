@@ -4,7 +4,7 @@ import {
   estimateTokens,
   type SessionCompactFailedEvent,
 } from "@earendil-works/pi-coding-agent";
-import { configPath, readDefault, saveDefault } from "./config.js";
+import { configPath, configure, readConfig } from "./config.js";
 import { showDetails } from "./details.js";
 import {
   type Budget,
@@ -22,10 +22,9 @@ const PREPARATION_TIMEOUT_MS = 300_000;
 const SAVINGS_DURATION_MS = 4_000;
 const HELP = [
   "/bg-compact — Show thresholds and current status",
-  "/bg-compact config — Save the default for this and future sessions",
+  "/bg-compact config — Save the default switch and summary model",
   "/bg-compact on — Enable background requests for this session",
   "/bg-compact off — Cancel and discard the prepared summary",
-  "/bg-compact model session|provider/model — Choose the summary model",
   "Background requests can incur additional charges. Pi handles manual and overflow compaction.",
 ].join("\n");
 const number = new Intl.NumberFormat("en-US");
@@ -182,7 +181,9 @@ export default function backgroundCompact(pi: ExtensionAPI) {
     modelRef = "session";
     const path = configPath();
     try {
-      defaultEnabled = readDefault(path);
+      const saved = readConfig(path);
+      defaultEnabled = saved.enabled;
+      modelRef = saved.model ?? "session";
     } catch (error) {
       defaultEnabled = false;
       ctx.ui.notify(`Background compaction config: ${path}: ${error}`, "error");
@@ -246,17 +247,9 @@ export default function backgroundCompact(pi: ExtensionAPI) {
 
   pi.registerCommand("bg-compact", {
     description: "Show or toggle background compaction and choose the summary model",
-    ...({ argumentHint: "[config|on|off|model session|provider/model|help]" } as Record<
-      string,
-      unknown
-    >),
+    ...({ argumentHint: "[config|on|off|help]" } as Record<string, unknown>),
     getArgumentCompletions(prefix) {
-      const options = prefix.startsWith("model ")
-        ? [
-            "model session",
-            ...(live?.modelRegistry.getAvailable() ?? []).map((m) => `model ${m.provider}/${m.id}`),
-          ]
-        : ["config", "on", "off", "model ", "help", "--help", "-h"];
+      const options = ["config", "on", "off", "help", "--help", "-h"];
       return options.filter((v) => v.startsWith(prefix)).map((value) => ({ value, label: value }));
     },
     async handler(args, ctx) {
@@ -266,24 +259,15 @@ export default function backgroundCompact(pi: ExtensionAPI) {
       if (arg === "config") {
         const path = configPath();
         try {
-          const saved = readDefault(path);
-          if (!ctx.hasUI) {
-            ctx.ui.notify(`Default: ${saved ? "On" : "Off"} · ${path}`, "info");
-            return;
-          }
-          const choice = await ctx.ui.select(
-            `Background compaction · Default: ${saved ? "On" : "Off"}\nApply now and to future sessions. Requests may incur charges.`,
-            saved ? ["On", "Off"] : ["Off", "On"],
-          );
-          if (choice !== "On" && choice !== "Off") return;
-          const next = choice === "On";
-          saveDefault(path, next);
-          defaultEnabled = next;
-          enabled = next;
-          if (!enabled) clear();
-          refresh(ctx);
-          publish();
-          ctx.ui.notify(`Background compaction default: ${choice} · ${path}`, "info");
+          await configure(ctx, path, (saved, field) => {
+            const nextModel = saved.model ?? "session";
+            if (field === "enabled") enabled = saved.enabled;
+            if (!enabled || nextModel !== modelRef) clear();
+            modelRef = nextModel;
+            defaultEnabled = saved.enabled;
+            refresh(ctx);
+            publish();
+          });
         } catch (error) {
           ctx.ui.notify(`Background compaction config: ${path}: ${error}`, "error");
         }
@@ -295,23 +279,14 @@ export default function backgroundCompact(pi: ExtensionAPI) {
         publish();
         return ctx.ui.notify("Background compaction off", "info");
       }
-      if (arg.startsWith("model ")) {
-        const ref = arg.slice(6).trim();
-        const slash = ref.indexOf("/");
-        if (
-          ref !== "session" &&
-          (slash <= 0 || !ctx.modelRegistry.find(ref.slice(0, slash), ref.slice(slash + 1)))
-        )
-          return ctx.ui.notify(`Unknown summary model: ${ref}`, "error");
-        clear();
-        enabled = false;
-        modelRef = ref;
-        publish();
-        return ctx.ui.notify(`Summary model: ${ref}. Run /bg-compact on to enable.`, "info");
-      }
       if (arg === "on") {
         const current = budgetFor(pi, ctx);
-        if (!current || !target(ctx))
+        if (!target(ctx))
+          return ctx.ui.notify(
+            "Summary model unavailable. Choose one in /bg-compact config.",
+            "error",
+          );
+        if (!current)
           return ctx.ui.notify("Select an available model with a context window first.", "error");
         if (!current.enabled) return ctx.ui.notify("Enable Pi auto-compaction first.", "error");
         if (compaction && compaction.state !== "Compacting") clear();

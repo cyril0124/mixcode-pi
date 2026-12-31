@@ -31,7 +31,7 @@ for (const scenario of [
     const cwd = await mkdtemp(join(tmpdir(), "mpi-bg-compact-"));
     const previousDir = process.env.PI_CODING_AGENT_DIR;
     process.env.PI_CODING_AGENT_DIR = cwd;
-    const choices = [undefined, "On", "Off"];
+    const choices: (string | undefined | (() => Promise<string>))[] = [];
     const status: (string | undefined)[] = [];
     const notices: string[] = [];
     const release = Promise.withResolvers<void>();
@@ -88,11 +88,16 @@ for (const scenario of [
             status.push(value);
             if (/ready|failed/i.test(value ?? "")) finished.resolve();
           },
-          select: (_title: string, options: string[]) => {
-            const choice = choices.shift();
-            if (choice) assert.ok(options.includes(choice));
-            return Promise.resolve(choice);
+          select: async (_title: string, options: string[]) => {
+            const next = choices.shift();
+            const choice = typeof next === "function" ? await next() : next;
+            if (!choice) return;
+            const selected = options.find((option) => option.startsWith(choice));
+            assert.ok(selected, JSON.stringify(options));
+            return selected;
           },
+          input: async () => "SUMM",
+          confirm: async () => true,
           notify: (s: string) => notices.push(s),
         } as unknown as ExtensionUIContext,
         "tui",
@@ -134,16 +139,34 @@ for (const scenario of [
         };
         await session.prompt("/bg-compact config");
         await assert.rejects(readFile(path), { code: "ENOENT" });
+        choices.push("Enabled by default", "On", undefined);
         await session.prompt("/bg-compact config");
         assert.deepEqual(JSON.parse(await readFile(path, "utf8")), { enabled: true });
         assert.match(status.at(-1) ?? "", /^BG 28K/);
         await session.prompt("/bg-compact off");
         assert.equal(status.at(-1), undefined);
+        choices.push("Summary model", "Search", "local/summary", undefined);
+        await session.prompt("/bg-compact config");
+        assert.equal(status.at(-1), undefined);
+        assert.deepEqual(JSON.parse(await readFile(path, "utf8")), {
+          enabled: true,
+          model: "local/summary",
+        });
         await reload();
         assert.match(status.at(-1) ?? "", /^BG 28K/);
+        choices.push("Summary model", "Follow session", "Enabled by default", "Off", undefined);
         await session.prompt("/bg-compact config");
         assert.equal(status.at(-1), undefined);
         assert.deepEqual(JSON.parse(await readFile(path, "utf8")), { enabled: false });
+        const concurrent = { enabled: false, model: "external/remote" };
+        choices.push("Enabled by default", async () => {
+          await writeFile(path, JSON.stringify(concurrent));
+          return "On";
+        });
+        await session.prompt("/bg-compact config");
+        assert.deepEqual(JSON.parse(await readFile(path, "utf8")), concurrent);
+        assert.match(notices.at(-1) ?? "", /summary model changed/i);
+        assert.equal(status.at(-1), undefined);
         await writeFile(path, '{"enabled":"false"}');
         await reload();
         assert.match(notices.at(-1) ?? "", /enabled.*boolean/);
@@ -152,8 +175,12 @@ for (const scenario of [
         assert.deepEqual(requests, []);
         return;
       }
-      await session.prompt("/bg-compact model local/summary");
+      choices.push("Summary model", "local/summary", undefined);
+      await session.prompt("/bg-compact config");
+      await session.extensionRunner.emit({ type: "session_shutdown", reason: "reload" });
+      await session.extensionRunner.emit({ type: "session_start", reason: "reload" });
       await session.prompt("/bg-compact on");
+      assert.match(notices.at(-1) ?? "", /local\/summary/, notices.join("; "));
       assert.match(status.at(-1) ?? "", /^BG 28K to prepare/);
       assert.doesNotMatch(status.at(-1) ?? "", /[█░]/);
       await session.prompt("recent input: " + "retain ".repeat(1600));

@@ -4,9 +4,9 @@
 
 运行 `/bg-compact on`，Pi 会在对话接近自动压缩阈值时，在后台为较早的消息生成摘要。你可以继续工作。使用前请先开启 Pi 的自动压缩。
 
-运行 `/bg-compact config`，选择 **On** 或 **Off**，按 Enter 保存，按 Esc 取消。设置立即生效，以后打开会话也会沿用。初始默认值是 **Off**。`on`、`off` 和 `model` 命令只影响当前会话。重载扩展后，插件恢复保存的开关设置，摘要模型重新跟随会话。
+运行 `/bg-compact config`。在 **Enabled by default** 中设置默认开关（初始为 Off），在 **Summary model** 中选择摘要模型。选择 **Search models…** 按服务商或模型名筛选，选择 **Follow session** 恢复跟随会话。每次选择都会立即保存。更换模型不会改变当前开关；如果正在生成摘要，插件会取消旧请求并重新检查用量。`on` 和 `off` 只影响当前会话。
 
-配置文件是 `PI_CODING_AGENT_DIR` 目录（默认为 `~/.pi/agent`）下的 `mpi-bg-compact.json`。手动填写 `{"enabled":true}` 或 `{"enabled":false}` 后，重载扩展即可生效。文件不存在或格式有误时，后台摘要保持关闭。格式有误时，请先修正文件再打开配置页。
+配置文件是 `PI_CODING_AGENT_DIR` 目录（默认为 `~/.pi/agent`）下的 `mpi-bg-compact.json`。例如 `{"enabled":true,"model":"provider/model-id"}`。把示例替换为实际模型，或省略 `model` 跟随会话。手动编辑后请重载扩展。文件缺失或格式有误时，后台摘要保持关闭。
 
 即使最后没有用到摘要，后台请求也可能收费。默认使用当前会话的模型。如果改用其他服务商，插件会把需要总结的对话发给它。请确认所选模型能容纳这些内容。
 
@@ -14,11 +14,10 @@
 
 | 命令 | 用途 |
 | --- | --- |
-| `/bg-compact config` | 保存默认开关，当前和以后的会话都生效。 |
+| `/bg-compact config` | 保存默认开关和摘要模型，当前和以后的会话都生效。 |
 | `/bg-compact` | 查看用量估算、两个阈值、摘要模型和当前状态。 |
 | `/bg-compact on` | 开启后台摘要，立即检查当前用量。 |
 | `/bg-compact off` | 取消请求，丢弃备用摘要，清空状态栏。Pi 仍会自动压缩。 |
-| `/bg-compact model provider/model` | 选择已注册的模型。用 `/bg-compact model session` 恢复跟随会话。每次切换后都要重新开启。 |
 | `/bg-compact help` | 查看帮助，也可用 `-h` 或 `--help`。 |
 
 在详情页按 / 筛选，按 Enter 结束输入。用 j/k 或方向键滚动，Ctrl+D/U 翻半页，Ctrl+F/B 翻整页，g/G 跳到开头或末尾。按 q 或 Esc 关闭；有筛选条件时，Esc 先清空筛选。触屏上可直接筛选、翻页和关闭。

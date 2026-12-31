@@ -4,9 +4,9 @@
 
 Run `/bg-compact on` to prepare a summary while the agent keeps working. Pi auto-compaction must be enabled.
 
-Use `/bg-compact config` to select **On** or **Off**. The choice applies immediately and to future sessions. Esc cancels. The initial default is **Off**. The `on`, `off` and `model` commands only affect the current session. Reloading extensions restores the saved default and follows the session model.
+Open `/bg-compact config`. **Enabled by default** starts off. Under **Summary model**, choose **Search models…** to filter by provider or model, or **Follow session** to use the session model. Each selection saves immediately. Changing models preserves the current switch, cancels pending preparation and rechecks usage. `on` and `off` override the switch for this session only.
 
-The settings file is `mpi-bg-compact.json` under `PI_CODING_AGENT_DIR` (default `~/.pi/agent`). Set its contents to `{"enabled":true}` or `{"enabled":false}` and reload extensions. Missing or invalid settings leave preparation off. Correct invalid JSON before using the configuration page.
+The file is `mpi-bg-compact.json` under `PI_CODING_AGENT_DIR` (default `~/.pi/agent`). Example: `{"enabled":true,"model":"provider/model-id"}`. Replace the example model or omit `model` to follow the session. Reload extensions after manual edits. Missing or invalid settings leave preparation off.
 
 Background requests can cost tokens even if the summary is never used. By default they use the session model. Choosing another provider sends the conversation prefix to that provider. Use a model with enough input capacity.
 
@@ -14,11 +14,10 @@ Background requests can cost tokens even if the summary is never used. By defaul
 
 | Command | Result |
 | --- | --- |
-| `/bg-compact config` | Save the default for this and future sessions. |
+| `/bg-compact config` | Save the default switch and summary model across sessions. |
 | `/bg-compact` | Show the current thresholds, usage estimate, summary model and job status. |
 | `/bg-compact on` | Enable preparation and check the current context. |
 | `/bg-compact off` | Cancel the job, discard its summary and clear the footer. Native compaction stays enabled. |
-| `/bg-compact model provider/model` | Choose a registered model. Use `/bg-compact model session` to follow the session again. Either change requires another `on`. |
 | `/bg-compact help` | Show help. Also accepts `-h` and `--help`. |
 
 In the details view, use / to filter, Enter to leave the filter, j/k or arrow keys to scroll, Ctrl+D/U for half pages, Ctrl+F/B for pages, g/G for the ends, and q or Esc to close. Esc clears an active filter first. Touch users can filter, page and close with the on-screen controls.

@@ -93,7 +93,7 @@ cd mixcode-pi
 
 - [`mpi-ask-user-question`](pi-packages/mpi-ask-user-question/README.zh.md)：结构化用户问答工具（`ask_user_question`），同时提供普通终端 TUI 与 Tern TSP 原生界面。
 - [`mpi-auto-rename`](pi-packages/mpi-auto-rename/README.zh.md)：根据上下文自动生成会话标题（`/auto-rename`）。
-- [`mpi-bg-compact`](pi-packages/mpi-bg-compact/README.zh.md)：用 `/bg-compact config` 保存后台摘要的默认开关，或用 `/bg-compact on` 只为当前会话开启。状态栏显示距离预生成或自动压缩还剩多少 token。
+- [`mpi-bg-compact`](pi-packages/mpi-bg-compact/README.zh.md)：用 `/bg-compact config` 保存后台摘要的默认开关和模型，或用 `/bg-compact on` 只为当前会话开启。状态栏显示距离预生成或自动压缩还剩多少 token。
 - [`mpi-bash`](pi-packages/mpi-bash/README.zh.md)：长命令自动转入后台并在结束后通知，配套 `/bash-jobs` 查看日志，支持 Tern TSP 原生挂件与日志浮层。
 - [`mpi-batch-skill`](pi-packages/mpi-batch-skill/README.zh.md)：编写与校验 Batch 脚本的内置技能（`$mpi-batch`、`/skill:mpi-batch`）。
 - [`mpi-codex-relay`](pi-packages/mpi-codex-relay/README.zh.md)：使用本地 Codex 凭据接入中转服务的 Codex 风格端点（`codex-relay` provider）。
