@@ -87,9 +87,9 @@ function startSession(ctx: ExtensionContext, agentDir: string) {
 
   const actions: TaskActions = {
     list: () => store.list(),
-    apply(input) {
+    apply(input, expectedSubject) {
       if (closed) throw new Error("Task session has closed");
-      const tasks = store.apply(input);
+      const tasks = store.apply(input, expectedSubject);
       render(tasks);
       return tasks;
     },

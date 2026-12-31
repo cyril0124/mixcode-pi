@@ -63,7 +63,12 @@ test("task validates actions, bounds progress nudges and only continues once aft
           (pi) => {
             registerTaskTool(pi, () => ({
               list: () => open,
-              apply(input) {
+              apply(input, expectedSubject) {
+                if (
+                  expectedSubject !== undefined &&
+                  open.find((t) => t.id === input.id)?.subject !== expectedSubject
+                )
+                  throw new Error("Task title mismatch");
                 if (input.id === "99") throw new Error("Unknown task #99");
                 writes.push(input);
                 return open;
@@ -125,8 +130,22 @@ test("task validates actions, bounds progress nudges and only continues once aft
     assert.match(String(reminder.content), /#4/);
     assert.doesNotMatch(String(reminder.content), /private archived result/);
 
+    const phased = {
+      action: "init",
+      phases: [
+        { name: "Test", tasks: ["Check desktop", "Check phone"] },
+        { name: "Release", tasks: ["Ship"] },
+      ],
+    };
+    const flat = ["Check desktop", "Check phone", "Ship"];
     const invalid: JsonObject[] = [
       { action: "execute" },
+      { ...phased, tasks: ["Check phone", "Check desktop", "Ship"] },
+      { ...phased, tasks: [...flat, "Ship"] },
+      { ...phased, tasks: ["Check desktop", "Check tablet", "Ship"] },
+      { action: "add", subject: "Ship", tasks: ["Publish"] },
+      { action: "add", subject: "Ship", tasks: ["Ship", "Publish"] },
+      { action: "remove", id: "4", subject: current.subject },
       { action: "init", tasks: ["a"], phases: init.phases },
       { action: "add", subject: " " },
       { action: "update", id: "5" },
@@ -168,8 +187,43 @@ test("task validates actions, bounds progress nudges and only continues once aft
     const complete = { action: "update", id: "4", status: "completed" };
     const clear = { action: "update", id: "5", blockedBy: [], owner: "" };
     provider.setResponses([call({ ...padded, ...complete }), call(clear), end()]);
-    await active.prompt("Complete the task and clear the next assignment.", { source: "extension" });
+    await active.prompt("Complete the task and clear the next assignment.", {
+      source: "extension",
+    });
     assert.deepEqual(writes.slice(2), [complete, clear]);
+
+    const paddedInit = {
+      ...padded,
+      ...init,
+      id: "1",
+      subject: "Test",
+      status: "in_progress",
+      tasks: ["Check desktop", "Ship"],
+    };
+    const add = {
+      action: "add",
+      subject: "Publish",
+      phase: "Release",
+      description: "Upload build artifacts",
+      owner: "ops",
+      blockedBy: ["5"],
+    };
+    const beforeNormalize = active.messages.length;
+    provider.setResponses([
+      call(paddedInit),
+      call({ ...phased, tasks: flat }),
+      call({ ...add, tasks: [" Publish "] }),
+      end(),
+    ]);
+    await active.prompt("Normalize duplicated task fields.", { source: "extension" });
+    const normalized = active.messages
+      .slice(beforeNormalize)
+      .filter((m) => m.role === "toolResult");
+    assert.deepEqual(
+      normalized.map((m) => m.isError),
+      [false, false, false],
+    );
+    assert.deepEqual(writes.slice(4), [init, phased, add]);
 
     provider.setResponses([call(update), end("是否继续发布？")]);
     await active.prompt("Ask me first.");

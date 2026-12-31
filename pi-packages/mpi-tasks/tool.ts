@@ -9,7 +9,7 @@ const parameters = Type.Object(
     action: Type.Enum(["init", "add", "update", "list", "remove"], {
       type: "string",
       description:
-        "Omit unrelated fields. list needs only action. To complete a task, send only action, id and status. Never fill optional fields with placeholders.",
+        "Omit unrelated fields and placeholders. init: phases OR tasks. add: subject OR tasks. list: action only. remove: action and id only. update: id and only changed fields.",
     }),
     phases: Type.Optional(
       Type.Array(
@@ -38,28 +38,67 @@ const parameters = Type.Object(
   { additionalProperties: false },
 );
 
-const editable = ["subject", "description", "phase", "owner", "blockedBy"];
-const fields: Record<TaskInput["action"], string[]> = {
-  init: ["tasks", "phases"],
-  add: ["tasks", ...editable],
-  update: ["id", "status", ...editable],
-  list: [],
-  remove: ["id"],
-};
+function sameTitles(left: string[], right: string[]) {
+  return (
+    left.length === right.length && left.every((title, i) => title.trim() === right[i]?.trim())
+  );
+}
 
-function checkAction(input: TaskInput) {
-  const { action } = input;
-  if (!Object.hasOwn(fields, action)) throw new Error(`Unknown task action: ${action}`);
-  const keys = Object.keys(input).filter((key) => key !== "action");
-  const extra = keys.find((key) => !fields[action].includes(key));
-  if (extra) throw new Error(`${action} does not accept ${extra}`);
-  if (action === "init" && !!input.tasks === !!input.phases)
-    throw new Error("init needs either tasks or phases");
-  if (action === "add" && !!input.tasks === !!input.subject?.trim())
-    throw new Error("add needs either subject or tasks");
-  if ((action === "update" || action === "remove") && !input.id)
-    throw new Error(`${action} needs id`);
-  if (action === "update" && keys.length === 1) throw new Error("update needs at least one change");
+function normalizeTaskInput(raw: TaskInput): { input: TaskInput; expectedSubject?: string } {
+  const { action, tasks, phases, subject, id, status } = raw;
+  switch (action) {
+    case "list":
+      return { input: { action } };
+    case "init": {
+      if (phases && tasks) {
+        const titles = phases.flatMap((phase) => phase.tasks);
+        if (!sameTitles(titles, tasks))
+          throw new Error(
+            "Conflicting task lists. Send only phases or tasks, in the intended order.",
+          );
+      }
+      if (phases) return { input: { action, phases } };
+      if (tasks) return { input: { action, tasks } };
+      throw new Error("init needs phases or tasks");
+    }
+    case "add": {
+      if (subject !== undefined && tasks && !sameTitles([subject], tasks))
+        throw new Error("Conflicting task titles. Send only subject or tasks.");
+      if (!subject?.trim() && !tasks) throw new Error("add needs a subject or tasks");
+      const input: TaskInput = subject !== undefined ? { action, subject } : { action, tasks };
+      for (const key of ["phase", "description", "owner"] as const) {
+        if (raw[key] !== undefined) input[key] = raw[key];
+      }
+      if (raw.blockedBy !== undefined) input.blockedBy = raw.blockedBy;
+      return { input };
+    }
+    case "update": {
+      if (!id) throw new Error("update needs id");
+      if (tasks || phases) {
+        // Creation arrays distinguish padded status updates from explicit field clears.
+        if (
+          status === "completed" &&
+          subject &&
+          raw.description === "" &&
+          raw.phase === "" &&
+          raw.owner === "" &&
+          raw.blockedBy?.length === 0
+        ) {
+          return { input: { action, id, status }, expectedSubject: subject };
+        }
+        throw new Error(
+          "update does not accept tasks or phases. Send id and only the fields to change.",
+        );
+      }
+      if (Object.keys(raw).length === 2) throw new Error("update needs at least one change");
+      return { input: raw };
+    }
+    case "remove":
+      if (!id || Object.keys(raw).length !== 2) throw new Error("remove needs only action and id");
+      return { input: { action, id } };
+    default:
+      throw new Error(`Unknown task action: ${action}`);
+  }
 }
 
 function summarize(tasks: Task[], input: TaskInput): string {
@@ -101,28 +140,11 @@ export function registerTaskTool(
     parameters,
     executionMode: "sequential",
     async execute(_id, raw, _signal, _onUpdate, ctx) {
-      let input: TaskInput = raw;
-      if (raw.action === "list") input = { action: "list" };
-
-      // A fully padded completion must not clear metadata or satisfy its own blockers.
-      const paddedCompletion =
-        raw.action === "update" &&
-        raw.status === "completed" &&
-        raw.tasks !== undefined &&
-        raw.phases !== undefined &&
-        raw.subject !== undefined &&
-        raw.description === "" &&
-        raw.phase === "" &&
-        raw.owner === "" &&
-        raw.blockedBy?.length === 0;
-      if (paddedCompletion) input = { action: "update", id: raw.id, status: "completed" };
-
-      checkAction(input);
+      const { input, expectedSubject } = normalizeTaskInput(raw);
       const actions = getActions(ctx);
-      if (paddedCompletion && !actions.list().some((t) => t.id === raw.id && t.subject === raw.subject))
-        throw new Error("Task title mismatch. Check the id with list, then send only action, id and status.");
-      const tasks = input.action === "list" ? actions.list() : actions.apply(input);
-      const notice = paddedCompletion ? "Only status was updated.\n" : "";
+      const tasks =
+        input.action === "list" ? actions.list() : actions.apply(input, expectedSubject);
+      const notice = expectedSubject === undefined ? "" : "Only status was updated.\n";
       return {
         content: [{ type: "text", text: notice + summarize(tasks, input) }],
         details: { action: input.action },

@@ -30,5 +30,5 @@ export interface TaskInput {
 
 export interface TaskActions {
   list(): Task[];
-  apply(input: TaskInput): Task[];
+  apply(input: TaskInput, expectedSubject?: string): Task[];
 }

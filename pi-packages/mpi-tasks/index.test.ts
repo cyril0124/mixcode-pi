@@ -62,6 +62,82 @@ function host(dir: string) {
   };
 }
 
+test("padded tool calls preserve a shared plan, including edits made by another session", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mpi-tasks-shared-"));
+  const file = join(dir, "shared.json");
+  const previous = process.env.PI_CODING_AGENT_DIR;
+  const previousTasks = process.env.PI_TASKS;
+  const first = host(dir);
+  const second = host(dir);
+  try {
+    process.env.PI_CODING_AGENT_DIR = dir;
+    process.env.PI_TASKS = file;
+    for (const app of [first, second]) {
+      await install(app.pi);
+      await app.start("shared");
+    }
+    const tasks = ["Build", "Verify"];
+    const padded = {
+      blockedBy: [],
+      description: "",
+      id: "1",
+      owner: "",
+      phase: "",
+      phases: [{ name: "Release", tasks }],
+      status: "in_progress",
+      subject: "Release",
+      tasks,
+    };
+    const snapshot = () => readFileSync(file, "utf8");
+    await first.run({ ...padded, action: "init" });
+    expect(JSON.parse(snapshot()).tasks).toMatchObject([
+      { subject: "Build", phase: "Release", status: "in_progress" },
+      { subject: "Verify", phase: "Release", status: "pending" },
+    ]);
+    await second.run({
+      action: "update",
+      id: "2",
+      owner: "reviewer",
+      description: "Check logs",
+      blockedBy: ["1"],
+    });
+    const complete = {
+      ...padded,
+      action: "update",
+      id: "2",
+      subject: "Verify",
+      status: "completed",
+    };
+    const before = snapshot();
+    await expect(first.run(complete)).rejects.toThrow(/blocked by #1/);
+    await expect(first.run({ ...padded, action: "init" })).rejects.toThrow(/unfinished tasks/);
+    await expect(first.run({ ...padded, action: "remove" })).rejects.toThrow();
+    expect(snapshot()).toBe(before);
+    await second.run({ action: "update", id: "1", status: "completed" });
+    await second.run({ action: "update", id: "2", subject: "Review" });
+    const renamed = snapshot();
+    await expect(first.run(complete)).rejects.toThrow(/title mismatch/);
+    expect(snapshot()).toBe(renamed);
+    await first.run({ ...complete, subject: "Review" });
+    expect(JSON.parse(snapshot()).tasks[1]).toMatchObject({
+      subject: "Review",
+      status: "completed",
+      owner: "reviewer",
+      phase: "Release",
+      description: "Check logs",
+      blockedBy: ["1"],
+    });
+  } finally {
+    await first.fire("session_shutdown");
+    await second.fire("session_shutdown");
+    if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previous;
+    if (previousTasks === undefined) delete process.env.PI_TASKS;
+    else process.env.PI_TASKS = previousTasks;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("one task tool and one command: old package, resume, phase transition, hidden and empty lists", async () => {
   const dir = mkdtempSync(join(tmpdir(), "mpi-tasks-session-"));
   const previous = process.env.PI_CODING_AGENT_DIR;

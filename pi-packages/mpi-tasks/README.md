@@ -20,7 +20,11 @@ The single `task` tool accepts one action per call. For example, in a new list:
 - `add` appends one `subject` or multiple `tasks`, optionally in a `phase`.
 - `list` returns IDs, statuses and descriptions. IDs do not restart when replacing a closed plan.
 - `update` takes a string `id` and changes to `subject`, `description`, `phase`, `owner`, `blockedBy` (replace the prerequisite IDs) or `status` (`pending`, `in_progress`, `completed`, `abandoned`). Clear an owner with an empty string before reassigning.
-- `remove` deletes a task by ID and removes its dependency links.
+- `remove` accepts only `action` and `id`. It deletes the task and removes its dependency links.
+
+If a model sends both forms of a plan, `init` keeps the phases only when the flattened titles match `tasks` in order, including duplicates. For `add`, a subject and a one-item list with the same title create one task. Both comparisons ignore surrounding whitespace. Conflicting titles fail before any write.
+
+`list` ignores extra schema-valid fields. If a completion includes creation arrays and empty placeholders for the description, phase, owner and dependencies, the tool checks the ID and title under the write lock and applies only the status. To clear fields intentionally, omit the creation arrays.
 
 When no item is active, a write advances the first ready item. Explicitly deferred items skip that promotion for this write. Parallel work is allowed. Only completion satisfies a dependency; abandoning a task does not. Phases group tasks, not enforce dependencies. The tool does not run commands or start agents.
 

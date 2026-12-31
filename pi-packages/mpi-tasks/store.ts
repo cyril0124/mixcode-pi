@@ -193,7 +193,7 @@ function append(plan: Plan, input: TaskInput) {
   }
 }
 
-function change(plan: Plan, input: TaskInput) {
+function change(plan: Plan, input: TaskInput, expectedSubject?: string) {
   if (input.status !== undefined) checkStatus(input.status);
   if (input.description !== undefined && typeof input.description !== "string")
     throw new Error("Task description must be text");
@@ -208,6 +208,10 @@ function change(plan: Plan, input: TaskInput) {
   }
   const task = plan.tasks.find((t) => t.id === input.id);
   if (!task) throw new Error(`Task not found: ${input.id}`);
+  if (expectedSubject !== undefined && task.subject !== expectedSubject)
+    throw new Error(
+      "Task title mismatch. Check the id with list, then send only action, id and status.",
+    );
   if (input.action === "remove") {
     plan.tasks = plan.tasks.filter((t) => t !== task);
     for (const other of plan.tasks) {
@@ -271,13 +275,13 @@ export class TaskStore implements TaskActions {
   list(): Task[] {
     return this.path ? load(this.path).tasks : structuredClone(this.memory.tasks);
   }
-  apply(input: TaskInput): Task[] {
+  apply(input: TaskInput, expectedSubject?: string): Task[] {
     if (input.action === "list") return this.list();
     const lock = this.path ? `${this.path}.lock` : undefined;
     const token = lock ? acquireLock(lock) : undefined;
     try {
       const plan = this.path ? load(this.path) : structuredClone(this.memory);
-      change(plan, input);
+      change(plan, input, expectedSubject);
       reconcile(
         plan.tasks,
         input.action === "update" && input.status === "pending" ? input.id : undefined,
