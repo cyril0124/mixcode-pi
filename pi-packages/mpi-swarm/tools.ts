@@ -83,6 +83,12 @@ const swarmToolSchema = Type.Object({
 });
 
 const swarmPostSchema = Type.Object({
+  expectReply: Type.Optional(
+    Type.Boolean({
+      description:
+        "Set true for assignments requiring a board report from each mentioned worker. Use false for updates and acknowledgements.",
+    }),
+  ),
   message: Type.String({
     description:
       "Message to post on the shared swarm board. Include @<name> (e.g. @coordinator or @worker-1) to wake specific members.",
@@ -540,7 +546,9 @@ export function createSwarmPostTool(options: {
       const hub = options.getHub(ctx.cwd);
       const actor = buildActorContext(ctx, options.sendSelfFollowUp);
       try {
-        const res = await hub.postToBoard(actor, params.message);
+        const res = await hub.postToBoard(actor, params.message, {
+          expectReply: params.expectReply,
+        });
         options.onMutated(ctx);
         const wokenText =
           res.woken.length > 0

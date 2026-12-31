@@ -16,7 +16,7 @@
 - **经典 TUI 与 TSP 双端一致**：底部摘要 Widget 与交互式 Board/Roster 浮层均实现原生 TSP 语义节点（支持桌面与手机视口触控操作），经典 TUI 支持完整 vim 键位（`j`/`k`、`h`/`l`、`Ctrl+D`/`Ctrl+U`、`g`/`G`、`/`、`q`）。
 - **压缩自愈与卡死看门狗**：
   - 触发 `session_compact` 上下文压缩后，下一轮自动注入一次性的隐藏 `<mpi-swarm-identity>` 锚点（包含角色名、独立分支/目录、最近消息与回帖协议），防止压缩后丢失角色与工作区上下文，稳态轮次零额外注入，不破坏 Prompt Cache。
-  - 内置零 token Watchdog 基于工具/回合事件心跳检测 `needs-input`（等待交互超 45 秒；用户正在查看该标签页时自动抑制 LLM 唤醒）、`stalled`（超 5 分钟无进展）、`error`（标签页报错）、意外 `stopped` 与 `silent-finish`（回合结束未调用 `swarm_post`），并在异常时附带 `peek` 摘要唤醒协调者一次；支持一键/快捷键软中断（`/swarm interrupt <名称|all>`）与强制清理（`--force` / `force: true`）。
+  - 内置零 token Watchdog 基于工具/回合事件心跳检测 `needs-input`（等待交互超 45 秒；用户正在查看该标签页时自动抑制 LLM 唤醒）、`stalled`（超 5 分钟无进展）、`error`（标签页报错）、`stopped`（标签页连续缺失 15 秒，且距实例注册已满 30 秒；宽限期内加载中的标签页保留原状态）和 `silent-finish`（初始任务或带 `expectReply: true` 的 `swarm_post` 派发结束 10 秒后仍未发帖；普通 @ 提及只唤醒成员），并在异常时附带 `peek` 摘要唤醒协调者一次；支持一键/快捷键软中断（`/swarm interrupt <名称|all>`）与强制清理（`--force` / `force: true`）。
 - **纯 Pi 兼容降级**：脱离 MixCode 运行时，自动降级为进程内 `createAgentSession` worker。
 
 ## 工具

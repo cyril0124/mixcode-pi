@@ -28,6 +28,7 @@ export interface SwarmMember {
   readonly workingSince?: number;
   readonly lastProgressAt?: number;
   readonly lastDispatchedAt?: number;
+  readonly pendingReportFor?: number;
   readonly lastWorkingEndedAt?: number;
   readonly lastBoardPostAt?: number;
   readonly waitingForInputSince?: number;

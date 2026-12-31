@@ -37,6 +37,7 @@ class FakeMultiTabTransport implements MultiTabTransport {
   }> = [{ sessionId: "sess-coord", title: "main", workdir: "/repo", status: "idle" }];
   activeTabId = "sess-coord";
   pid = process.pid;
+  createdAt?: string;
   readonly prompts: Array<{ sessionId: string; prompt: string; fromTabTitle?: string }> = [];
   readonly focused: string[] = [];
   readonly interrupted: string[] = [];
@@ -50,6 +51,7 @@ class FakeMultiTabTransport implements MultiTabTransport {
   readSnapshot(): InstanceSnapshot {
     return {
       pid: this.pid,
+      createdAt: this.createdAt,
       workdir: "/repo",
       activeTabId: this.activeTabId,
       tabs: this.tabs.map((t) => ({ ...t })),
@@ -275,12 +277,19 @@ describe("mpi-swarm store & hub", () => {
 
   test("revived workers inherit the requested model but not the old session's membership", async () => {
     const transport = new FakeMultiTabTransport();
-    const hub = new SwarmHub(repoDir, { transport });
+    let clock = 100_000;
+    const hub = new SwarmHub(repoDir, { transport, now: () => clock });
     const actor = { sessionId: "sess-coord", cwd: repoDir, availableModels: sampleModels };
-    const { worker } = await hub.addWorker(actor, { name: "all-", brief: "Review" });
+    const { state, worker } = await hub.addWorker(actor, { name: "all-", brief: "Review" });
     const oldId = worker.sessionId!;
     await transport.closeTab(oldId);
     const before = transport.prompts.length;
+    await expect(
+      hub.switchModel(actor, { name: "all-", model: "Claude Haiku 4" }),
+    ).rejects.toThrow(/temporarily unavailable/);
+    expect(hub.store.loadState(state.id)?.members[0]?.model).toBe(worker.model);
+    clock += 15_000;
+    hub.runWatchdogCheck(state.id);
     await hub.switchModel(actor, { name: "all-", model: "Claude Haiku 4" });
     expect(transport.prompts).toHaveLength(before);
     await hub.postToBoard(actor, "@all- resume");
@@ -295,7 +304,8 @@ describe("mpi-swarm store & hub", () => {
 
   test("watchdog ignores intentional tab removal during kill all and recovers after a failed close", async () => {
     const transport = new FakeMultiTabTransport();
-    const hub = new SwarmHub(repoDir, { transport });
+    let clock = 100_000;
+    const hub = new SwarmHub(repoDir, { transport, now: () => clock });
     const actor = { sessionId: "sess-coord", cwd: repoDir, availableModels: sampleModels };
     const { state } = await hub.addWorker(actor, {
       name: "dev-1",
@@ -318,6 +328,8 @@ describe("mpi-swarm store & hub", () => {
     await expect(hub.killWorker(actor, "all")).rejects.toThrow(/Tab busy/);
     expect(alerts).toEqual([]);
     await closeTab(second);
+    expect(hub.runWatchdogCheck(state.id)).toEqual([]);
+    clock += 15_000;
     expect(hub.runWatchdogCheck(state.id).map((alert) => alert.kind)).toEqual(["stopped"]);
     expect(hub.runWatchdogCheck(state.id)).toEqual([]);
   });
@@ -760,6 +772,8 @@ describe("mpi-swarm store & hub", () => {
     hub.runWatchdogCheck(added.state.id);
     clock += 10_000;
     tab.status = "idle";
+    expect(hub.runWatchdogCheck(added.state.id)).toEqual([]);
+    clock += 10_000;
     const silentAlerts = hub.runWatchdogCheck(added.state.id);
     expect(silentAlerts).toHaveLength(1);
     expect(silentAlerts[0]!.kind).toBe("silent-finish");
@@ -768,6 +782,8 @@ describe("mpi-swarm store & hub", () => {
     // Closing the worker tab unexpectedly fires a one-shot stopped alert
     const tabIdx = transport.tabs.findIndex((t) => t.sessionId === runner.sessionId);
     transport.tabs.splice(tabIdx, 1);
+    expect(hub.runWatchdogCheck(added.state.id)).toEqual([]);
+    clock += 15_000;
     const stopAlerts = hub.runWatchdogCheck(added.state.id);
     expect(stopAlerts).toHaveLength(1);
     expect(stopAlerts[0]!.kind).toBe("stopped");
@@ -909,9 +925,80 @@ describe("mpi-swarm store & hub", () => {
     await peer.postToBoard(actor, "Recorded a note, no wakeup");
     expect(owner.store.readMessages(state.id)).toHaveLength(3);
     transport.tabs[1]!.status = "idle";
+    expect(owner.runWatchdogCheck(state.id)).toEqual([]);
+    clock += 10_000;
     expect(owner.runWatchdogCheck(state.id).map((a) => a.kind)).toEqual(["silent-finish"]);
     expect(peer.runWatchdogCheck(state.id)).toEqual([]);
     expect(owner.runWatchdogCheck(state.id)).toEqual([]);
+  });
+
+  test("mentions wake without demanding a report, and a missed report survives Hub reload only once", async () => {
+    let clock = 100_000;
+    const transport = new FakeMultiTabTransport();
+    const open = () => new SwarmHub(repoDir, { transport, now: () => clock });
+    let hub = open();
+    const actor = { sessionId: "sess-coord", cwd: repoDir, availableModels: sampleModels };
+    const { state, worker } = await hub.addWorker(actor, { name: "host", brief: "Review" });
+    const host = { ...actor, sessionId: worker.sessionId! };
+    const check = () => hub.runWatchdogCheck(state.id).map((a) => a.kind);
+    const finish = () => {
+      transport.tabs[1]!.status = "running";
+      check();
+      clock += 1000;
+      transport.tabs[1]!.status = "idle";
+      expect(check()).toEqual([]);
+    };
+    await hub.postToBoard(host, "Review complete");
+    expect((await hub.postToBoard(actor, "@host Tests passed")).woken).toEqual(["host"]);
+    finish();
+    clock += 60_000;
+    expect(check()).toEqual([]);
+    await hub.postToBoard(actor, "@host Verify", { expectReply: true });
+    finish();
+    clock += 9_999;
+    expect(check()).toEqual([]);
+    hub = open();
+    clock++;
+    expect(check()).toEqual(["silent-finish"]);
+    hub = open();
+    expect(check()).toEqual([]);
+    await hub.postToBoard(actor, "@host Check again", { expectReply: true });
+    finish();
+    clock += 5000;
+    await hub.postToBoard(host, "Done");
+    clock += 10_000;
+    expect(check()).toEqual([]);
+  });
+
+  test("same-PID restore and transient tab gaps do not produce stopped alerts", async () => {
+    let clock = 100_000;
+    const transport = new FakeMultiTabTransport();
+    const hub = new SwarmHub(repoDir, { transport, now: () => clock });
+    const actor = { sessionId: "sess-coord", cwd: repoDir, availableModels: sampleModels };
+    const { state } = await hub.addWorker(actor, { name: "qa", brief: "Test" });
+    const check = () => hub.runWatchdogCheck(state.id).map((a) => a.kind);
+    expect(check()).toEqual([]);
+    const tab = transport.tabs.pop()!;
+    transport.createdAt = new Date(clock).toISOString();
+    expect(check()).toEqual([]);
+    clock += 23_000;
+    expect(check()).toEqual([]);
+    expect(hub.store.loadState(state.id)?.members[0]?.status).toBe("waiting");
+    tab.status = "Not Ready";
+    transport.tabs.push(tab);
+    expect(check()).toEqual([]);
+    clock += 8_000;
+    tab.status = "idle";
+    expect(check()).toEqual([]);
+    clock += 10_000;
+    expect(check()).toEqual([]);
+    transport.tabs.pop();
+    expect(check()).toEqual([]);
+    clock += 14_999;
+    expect(check()).toEqual([]);
+    clock++;
+    expect(check()).toEqual(["stopped"]);
+    expect(check()).toEqual([]);
   });
 
   test("the restored coordinator takes over publication only after the old host exits", async () => {

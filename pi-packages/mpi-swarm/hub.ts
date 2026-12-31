@@ -52,6 +52,9 @@ const PEEK_BOARD_POST_MAX_CHARS = 240;
 const PEEK_IN_PROCESS_REPLY_MAX_CHARS = 600;
 const PROGRESS_HEARTBEAT_MIN_INTERVAL_MS = 10_000;
 const WATCHDOG_PEEK_TAIL_MAX_CHARS = 240;
+const RESTORE_GRACE_MS = 30_000;
+const TAB_MISSING_MS = 15_000;
+const REPORT_GRACE_MS = 10_000;
 export const DEFAULT_NEEDS_INPUT_ALERT_MS = 45_000;
 export const DEFAULT_STALLED_ALERT_MS = 5 * 60_000;
 
@@ -290,7 +293,7 @@ export class SwarmHub {
   private readonly pendingAdds = new Set<string>();
   private readonly killingMembers = new Set<string>();
   private readonly alertedHealthByMember = new Map<string, SwarmWatchdogAlertKind>();
-  private readonly silentFinishNotifiedDispatch = new Map<string, number>();
+  private readonly tabGaps = new Map<string, { since: number; loading: boolean }>();
   private readonly appliedTabColors = new Map<string, string>();
   private readonly needsInputAlertMs: number;
   private readonly stalledAlertMs: number;
@@ -591,7 +594,11 @@ export class SwarmHub {
 
   // Mirrored tabs have independent runtimes. A peer's idle snapshot says nothing
   // about the owner's workers, and a read from a file watcher must never publish.
-  syncLiveStatuses(swarm: SwarmState, snap = this.localSnapshot()): SwarmState {
+  syncLiveStatuses(
+    swarm: SwarmState,
+    snap = this.localSnapshot(),
+    pending?: Set<string>,
+  ): SwarmState {
     if (swarm.hostPid !== undefined && swarm.hostPid !== (snap?.pid ?? process.pid)) return swarm;
     const tabsBySession = new Map((snap?.tabs ?? []).map((t) => [t.sessionId, t]));
     const now = this.nowFn();
@@ -611,6 +618,21 @@ export class SwarmHub {
         if (!snap) return member;
         if (member.sessionId) {
           const tab = tabsBySession.get(member.sessionId);
+          const key = `${swarm.id}:${member.name}`;
+          if (!tab || tab.status.toLowerCase() === "not ready") {
+            const loading = Boolean(tab);
+            const gap = this.tabGaps.get(key);
+            const since = gap?.loading === loading ? gap.since : now;
+            this.tabGaps.set(key, { since, loading });
+            const registeredAt = Date.parse(snap.createdAt ?? "");
+            const restoring = now >= registeredAt && now - registeredAt < RESTORE_GRACE_MS;
+            if (restoring || now - since < TAB_MISSING_MS) {
+              pending?.add(member.name);
+              return member;
+            }
+          } else {
+            this.tabGaps.delete(key);
+          }
           nextStatus = tab ? mapTabStatusToMemberStatus(tab.status) : "stopped";
           if (tab && tab.title !== member.tabTitle) nextTabTitle = tab.title;
           tabErrored = tab?.status?.toLowerCase() === "error";
@@ -729,17 +751,18 @@ export class SwarmHub {
       if (snap && !snap.tabs.some((tab) => tab.sessionId === raw.coordinatorSessionId)) return [];
     }
     const owned = raw.hostPid === hostPid ? raw : { ...raw, hostPid };
-    const swarm = this.syncLiveStatuses(owned, snap);
+    const pending = new Set<string>();
+    const swarm = this.syncLiveStatuses(owned, snap, pending);
     if (swarm !== raw) this.store.saveState(swarm);
     const now = this.nowFn();
     const alerts: SwarmWatchdogAlert[] = [];
 
     for (const member of swarm.members) {
       const key = `${swarm.id}:${member.name}`;
-      if (this.killingMembers.has(key)) continue;
+      if (this.killingMembers.has(key) || pending.has(member.name)) continue;
       if (member.status === "killed") {
         this.alertedHealthByMember.delete(key);
-        this.silentFinishNotifiedDispatch.delete(key);
+        this.tabGaps.delete(key);
         continue;
       }
 
@@ -794,10 +817,9 @@ export class SwarmHub {
         member.lastDispatchedAt !== undefined &&
         member.lastWorkingEndedAt !== undefined &&
         member.lastWorkingEndedAt >= member.lastDispatchedAt &&
-        (member.lastBoardPostAt ?? 0) < member.lastDispatchedAt &&
-        this.silentFinishNotifiedDispatch.get(key) !== member.lastDispatchedAt
+        member.pendingReportFor !== undefined &&
+        now - member.lastWorkingEndedAt >= REPORT_GRACE_MS
       ) {
-        this.silentFinishNotifiedDispatch.set(key, member.lastDispatchedAt);
         const elapsedMs = Math.max(0, now - member.lastWorkingEndedAt);
         const text = `Watchdog: @${member.name}${tabLabel} finished its turn without posting to the board. Run /swarm peek ${member.name} or nudge via swarm_post.`;
         this.store.appendMessage(swarm.id, {
@@ -806,6 +828,7 @@ export class SwarmHub {
           mentions: [],
           kind: "system",
         });
+        this.store.patchMember(swarm.id, member.name, { pendingReportFor: undefined });
         alerts.push({ memberName: member.name, kind: "silent-finish", elapsedMs, message: text });
       }
     }
@@ -921,7 +944,7 @@ export class SwarmHub {
         }
       }
       this.alertedHealthByMember.delete(`${resolved.swarm.id}:${worker.name}`);
-      this.silentFinishNotifiedDispatch.delete(`${resolved.swarm.id}:${worker.name}`);
+      this.tabGaps.delete(`${resolved.swarm.id}:${worker.name}`);
       this.store.patchMember(resolved.swarm.id, worker.name, {
         status: "waiting",
         health: "ok",
@@ -929,6 +952,7 @@ export class SwarmHub {
         workingSince: undefined,
         lastProgressAt: undefined,
         lastDispatchedAt: undefined,
+        pendingReportFor: undefined,
         lastWorkingEndedAt: undefined,
         waitingForInputSince: undefined,
         updatedAt: now,
@@ -1140,7 +1164,7 @@ export class SwarmHub {
   async postToBoard(
     actor: SwarmActorContext,
     text: string,
-    options?: { fromOverride?: string },
+    options?: { fromOverride?: string; expectReply?: boolean },
   ): Promise<{ state: SwarmState; message: SwarmBoardMessage; woken: string[] }> {
     const clean = text.trim();
     if (!clean) throw new Error("Board message cannot be empty.");
@@ -1165,9 +1189,9 @@ export class SwarmHub {
         postState = this.store.upsertMember(postState.id, {
           ...senderMember,
           lastBoardPostAt: postNow,
+          pendingReportFor: undefined,
           updatedAt: postNow,
         });
-        this.silentFinishNotifiedDispatch.delete(`${postState.id}:${sender}`);
       }
     }
 
@@ -1193,7 +1217,7 @@ export class SwarmHub {
       }
       const member = state.members.find((m) => m.name === targetName && m.status !== "killed");
       if (!member) continue;
-      await this.wakeMember(state, member, posted.message, recent, actor);
+      await this.wakeMember(state, member, posted.message, recent, actor, options?.expectReply);
       woken.push(member.name);
     }
 
@@ -1238,7 +1262,19 @@ export class SwarmHub {
       if (candidates.length === 0) {
         throw new Error(`No matching live worker for "${options.name}".`);
       }
+      const snapshot = this.localSnapshot();
       for (const worker of candidates) {
+        if (
+          worker.status !== "stopped" &&
+          worker.runtimeKind === "multi-tab" &&
+          snapshot &&
+          snapshot.pid === swarm.hostPid &&
+          !snapshot.tabs.some((tab) => tab.sessionId === worker.sessionId)
+        ) {
+          throw new Error(
+            `Worker "${worker.name}" is temporarily unavailable; retry after its tab recovers or stops.`,
+          );
+        }
         if (worker.status === "working") {
           throw new Error(
             `Worker "${worker.name}" is currently working; wait until it is waiting or stopped before switching model.`,
@@ -1397,7 +1433,7 @@ export class SwarmHub {
           }
         }
         this.alertedHealthByMember.delete(key);
-        this.silentFinishNotifiedDispatch.delete(key);
+        this.tabGaps.delete(key);
         if (worker.sessionId) {
           this.store.unregisterSession(worker.sessionId);
         }
@@ -1569,9 +1605,13 @@ export class SwarmHub {
     message: SwarmBoardMessage,
     recent: readonly SwarmBoardMessage[],
     actor: SwarmActorContext,
+    expectReply = message.kind === "brief",
   ): Promise<void> {
     this.checkHopRateLimit(swarm.id);
-    const prompt = formatBoardWakePrompt(swarm, member.name, message, recent);
+    const report = expectReply ? { pendingReportFor: message.id } : {};
+    const prompt =
+      formatBoardWakePrompt(swarm, member.name, message, recent) +
+      (expectReply ? "\nReport the result via swarm_post when finished." : "");
 
     if (member.runtimeKind === "multi-tab" && this.transport.isAvailable()) {
       let sessionId = member.sessionId;
@@ -1609,6 +1649,7 @@ export class SwarmHub {
         sessionId,
         tabTitle,
         status: "working",
+        ...report,
         lastDispatchedAt: dispatchNow,
         lastProgressAt: dispatchNow,
         lastWorkingEndedAt: undefined,
@@ -1646,6 +1687,7 @@ export class SwarmHub {
     this.store.patchMember(swarm.id, member.name, {
       sessionId: handle.session.sessionId,
       status: "working",
+      ...report,
       lastDispatchedAt: dispatchNow,
       lastProgressAt: dispatchNow,
       lastWorkingEndedAt: undefined,

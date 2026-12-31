@@ -24,6 +24,7 @@ export interface InstanceTabSnapshot {
 }
 
 export interface InstanceSnapshot {
+  readonly createdAt?: string;
   readonly pid: number;
   readonly workdir?: string;
   readonly activeTabId?: string;
