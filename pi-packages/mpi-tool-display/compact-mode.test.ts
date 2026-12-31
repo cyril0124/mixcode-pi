@@ -136,6 +136,75 @@ test("formatCompactDuration formats ms, seconds, minutes and hours", () => {
   assert.equal(formatCompactDuration(3_720_000), "1h 2m");
 });
 
+test("compact rows use optional native summaries, preserve failures and fall back on malformed output", async () => {
+  initTheme("dark");
+  const { dir, session, dispose } = await createCompactSession();
+  try {
+    let fullCalls = 0;
+    const native = {
+      renderCall() {
+        fullCalls++;
+        return new Text("Expanded inventory", 0, 0);
+      },
+      renderTspSummary(
+        args: unknown,
+        context: { details?: unknown; isPartial: boolean; isError: boolean },
+      ) {
+        const { name } = args as { name: string };
+        if (name === "broken") throw new Error("Bad formatting");
+        if (name === "empty") return { target: "  \n " };
+        if (name === "invalid") return { target: "Untrusted", meta: [null] };
+        if (name === "invalid target") return { target: 42 };
+        if (name === "skip") return undefined;
+        if (context.isError) return { target: "Cannot sync", meta: ["Done"] };
+        const count = (context.details as { count?: number })?.count;
+        return {
+          target: `\x1b[31m${context.isPartial ? "Syncing" : "Synced"}\x1b[0m\n${name}`,
+          meta: [`${count} items`, "  Warehouse\nA  "],
+        };
+      },
+    };
+    const make = (name: string) => {
+      const tool = createRealToolComponent(session, dir, "inventory", { name }, native);
+      tool.markExecutionStarted();
+      tool.setArgsComplete();
+      return tool;
+    };
+    const first = make("west");
+    first.updateResult({ content: [], details: { count: 3 }, isError: false }, true);
+    assert.match(
+      stripAllEscapes(first.render(100).join("\n")),
+      /Syncing west\s+3 items · Warehouse A/,
+    );
+    first.updateResult({ content: [], details: { count: 12 }, isError: false }, false);
+    for (const name of ["broken", "empty", "invalid", "invalid target", "skip", "east"]) {
+      make(name).updateResult(
+        {
+          content: [{ type: "text", text: "Access denied\nMore info" }],
+          details: {},
+          isError: name === "east",
+        },
+        false,
+      );
+    }
+    const rows = first
+      .render(100)
+      .map(stripAllEscapes)
+      .filter((line) => line.trim());
+    assert.equal(rows.length, 7);
+    assert.match(rows[0]!, /Synced west\s+12 items · Warehouse A/);
+    for (const [i, name] of ["broken", "empty", "invalid", "invalid target", "skip"].entries())
+      assert.ok(rows[i + 1]!.includes(name));
+    assert.match(rows[6]!, /fail\s+inventory\s+Cannot sync\s+Access denied/);
+    assert.doesNotMatch(rows.join("\n"), /Untrusted|Done|More info/);
+    assert.equal(fullCalls, 0);
+    first.setExpanded(true);
+    assert.match(first.render(100).join("\n"), /Expanded inventory/);
+  } finally {
+    await dispose();
+  }
+});
+
 test("compact mode coalesces consecutive tools with zero blank lines between rows", async () => {
   initTheme("dark");
   const { dir, session, dispose } = await createCompactSession();

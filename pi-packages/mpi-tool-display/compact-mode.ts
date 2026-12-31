@@ -206,6 +206,36 @@ function resolveCompactDurationText(
   return "";
 }
 
+function nativeSummary(
+  source: ToolRenderers | undefined,
+  args: unknown,
+  context: { details?: unknown; isError: boolean; isPartial: boolean },
+): CompactSummaryParts | undefined {
+  try {
+    if (!source || !("renderTspSummary" in source) || typeof source.renderTspSummary !== "function")
+      return undefined;
+    const { target, meta } = toRecord(source.renderTspSummary(args, context));
+    if (typeof target !== "string" || (meta !== undefined && !Array.isArray(meta)))
+      return undefined;
+    if (meta && meta.length > 4) return undefined;
+    const clean = (text: string) => {
+      const label = collapseWhitespace(text.slice(0, 512)).replace(/\p{Cc}+/gu, " ");
+      return label.length > 120 ? label.slice(0, 117) + "..." : label;
+    };
+    const primary = clean(target);
+    if (!primary) return undefined;
+    const labels: string[] = [];
+    for (const value of meta ?? []) {
+      if (typeof value !== "string") return undefined;
+      const label = clean(value);
+      if (label) labels.push(label);
+    }
+    return { primary, secondaryDim: context.isError ? undefined : labels.join(" · ") };
+  } catch {
+    return undefined;
+  }
+}
+
 function buildCompactRowLine(
   toolName: string,
   args: unknown,
@@ -213,6 +243,8 @@ function buildCompactRowLine(
   context: ToolRenderContext,
   width: number,
   elapsedMs: number | undefined,
+  source: ToolRenderers | undefined,
+  details: unknown,
 ): string {
   const safeWidth = Math.max(1, width);
   const requestedPad = Math.max(0, context.outputPad ?? 1);
@@ -252,7 +284,10 @@ function buildCompactRowLine(
     ? afterPrefix - effectiveDurationWidth - MIN_DURATION_GAP
     : afterPrefix;
 
-  const summaryParts = buildCompactSummaryParts(toolName, args, isError, resultSummary);
+  const custom = nativeSummary(source, args, { details, isError, isPartial: isRunning });
+  const summaryParts = custom
+    ? { ...custom, errorDetail: isError ? resultSummary?.errorSnippet : undefined }
+    : buildCompactSummaryParts(toolName, args, isError, resultSummary);
   let middleStyled = "";
   let middleWidth = 0;
 
@@ -560,6 +595,7 @@ class CompactToolEntry {
   readonly key: string;
   toolName: string;
   full: ToolRenderers;
+  summarySource?: ToolRenderers;
   args: unknown;
   theme: RenderTheme;
   callContext: ToolRenderContext;
@@ -773,6 +809,8 @@ class CompactToolEntry {
           this.callContext,
           width,
           duration,
+          this.summarySource,
+          this.result?.details,
         ),
       ];
     }
@@ -1325,6 +1363,7 @@ export function wrapCompactToolRenderers(
   full: ToolRenderers,
   coordinator?: CompactToolGroupCoordinator,
   isCompactMode: () => boolean = () => true,
+  summarySource?: ToolRenderers,
 ): ToolRenderers {
   const standaloneGroups = coordinator ? undefined : new Map<string, CompactToolGroup>();
   const resolveGroup = (entryKey: string): CompactToolGroup => {
@@ -1354,6 +1393,7 @@ export function wrapCompactToolRenderers(
         entry.updateCall(toolName, full, args, castTheme, context);
       }
 
+      entry.summarySource = summarySource;
       if (!isCompactMode()) {
         stopCompactTimer(getTimerKey(context));
         return new FullToolCardView(entry);

@@ -81,7 +81,7 @@ cd mixcode-pi
   <img src="assets/readme-tsp-agents.gif" alt="MixCode Pi Tern TSP 多标签栏与 Agents 总览页" width="900">
 </p>
 
-在手机宽度视口（Tern 移动端远程连接）下，界面会自动切换为紧凑底栏，点击展开底部 **Status Sheet**，配合触控选择器、侧滑挂件抽屉与全屏 **Draft Editor** 完成输入与操作。8 个内置扩展（`mpi-ask-user-question`、`mpi-bash`、`mpi-cron`、`mpi-permission`、`mpi-processes`、`mpi-prompt-history`、`mpi-swarm`、`mpi-tasks`）通过 `renderTsp` 提供原生浮层或挂件。没有实现 `renderTsp` 的扩展会自动回退到终端渲染。
+在手机宽度视口（Tern 移动端远程连接）下，界面会自动切换为紧凑底栏，点击展开底部 **Status Sheet**，配合触控选择器、侧滑挂件抽屉与全屏 **Draft Editor** 完成输入与操作。8 个内置扩展（`mpi-ask-user-question`、`mpi-bash`、`mpi-cron`、`mpi-permission`、`mpi-processes`、`mpi-prompt-history`、`mpi-swarm`、`mpi-todo`）通过 `renderTsp` 提供原生浮层或挂件。没有实现 `renderTsp` 的扩展会自动回退到终端渲染。
 
 <p align="center">
   <img src="assets/readme-tsp-mobile.gif" alt="MixCode Pi Tern TSP 手机端 Status Sheet、模型选择器与全屏草稿编辑器" width="360">
@@ -115,7 +115,7 @@ cd mixcode-pi
 - [`mpi-stuck-guard`](pi-packages/mpi-stuck-guard/README.zh.md)：拦截超大递归搜索，识别无进展重复调用、Provider 流停滞和反复参数校验失败（`/stuck-guard`）。
 - [`mpi-swarm`](pi-packages/mpi-swarm/README.zh.md)：用 `/swarm` 并行创建具名 worker，通过共享看板协作。若 Git 检查阻止关闭，可逐个查看工作区里的文件，再决定是否丢弃改动。
 - [`mpi-system-inspect`](pi-packages/mpi-system-inspect/README.zh.md)：查看实际生效的系统提示词、已启用工具定义及 token 占比（`/system-prompt`、`/system-tools`）。
-- [`mpi-tasks`](pi-packages/mpi-tasks/README.zh.md)：用 `task` 工具分阶段记录计划，点击单行任务栏查看进度，用 `/tasks` 编辑清单。
+- [`mpi-todo`](pi-packages/mpi-todo/README.zh.md)：用 `todo` 分阶段记录计划，输入 `/todo` 编辑清单。经典终端显示任务树，支持清单组件的 Tern 可直接点开查看。
 - [`mpi-tool-display`](pi-packages/mpi-tool-display/README.zh.md)：工具调用与思考块的紧凑分组渲染。
 - [`mpi-tool-toggle`](pi-packages/mpi-tool-toggle/README.zh.md)：按需对模型隐藏或恢复指定工具（`/tool-toggle`）。
 - [`mpi-tps`](pi-packages/mpi-tps/README.zh.md)：状态行展示可配置的每轮推理指标（默认 `tok/s` 与 `TTFT`，可选 `stall`、`duration`、`tokens`、`cost`），支持 `/tps` 与 `mpi-tps.json`。

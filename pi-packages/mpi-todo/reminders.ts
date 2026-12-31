@@ -49,7 +49,7 @@ export function registerReminders(
     if (!interactive || event.isError) return;
     if (expectsFollowUp(event)) {
       interactive = false;
-    } else if (event.toolName === "task") {
+    } else if (event.toolName === "todo") {
       workSinceTask = 0;
       if (event.input.action !== "list") changed = true;
     } else if (workTools.has(event.toolName)) {
@@ -66,7 +66,7 @@ export function registerReminders(
     )
       return;
     workSinceTask = 0;
-    if (ctx.signal?.aborted || ctx.hasPendingMessages() || !pi.getActiveTools().includes("task"))
+    if (ctx.signal?.aborted || ctx.hasPendingMessages() || !pi.getActiveTools().includes("todo"))
       return;
     const count = openTasks(ctx).length;
     if (!count) return;
@@ -76,10 +76,10 @@ export function registerReminders(
         ...event.messages,
         {
           role: "custom",
-          customType: "mpi-tasks:progress",
+          customType: "mpi-todo:progress",
           display: false,
           timestamp: Date.now(),
-          content: `Open tasks: ${count}. Check the task list against your progress. Update only stale statuses, then continue the requested work.`,
+          content: `Open tasks: ${count}. Use todo to check the plan against your progress. Update only stale statuses, then continue the requested work.`,
         },
       ],
     };
@@ -109,9 +109,9 @@ export function registerReminders(
       .join(", ");
     pi.sendMessage(
       {
-        customType: "mpi-tasks:reminder",
+        customType: "mpi-todo:reminder",
         display: false,
-        content: `Open tasks (${open.length}): ${ids}. Check the plan before finishing. Continue only the requested work or update stale statuses. If blocked, waiting or stopped, leave the tasks open.`,
+        content: `Open tasks (${open.length}): ${ids}. Use todo to check the plan before finishing. Continue only the requested work or update stale statuses. If blocked, waiting or stopped, leave the tasks open.`,
       },
       { triggerTurn: true, deliverAs: "followUp" },
     );

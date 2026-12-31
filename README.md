@@ -81,7 +81,7 @@ Multi-tab navigation and the full-pane **Agents** board also render natively in 
   <img src="assets/readme-tsp-agents.gif" alt="MixCode Pi Tern TSP multi-tab bar and Agents board" width="900">
 </p>
 
-On phone-width viewports (Tern mobile / remote), the layout switches automatically to a compact status bar with a tappable bottom **Status Sheet**, touch-sized pickers, a slide-over widget drawer, and a fullscreen **Draft Editor** sheet. Eight built-in packages (`mpi-ask-user-question`, `mpi-bash`, `mpi-cron`, `mpi-permission`, `mpi-processes`, `mpi-prompt-history`, `mpi-swarm`, `mpi-tasks`) ship native TSP overlays or widgets via duck-typed `renderTsp`. Extensions without `renderTsp` use automatic fallback.
+On phone-width viewports (Tern mobile / remote), the layout switches automatically to a compact status bar with a tappable bottom **Status Sheet**, touch-sized pickers, a slide-over widget drawer, and a fullscreen **Draft Editor** sheet. Eight built-in packages (`mpi-ask-user-question`, `mpi-bash`, `mpi-cron`, `mpi-permission`, `mpi-processes`, `mpi-prompt-history`, `mpi-swarm`, `mpi-todo`) ship native TSP overlays or widgets via duck-typed `renderTsp`. Extensions without `renderTsp` use automatic fallback.
 
 <p align="center">
   <img src="assets/readme-tsp-mobile.gif" alt="MixCode Pi Tern TSP mobile touch Status Sheet, Model Picker, and Draft Editor" width="360">
@@ -115,7 +115,7 @@ Install community Pi packages directly through `mpi install` or `settings.json` 
 - [`mpi-stuck-guard`](pi-packages/mpi-stuck-guard/README.md): Guards oversized recursive searches, non-progressing repeated tool calls, stalled provider streams, and repeated parameter-validation failures (`/stuck-guard`).
 - [`mpi-swarm`](pi-packages/mpi-swarm/README.md): Use `/swarm` to create named workers in parallel and coordinate them on a shared board. If Git blocks a close, inspect each worker’s files before deciding whether to discard changes.
 - [`mpi-system-inspect`](pi-packages/mpi-system-inspect/README.md): Inspect the effective system prompt and active tool definitions with token breakdowns (`/system-prompt`, `/system-tools`).
-- [`mpi-tasks`](pi-packages/mpi-tasks/README.md): Track phased plans with the `task` tool, expand the one-line progress bar, and edit tasks with `/tasks`.
+- [`mpi-todo`](pi-packages/mpi-todo/README.md): Track phased plans with `todo`, open `/todo` to edit them, and check progress in a TUI tree or a native Tern checklist.
 - [`mpi-tool-display`](pi-packages/mpi-tool-display/README.md): Compact terminal presentation and grouping presets for tool calls and thinking blocks.
 - [`mpi-tool-toggle`](pi-packages/mpi-tool-toggle/README.md): Selectively hide or restore tools from model context (`/tool-toggle`).
 - [`mpi-tps`](pi-packages/mpi-tps/README.md): Configurable statusline metrics (`tok/s`, `TTFT`, `stall`, `duration`, `tokens`, `cost`) via `/tps` and `mpi-tps.json`.

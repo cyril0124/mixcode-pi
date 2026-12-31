@@ -59,6 +59,76 @@ test("editing and deleting shared tasks shows plain text and preserves multiline
   ]);
 });
 
+test("the expanded native checklist retains the full plan, stable identities and a way back to the strip", () => {
+  const tasks = fixture();
+  tasks[1]!.status = "abandoned";
+  tasks[4]!.blockedBy = ["1", "13"];
+  tasks[4]!.description = "\x1b[31mCheck staging\x1b[0m";
+  const ctx = { ...phone, capabilities: { kinds: new Set(["checklist", "scroll"]) } };
+  let toggles = 0;
+  const expanded = createWidget(tasks, theme, true, () => toggles++);
+  const section = expanded.renderTsp(ctx);
+  expect(section).toMatchObject({ k: "section", p: { head: "Todo", meta: "3/18" } });
+  const scroll = section.c?.find((n) => n.k === "scroll");
+  const checklist = scroll?.c?.[0];
+  expect(checklist).toMatchObject({ id: "todo.checklist", k: "checklist", p: { mode: "full" } });
+  const phases = checklist!.p.phases as {
+    id: string;
+    title: string;
+    collapsed?: boolean;
+    items: { id: string; status: string; note?: string }[];
+  }[];
+  expect(phases).toHaveLength(2);
+  expect(phases[0]).toMatchObject({ title: "Plan", collapsed: true });
+  expect(phases.flatMap((phase) => phase.items)).toHaveLength(tasks.length);
+  expect(phases[0]!.items.map((item) => item.status)).toEqual(["done", "dropped", "done"]);
+  const build = phases[1]!;
+  expect(build.items[0]!.status).toBe("pending");
+  expect(build.items[1]!.status).toBe("blocked");
+  expect(build.items[1]!.note).toContain("Check staging");
+  expect(build.items[1]!.note).toContain("waiting for #13");
+  expect(build.items[1]!.note).not.toContain("#1,");
+  expect(JSON.stringify(section)).not.toContain("\\u001b");
+  expect(build.items[9]!.status).toBe("active");
+  const back = section.c?.find((n) => n.id === "todo.toggle");
+  expect(back?.p.actions).toEqual({ click: "toggle" });
+  expect(expanded.handleTspEvent({ id: "todo.checklist", ev: "activate" })).toBe(false);
+  expect(toggles).toBe(0);
+  expect(expanded.handleTspEvent({ id: back?.id, ev: "action", act: "toggle" })).toBe(true);
+  expect(toggles).toBe(1);
+  const reduced = createWidget(tasks.slice(4), theme, true, () => {}).renderTsp({
+    ...phone,
+    capabilities: { kinds: new Set(["checklist"]) },
+  });
+  const next = (reduced.c?.find((n) => n.k === "checklist")?.p.phases as typeof phases)[0]!;
+  expect(next.id).toBe(build.id);
+  expect(next.items[0]!.id).toBe(build.items[1]!.id);
+  const compact = createWidget(tasks, theme, false, () => {});
+  expect(compact.renderTsp(ctx).k).toBe("status");
+  expect(compact.renderTsp({ ...phone, capabilities: { kinds: new Set(["seg"]) } }).k).toBe(
+    "status",
+  );
+});
+
+test("short terminals suppress the tree without losing the expanded preference", () => {
+  let height = 17;
+  const widget = createWidget(
+    fixture(),
+    theme,
+    true,
+    () => {},
+    () => height,
+  );
+  expect(widget.render(46)).toHaveLength(1);
+  expect(widget.render(46)[0]).toContain("TODO 3/18");
+  expect(widget.render(46)[0]).toContain("Item 13");
+  height = 18;
+  expect(widget.render(46).length).toBeGreaterThan(1);
+  expect(widget.render(46).join("\n")).toContain("Build");
+  height = 14;
+  expect(widget.render(46)).toHaveLength(1);
+});
+
 test("compact progress expands on touch and keeps the active task visible in a bounded phase preview", () => {
   let taps = 0;
   const tasks = fixture();
@@ -69,7 +139,7 @@ test("compact progress expands on touch and keeps the active task visible in a b
   const mobile = JSON.stringify(compact.renderTsp(phone));
   expect(mobile).not.toContain("\\u001b");
   expect(compact.renderTsp(phone).k).toBe("status");
-  expect(compact.handleTspEvent({ id: "tasks.summary", ev: "action", act: "toggle" })).toBe(true);
+  expect(compact.handleTspEvent({ id: "todo.summary", ev: "action", act: "toggle" })).toBe(true);
   expect(taps).toBe(1);
   const expanded = createWidget(tasks, theme, true, () => {}) as View;
   const lines = expanded.render(32);
@@ -112,12 +182,10 @@ test("strip and expanded phase rows show one title, aligned counters, and a sing
   tasks[3]!.status = "in_progress";
   tasks[4]!.blockedBy = ["4"];
   const compact = createWidget(tasks, theme, false, () => {});
-  for (const line of [...compact.render(42), ...compact.renderStrip(42)]) {
-    expect(line).toContain("Tasks 3/7");
-    expect(line).toContain("━");
-    expect(line).not.toContain("░");
-    expect(line).toEndWith("▴");
-  }
+  expect(compact.render(42)[0]).toContain("━");
+  expect(compact.render(42)[0]).toEndWith("▴");
+  expect(compact.renderStrip(42)).toEqual(["Todo  ·  3/7  ·  Item 4 中文"]);
+  expect(visibleWidth(compact.renderStrip(16)[0]!)).toBeLessThanOrEqual(16);
   let clicks = 0;
   const expanded = createWidget(tasks, theme, true, () => clicks++);
   const lines = expanded.render(50);
@@ -129,14 +197,14 @@ test("strip and expanded phase rows show one title, aligned counters, and a sing
   expect(section.p.meta).toBe("3/7");
   const body = JSON.stringify(section.c);
   expect(body.match(/Item 4/g)).toHaveLength(1);
-  expect(body).not.toContain("Tasks 3/7");
+  expect(body).not.toContain("TODO 3/7");
   expect(body).not.toContain('"s":"del"');
   expect(body).toContain('"s":"success"');
   expect(body).toContain('"s":"muted"');
   expect(body).toContain('"s":"accent"');
   const summary = section.c
     ?.flatMap((row) => row.c ?? [])
-    .find((item) => item.id === "tasks.summary");
+    .find((item) => item.id === "todo.summary");
   expect(summary?.p.actions).toEqual({ click: "toggle" });
   expect(expanded.handleTspEvent({ id: summary?.id, ev: "action", act: "toggle" })).toBe(true);
   expect(clicks).toBe(1);
@@ -158,19 +226,19 @@ test("panel groups phases, opens the active task and supports mouse, keyboard, t
           const view = factory({ requestRender() {}, terminal: { rows: 24 } }, theme, {}, resolve);
           const draw = () => JSON.stringify(view.renderTsp({ ...phone, rows: 32 }));
           const first = draw();
-          expect(first).toContain("Tasks 3/7");
-          expect(first).toContain("tasks.complete.4");
-          expect(first).toContain('"foot":"tasks.foot"');
+          expect(first).toContain("TODO 3/7");
+          expect(first).toContain("todo.complete.4");
+          expect(first).toContain('"foot":"todo.foot"');
           const wide = JSON.stringify(view.renderTsp(desktop));
-          expect(wide).not.toContain("tasks.foot");
-          expect(wide).toContain("tasks.complete.4");
-          expect(wide.indexOf("tasks.complete.4")).toBeLessThan(wide.indexOf("tasks.pick.5"));
+          expect(wide).not.toContain("todo.foot");
+          expect(wide).toContain("todo.complete.4");
+          expect(wide.indexOf("todo.complete.4")).toBeLessThan(wide.indexOf("todo.pick.5"));
           expect(first).toContain('"s":"success"');
           expect(first).not.toContain("[Build]");
           expect(first).not.toContain("mpi.dlg.option");
           expect(first).toContain("waiting for #4");
-          expect(first).not.toContain("tasks.pick.1");
-          expect(first).not.toContain("tasks.pick.7");
+          expect(first).not.toContain("todo.pick.1");
+          expect(first).not.toContain("todo.pick.7");
           expect(first.match(/"mark":"selected"/g)).toHaveLength(1);
           const lines = view.render(52);
           expect(lines.some((line) => line.includes("Build") && line.endsWith("1/3"))).toBe(true);
@@ -183,24 +251,24 @@ test("panel groups phases, opens the active task and supports mouse, keyboard, t
           };
           const mouse = view as unknown as { handleMouse(event: typeof click): unknown };
           expect(mouse.handleMouse(click)).toEqual({ handled: true });
-          expect(draw()).toContain("tasks.pick.1");
+          expect(draw()).toContain("todo.pick.1");
           view.handleInput?.("g");
           view.handleInput?.("h");
-          expect(draw()).not.toContain("tasks.pick.1");
+          expect(draw()).not.toContain("todo.pick.1");
           view.handleInput?.("l");
-          expect(draw()).toContain("tasks.pick.1");
-          expect(view.handleTspEvent({ ev: "action", act: "phase", id: "tasks.phase.6" })).toBe(
+          expect(draw()).toContain("todo.pick.1");
+          expect(view.handleTspEvent({ ev: "action", act: "phase", id: "todo.phase.6" })).toBe(
             true,
           );
-          expect(draw()).toContain("tasks.pick.7");
+          expect(draw()).toContain("todo.pick.7");
           view.handleInput?.("G");
           view.handleInput?.("h");
-          expect(draw()).not.toContain("tasks.pick.7");
+          expect(draw()).not.toContain("todo.pick.7");
           view.handleInput?.("/");
           view.handleInput?.("7");
-          expect(draw()).toContain("tasks.pick.7");
+          expect(draw()).toContain("todo.pick.7");
           view.handleInput?.("\x1b");
-          expect(draw()).not.toContain("tasks.pick.7");
+          expect(draw()).not.toContain("todo.pick.7");
           view.handleInput?.("q");
         }),
     },
@@ -220,7 +288,7 @@ test("panel preserves targeting across resize, filter undo, cancelled deletion a
     (view) => {
       const phonePanel = JSON.stringify(view.renderTsp(phone));
       expect(phonePanel).not.toContain('"s":"del"');
-      expect(phonePanel).toContain("tasks.complete.13");
+      expect(phonePanel).toContain("todo.complete.13");
       expect(view.renderTsp(phone).p?.size).toBe("full");
       view.handleInput?.("g");
       view.handleInput?.("l");
@@ -233,13 +301,13 @@ test("panel preserves targeting across resize, filter undo, cancelled deletion a
       expect(view.render(34).join("\n")).toContain("Item 18");
       view.handleInput?.("/");
       const id = view.getTspFocusId();
-      expect(id).toBe("tasks.search");
+      expect(id).toBe("todo.search");
       expect(view.handleTspEvent({ id, ev: "edit", text: "Item 17", from: 0, to: 0, len: 0 })).toBe(
         true,
       );
       expect(JSON.stringify(view.renderTsp(desktop))).not.toContain("Item 18");
       view.handleTspEvent({ id, ev: "undo" });
-      expect(JSON.stringify(view.renderTsp(desktop))).toContain("Tasks 3/18");
+      expect(JSON.stringify(view.renderTsp(desktop))).toContain("TODO 3/18");
       view.handleInput?.("q");
       expect(view.getTspFocusId()).toBe(id);
       view.handleInput?.("\x1b");
@@ -249,7 +317,7 @@ test("panel preserves targeting across resize, filter undo, cancelled deletion a
     },
     (view) => {
       view.renderTsp(desktop);
-      expect(view.handleTspEvent({ ev: "action", id: "tasks.pick.4", act: "pick" })).toBe(true);
+      expect(view.handleTspEvent({ ev: "action", id: "todo.pick.4", act: "pick" })).toBe(true);
       view.renderTsp(phone);
       view.handleInput?.("x");
     },

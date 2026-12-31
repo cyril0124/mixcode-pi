@@ -15,13 +15,187 @@ import {
   type AgentSession,
   createAgentSessionFromServices,
   createAgentSessionServices,
+  type ExtensionAPI,
   SessionManager,
 } from "@earendil-works/pi-coding-agent";
+import { visibleWidth } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { Check } from "typebox/value";
 import { registerReminders } from "./reminders.js";
-import { registerTaskTool } from "./tool.js";
+import { registerTodoTool } from "./tool.js";
 import type { Task, TaskInput } from "./types.js";
+
+interface Node {
+  k: string;
+  p?: { spans?: { t: string; s?: string }[]; text?: string; tone?: string };
+  c?: Node[];
+}
+interface View {
+  render(width: number): string[];
+  renderTsp(): Node;
+}
+
+function inspect(view: View) {
+  const tree = view.renderTsp();
+  const nodes: Node[] = [];
+  function visit(node: Node) {
+    nodes.push(node);
+    for (const child of node.c ?? []) visit(child);
+  }
+  visit(tree);
+  assert.ok(nodes.some((n) => n.k === "text"));
+  assert.ok(!nodes.some((n) => n.k === "rows"));
+  const tsp = nodes.map((n) => n.p?.text ?? n.p?.spans?.map((span) => span.t).join("")).join("\n");
+  const tui = view.render(100).join("\n");
+  for (const line of view.render(18)) assert.ok(visibleWidth(line) <= 18, line);
+  for (const text of [tsp, tui]) assert.doesNotMatch(text, /null|\x1b|private archived result/);
+  return [tui, tsp];
+}
+
+function todoDefinition() {
+  let def!: {
+    name: string;
+    label: string;
+    renderTspSummary: (
+      args: unknown,
+      ctx: { details?: unknown; isPartial: boolean; isError: boolean },
+    ) => { target: string; meta?: readonly string[] } | undefined;
+    renderCall: (...args: unknown[]) => View;
+    renderResult: (...args: unknown[]) => View;
+  };
+  registerTodoTool(
+    {
+      registerTool(tool: typeof def) {
+        def = tool;
+      },
+    } as unknown as ExtensionAPI,
+    () => {
+      throw new Error("rendering must not access the store");
+    },
+  );
+  return def;
+}
+
+test("Todo exposes safe summaries to native and compact tool shells", () => {
+  const { renderTspSummary: summary } = todoDefinition();
+  const details = { completed: 3, total: 7, subject: "\x1b[36mPort the task store\x1b[0m" };
+  const ctx = { isPartial: false, isError: false, details };
+  const meta = ["3/7 completed"];
+  const update = Object.freeze({
+    action: "update",
+    id: "3",
+    status: "completed",
+    description: "private",
+    subject: null,
+  });
+  assert.deepEqual(summary(update, ctx), { target: "#3 → completed · Port the task store", meta });
+  assert.deepEqual(summary({ action: "list", subject: "ignored" }, ctx), {
+    target: "List 7 tasks",
+    meta,
+  });
+  assert.deepEqual(
+    summary(
+      {
+        action: "init",
+        phases: [{ tasks: ["a", "b"] }, { tasks: ["c", "d"] }, { tasks: ["e", "f", "g"] }],
+        tasks: ["duplicate"],
+      },
+      ctx,
+    ),
+    { target: "Initialize · 3 phases · 7 tasks", meta },
+  );
+  assert.deepEqual(summary({ action: "add", subject: "Check\nphone" }, ctx), {
+    target: "Add Check phone",
+    meta,
+  });
+  assert.deepEqual(summary({ action: "remove", id: "1" }, ctx), { target: "Remove #1", meta });
+  assert.deepEqual(summary({ action: "update", id: "5", blockedBy: ["4"] }, ctx), {
+    target: "#5 · Depends on #4",
+    meta,
+  });
+  assert.deepEqual(summary(update, { ...ctx, isError: true }), { target: "Update #3" });
+  assert.deepEqual(summary({ action: "list" }, { ...ctx, isPartial: true }), {
+    target: "List tasks",
+  });
+  for (const args of [
+    null,
+    undefined,
+    { action: "leaked" },
+    { action: "init", phases: [null, {}] },
+    { action: "update", id: null, status: "leaked" },
+  ]) {
+    const row = summary(args, { ...ctx, isPartial: true });
+    assert.doesNotMatch(
+      JSON.stringify(row ?? {}),
+      /null|undefined|leaked|completed|Port the task store/,
+    );
+  }
+});
+
+test("Todo renders a compact action and progress on both surfaces, with details on expansion", () => {
+  const def = todoDefinition();
+  assert.equal(def.name, "todo");
+  assert.equal(def.label, "Todo");
+  const theme = { fg: (_tone: string, value: string) => value, bold: (value: string) => value };
+  const examples: [JsonObject, RegExp][] = [
+    [{ action: "list", subject: "Ignored", tasks: ["Unused"] }, /list/i],
+    [{ action: "init", phases: [{ name: "Test", tasks: ["QA", "Ship"] }] }, /2 tasks/i],
+    [{ action: "add", subject: "Test desktop" }, /Test desktop/],
+    [{ action: "update", id: "5", status: "completed" }, /#5.*completed/i],
+    [{ action: "remove", id: "8" }, /#8/],
+  ];
+  for (const [args, expected] of examples) {
+    for (const text of inspect(
+      def.renderCall({ owner: null, ...args }, theme, { expanded: false }),
+    )) {
+      assert.match(text, /Todo/);
+      assert.match(text, expected);
+      assert.doesNotMatch(text, /Ignored|Unused|[{}]/);
+    }
+  }
+  for (const text of inspect(
+    def.renderCall(
+      {
+        action: "add",
+        subject: "Ship",
+        description: "Check mobile",
+        blockedBy: ["1"],
+        phase: null,
+      },
+      theme,
+      { expanded: true },
+    ),
+  )) {
+    assert.match(text, /Check mobile/);
+    assert.match(text, /blockedBy/i);
+  }
+  inspect(def.renderCall({ action: "init", phases: [{}] }, theme, {}));
+  const result = {
+    content: [
+      {
+        type: "text",
+        text: "1/2 completed\n#4 [completed] Test desktop\n#5 [in_progress] Check mobile",
+      },
+    ],
+    details: { action: "update", completed: 1, total: 2, subject: "Test desktop" },
+  };
+  for (const text of inspect(def.renderResult(result, { expanded: false }, theme, {}))) {
+    assert.match(text, /1\/2/);
+    assert.match(text, /Test desktop/);
+    assert.doesNotMatch(text, /Check mobile/);
+  }
+  for (const text of inspect(def.renderResult(result, { expanded: true }, theme, {})))
+    assert.match(text, /Check mobile/);
+  const error = {
+    content: [{ type: "text", text: "\x1b[31mTask #5 is blocked by #4\x1b[0m\nNot saved" }],
+  };
+  for (const text of inspect(
+    def.renderResult(error, { expanded: false }, theme, { isError: true }),
+  ))
+    assert.match(text, /blocked by #4/);
+  for (const text of inspect(def.renderResult(error, { expanded: true }, theme, { isError: true })))
+    assert.match(text, /Not saved/);
+});
 
 const current: Task = {
   id: "4",
@@ -45,8 +219,8 @@ const next: Task = {
   blockedBy: ["4"],
 };
 
-test("task validates actions, bounds progress nudges and only continues once after a write", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "mpi-tasks-tool-"));
+test("todo validates actions, bounds progress nudges and only continues once after a write", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "mpi-todo-tool-"));
   const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = dir;
   let session: AgentSession | undefined;
@@ -62,7 +236,7 @@ test("task validates actions, bounds progress nudges and only continues once aft
         noSkills: true,
         extensionFactories: [
           (pi) => {
-            registerTaskTool(pi, () => ({
+            registerTodoTool(pi, () => ({
               list: () => open,
               apply(input, expectedSubject) {
                 if (
@@ -78,7 +252,7 @@ test("task validates actions, bounds progress nudges and only continues once aft
             registerReminders(pi, () => open);
             pi.on("context", ({ messages }) => {
               for (const m of messages) {
-                if (m.role === "custom" && m.customType === "mpi-tasks:progress") {
+                if (m.role === "custom" && m.customType === "mpi-todo:progress") {
                   progress.push({
                     display: m.display,
                     content: m.content,
@@ -100,7 +274,7 @@ test("task validates actions, bounds progress nudges and only continues once aft
         ],
       },
     });
-    const provider = fauxProvider({ provider: "tasks-offline", models: [{ id: "local" }] });
+    const provider = fauxProvider({ provider: "todo-offline", models: [{ id: "local" }] });
     services.modelRuntime.registerNativeProvider(provider.provider);
     const created = await createAgentSessionFromServices({
       services,
@@ -111,11 +285,11 @@ test("task validates actions, bounds progress nudges and only continues once aft
     session = active;
     await active.bindExtensions({ mode: "tui", uiContext: active.extensionRunner.getUIContext() });
     const reminders = () =>
-      active.messages.filter((m) => m.role === "custom" && m.customType === "mpi-tasks:reminder");
+      active.messages.filter((m) => m.role === "custom" && m.customType === "mpi-todo:reminder");
     let serial = 0;
     const tool = (name: string, input: JsonObject) =>
       fauxToolCall(name, input, { id: `t-${++serial}` });
-    const call = (input: JsonObject, name = "task") =>
+    const call = (input: JsonObject, name = "todo") =>
       fauxAssistantMessage(tool(name, input), {
         stopReason: "toolUse",
       });
@@ -237,8 +411,12 @@ test("task validates actions, bounds progress nudges and only continues once aft
       phases: null,
       tasks: null,
     };
-    const definition = active.getAllTools().find((t) => t.name === "task");
+    const definition = active.getAllTools().find((t) => t.name === "todo");
     assert.ok(definition);
+    assert.equal(
+      active.getAllTools().some((t) => t.name === "task"),
+      false,
+    );
     assert.equal(Check(definition.parameters, { action: "list", ...missing }), true);
     assert.equal(Check(definition.parameters, { action: "list" }), true);
     assert.equal(Check(definition.parameters, { action: "add", tasks: [null] }), false);
@@ -263,6 +441,14 @@ test("task validates actions, bounds progress nudges and only continues once aft
       Array(6).fill(false),
     );
     assert.deepEqual(writes.slice(offset), changes);
+    assert.deepEqual(nullResults[0]?.details, { action: "list", completed: 0, total: 2 });
+    assert.deepEqual(nullResults[3]?.details, {
+      action: "update",
+      completed: 0,
+      total: 2,
+      subject: current.subject,
+    });
+    assert.deepEqual(nullResults[0]?.content, results.at(-1)?.content);
     provider.setResponses([call(update), end("是否继续发布？")]);
     await active.prompt("Ask me first.");
     provider.setResponses([call(update), call({ action: "start" }, "process"), end()]);
@@ -297,7 +483,7 @@ test("task validates actions, bounds progress nudges and only continues once aft
       assert.equal(provider.state.callCount - firstRequest, batches.length + 1);
       const messages = active.messages.slice(firstMessage);
       assert.equal(
-        messages.some((m) => m.role === "custom" && m.customType === "mpi-tasks:progress"),
+        messages.some((m) => m.role === "custom" && m.customType === "mpi-todo:progress"),
         false,
       );
       const results = messages.filter((m) => m.role === "toolResult");
@@ -338,10 +524,10 @@ test("task validates actions, bounds progress nudges and only continues once aft
         ],
         [...files(1), tool("read", { path: "fixture.txt" })],
         files(7),
-        [tool("task", { action: "list" })],
+        [tool("todo", { action: "list" })],
         files(11),
         files(1),
-        [tool("task", { action: "list" })],
+        [tool("todo", { action: "list" })],
         files(12),
       ],
       [3, 7],

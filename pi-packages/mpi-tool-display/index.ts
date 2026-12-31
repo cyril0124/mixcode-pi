@@ -591,6 +591,7 @@ export default function toolDisplayExtension(pi: ExtensionAPI): void {
         full,
         compactGroups,
         () => runtimeConfig.compactMode,
+        native,
       );
     },
   );

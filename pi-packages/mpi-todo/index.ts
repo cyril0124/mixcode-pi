@@ -9,19 +9,19 @@ import {
 import { loadConfig, upstreamEnabled } from "./config.js";
 import { registerReminders } from "./reminders.js";
 import { TaskStore, taskPath } from "./store.js";
-import { registerTaskTool } from "./tool.js";
+import { registerTodoTool } from "./tool.js";
 import type { Task, TaskActions } from "./types.js";
 import { createWidget, openTasks } from "./ui.js";
 
 const commands = [
-  ["expand", "Show the current phase above the editor"],
+  ["expand", "Show task details above the editor"],
   ["collapse", "Switch to the one-line task bar"],
   ["config", "Show task settings and storage location"],
   ["help", "Show this help"],
 ] as const;
 const help = [
-  "/tasks — Manage the task list",
-  ...commands.map(([name, description]) => `/tasks ${name} — ${description}`),
+  "/todo — Manage the task list",
+  ...commands.map(([name, description]) => `/todo ${name} — ${description}`),
 ].join("\n");
 const open = (task: Task) => task.status === "pending" || task.status === "in_progress";
 
@@ -38,7 +38,7 @@ function startSession(ctx: ExtensionContext, agentDir: string) {
 
   function hide() {
     if (!panelOpen) expanded = false;
-    if (visible) ctx.ui.setWidget("tasks", undefined);
+    if (visible) ctx.ui.setWidget("todo", undefined);
     visible = false;
   }
 
@@ -55,14 +55,20 @@ function startSession(ctx: ExtensionContext, agentDir: string) {
     }
     visible = true;
     ctx.ui.setWidget(
-      "tasks",
-      (_tui, theme) => {
-        const widget = createWidget(tasks, theme, expanded, () => {
-          expanded = !expanded;
-          render(tasks);
-        });
-        // Pi promotes a single clickable prose line into the shared TSP strip without a section header.
-        if (!expanded && (ctx.ui as { isTsp?: boolean }).isTsp) {
+      "todo",
+      (tui, theme) => {
+        const widget = createWidget(
+          tasks,
+          theme,
+          expanded,
+          () => {
+            expanded = !expanded;
+            render(tasks);
+          },
+          () => tui.terminal.rows,
+        );
+        // Only a single interactive text row joins the host's standard status strip.
+        if (!expanded && (ctx.ui as { isTsp?: boolean }).isTsp === true) {
           return {
             render: widget.renderStrip,
             handleMouse: widget.handleMouse,
@@ -127,7 +133,7 @@ function startSession(ctx: ExtensionContext, agentDir: string) {
   };
 }
 
-export default async function mpiTasks(pi: ExtensionAPI) {
+export default async function mpiTodo(pi: ExtensionAPI) {
   const agentDir = getAgentDir();
   if (await upstreamEnabled(agentDir)) return;
   let active: ReturnType<typeof startSession> | undefined;
@@ -145,12 +151,12 @@ export default async function mpiTasks(pi: ExtensionAPI) {
   });
   pi.on("session_shutdown", dispose);
   pi.on("resources_discover", () => ({ skillPaths: [join(import.meta.dirname, "skills")] }));
-  registerTaskTool(pi, (ctx) => session(ctx).actions);
+  registerTodoTool(pi, (ctx) => session(ctx).actions);
   registerReminders(pi, (ctx) => {
     const { config, actions } = session(ctx);
     return config.reminders ? actions.list().filter(open) : [];
   });
-  pi.registerCommand("tasks", {
+  pi.registerCommand("todo", {
     description: "View and edit the task list",
     ...({ argumentHint: "[expand|collapse|config|help]" } as Record<string, unknown>),
     getArgumentCompletions(prefix) {

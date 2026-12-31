@@ -96,7 +96,7 @@ export class TaskPanel {
       if (!this.folds.has(phase)) this.folds.set(phase, phase !== (active?.phase ?? ""));
       if (task.id === state.id && !this.search.getValue()) this.folds.set(phase, false);
     }
-    this.title = `Tasks ${this.count(tasks)}`;
+    this.title = `TODO ${this.count(tasks)}`;
     this.filter();
   }
   private count(tasks: Task[]) {
@@ -270,7 +270,7 @@ export class TaskPanel {
     this.tui.requestRender();
   }
   getTspFocusId() {
-    return this.search.focused ? "tasks.search" : null;
+    return this.search.focused ? "todo.search" : null;
   }
   renderTsp({ cols, rows, capabilities }: TspContext): Node {
     const narrow =
@@ -393,7 +393,7 @@ export class TaskPanel {
         head: this.title,
         size: narrow ? "full" : "lg",
         mark: narrow ? "narrow" : undefined,
-        foot: narrow && selected ? "tasks.foot" : undefined,
+        foot: narrow && selected ? "todo.foot" : undefined,
         actions: { outside: "close" },
       },
       body,
@@ -402,7 +402,7 @@ export class TaskPanel {
   handleTspEvent(event: TspEvent) {
     if (this.finished) return false;
     const { id, ev, act } = event;
-    if (id === "tasks.search") {
+    if (id === "todo.search") {
       if (ev === "blur" || ev === "submit" || event.focused === false) this.search.focused = false;
       else if (ev === "focus") this.search.focused = true;
       else if (ev === "action" && act === "clear") this.search.setValue("");
@@ -428,31 +428,31 @@ export class TaskPanel {
     else if (act === "pick" || act === "phase") {
       const index = this.filtered.findIndex((row) =>
         row.task
-          ? act === "pick" && id === `tasks.pick.${row.id}`
-          : act === "phase" && id === `tasks.${row.id}`,
+          ? act === "pick" && id === `todo.pick.${row.id}`
+          : act === "phase" && id === `todo.${row.id}`,
       );
       if (index < this.offset || index >= this.offset + this.page) return false;
       this.search.focused = false;
       if (act === "phase") this.toggle(this.filtered[index]!);
       else this.move(index);
-    } else if (act === "close" && (id === "tasks.close" || id === "tasks.panel"))
+    } else if (act === "close" && (id === "todo.close" || id === "todo.panel"))
       this.choose({ action: "close" });
-    else if (act === "new" && id === "tasks.new") this.choose({ action: "new" });
+    else if (act === "new" && id === "todo.new") this.choose({ action: "new" });
     else if (
       act === "next" &&
-      id === "tasks.next" &&
+      id === "todo.next" &&
       this.offset + this.page < this.filtered.length
     ) {
       this.offset += this.page;
       this.move(this.offset);
-    } else if (act === "prev" && id === "tasks.prev" && this.offset > 0) {
+    } else if (act === "prev" && id === "todo.prev" && this.offset > 0) {
       this.offset = Math.max(0, this.offset - this.page);
       this.move(this.offset);
     } else {
       const task = this.selected;
       if (
         !task ||
-        id !== `tasks.${act}.${task.id}` ||
+        id !== `todo.${act}.${task.id}` ||
         !(act === "edit" || act === "complete" || act === "delete")
       )
         return false;

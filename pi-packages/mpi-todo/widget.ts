@@ -11,7 +11,7 @@ export interface Node {
 }
 
 export function node(id: string, k: string, p: Node["p"], c?: Node[]): Node {
-  return { id: `tasks.${id}`, k, p, c };
+  return { id: `todo.${id}`, k, p, c };
 }
 
 export function plain(text: string): string {
@@ -91,16 +91,42 @@ interface Line {
   toggle?: boolean;
 }
 
-function preview(tasks: Task[], current: Task | undefined) {
+function groupTasks(tasks: Task[]) {
   const groups = new Map<string, Task[]>();
   for (const task of tasks) {
     const name = task.phase || "";
     if (!groups.has(name)) groups.set(name, []);
     groups.get(name)?.push(task);
   }
-  const grouped = groups.size > 1 || !groups.has("");
+  return [...groups];
+}
+
+type Phases = ReturnType<typeof groupTasks>;
+
+function checklistStatus(task: Task) {
+  if (task.status === "completed") return "done";
+  if (task.status === "abandoned") return "dropped";
+  if (task.blockedBy.length) return "blocked";
+  return task.status === "in_progress" ? "active" : "pending";
+}
+
+function checklistPhases(phases: Phases) {
+  return phases.map(([name, tasks]) => ({
+    id: `phase:${name}`,
+    title: plain(name) || (phases.length > 1 ? "Other" : ""),
+    collapsed: tasks.every(closed),
+    items: tasks.map((task) => ({
+      id: task.id,
+      text: plain(task.subject),
+      status: checklistStatus(task),
+      note: [waiting(task), plain(task.description)].filter(Boolean).join(" · ") || undefined,
+    })),
+  }));
+}
+
+function preview(phases: Phases, current: Task | undefined) {
+  const grouped = phases.length > 1 || !!phases[0]?.[0];
   const rows: Line[] = [];
-  const phases = [...groups];
   const activePhase = current ? current.phase || "" : phases.at(-1)?.[0];
   const index = phases.findIndex(([name]) => name === activePhase);
   const first = Math.max(0, index - 2);
@@ -183,7 +209,7 @@ function tspLine(row: Line, index: number) {
       grow: 1,
       min: { w: "0ch" },
       ...(row.toggle
-        ? { actions: { click: "toggle" }, aria: "Collapse tasks", title: "Collapse tasks" }
+        ? { actions: { click: "toggle" }, aria: "Collapse TODO", title: "Collapse TODO" }
         : {}),
     },
     cells,
@@ -196,30 +222,30 @@ export function createWidget(
   theme: Theme,
   expanded: boolean,
   toggle: () => void,
+  getRows: () => number = () => Infinity,
 ) {
   const tasks = displayTasks(snapshot);
+  const phases = groupTasks(tasks);
   const done = tasks.filter(closed).length;
   const current =
     tasks.find((task) => task.status === "in_progress") ?? tasks.find((task) => !closed(task));
-  const summary = current
-    ? plain(icons[current.status] + " " + (current.activeForm || current.subject))
-    : "All closed";
+  const subject = current ? plain(current.activeForm || current.subject) : "All closed";
+  const summary = current ? icons[current.status] + " " + subject : subject;
   const count = done + "/" + tasks.length;
-  const title = "Tasks " + count;
+  const title = "TODO " + count;
   const filled = Math.round((7 * done) / Math.max(1, tasks.length));
   const progress = "━".repeat(filled);
   const remaining = "━".repeat(7 - filled);
-  const arrow = expanded ? "▾" : "▴";
-  const rows = expanded ? preview(tasks, current) : [];
-  function header(width: number) {
+  const rows = expanded ? preview(phases, current) : [];
+  function header(width: number, showTree: boolean) {
     const bar = width >= 32 ? "  " + theme.fg("accent", progress) + theme.fg("dim", remaining) : "";
     const head = theme.bold(title) + bar;
     const room = width - visibleWidth(head) - 5;
     const detail =
-      !expanded && room > 0
+      !showTree && room > 0
         ? theme.fg("dim", " │ ") + theme.fg("accent", truncateToWidth(summary, room, "…"))
         : "";
-    return truncateToWidth(head + detail + " " + arrow, width);
+    return truncateToWidth(head + detail + " " + (showTree ? "▾" : "▴"), width);
   }
   return {
     invalidate() {},
@@ -232,22 +258,51 @@ export function createWidget(
       return { handled: true };
     },
     renderStrip(width: number) {
-      return [header(width)];
+      const line = [
+        theme.bold("Todo"),
+        theme.fg(current ? "accent" : "success", count),
+        theme.fg("muted", subject),
+      ];
+      return [truncateToWidth(line.join(theme.fg("dim", "  ·  ")), Math.min(width, 60), "…")];
     },
     render(width: number) {
-      return [header(width), ...rows.map((row) => renderLine(theme, row, Math.min(88, width)))];
+      if (!expanded || getRows() < 18) return [header(width, false)];
+      return [
+        header(width, true),
+        ...rows.map((row) => renderLine(theme, row, Math.min(88, width))),
+      ];
     },
-    renderTsp({ cols }: { cols: number }) {
-      if (expanded)
-        return node(
-          "widget",
-          "section",
-          { head: "Tasks", meta: count, mark: current ? "live" : "success" },
-          rows.map(tspLine),
-        );
+    renderTsp({
+      cols,
+      capabilities,
+    }: {
+      cols: number;
+      capabilities?: { kinds?: ReadonlySet<string>; touch?: boolean };
+    }) {
+      if (expanded) {
+        const head = { head: "Todo", meta: count, mark: current ? "live" : "success" };
+        if (!capabilities?.kinds?.has("checklist"))
+          return node("widget", "section", head, rows.map(tspLine));
+        const checklist = node("checklist", "checklist", {
+          mode: "full",
+          phases: checklistPhases(phases),
+        });
+        const body = capabilities.kinds.has("scroll")
+          ? node("viewport", "scroll", { max: { h: "9lines" }, gap: "none" }, [checklist])
+          : checklist;
+        return node("widget", "section", head, [
+          body,
+          node("toggle", "button", {
+            text: "Collapse",
+            variant: "quiet",
+            size: "sm",
+            actions: { click: "toggle" },
+          }),
+        ]);
+      }
       const segment = (id: string, text: string, priority: number, tone: string) =>
         node(id, "seg", { text, priority, tone, actions: { click: "toggle" } });
-      return node("status", "status", { transparent: true, aria: "Expand tasks" }, [
+      return node("status", "status", { transparent: true, aria: "Expand TODO" }, [
         segment("summary", title, 5, "accent"),
         ...(cols >= 32
           ? [
@@ -267,7 +322,7 @@ export function createWidget(
           3,
           "accent",
         ),
-        segment("toggle", arrow, 5, "muted"),
+        segment("toggle", "▴", 5, "muted"),
       ]);
     },
     getTspFocusId() {
@@ -278,7 +333,7 @@ export function createWidget(
         ev !== "action" ||
         act !== "toggle" ||
         !id ||
-        !["tasks.summary", "tasks.progress", "tasks.current", "tasks.toggle"].includes(id)
+        !["todo.summary", "todo.progress", "todo.current", "todo.toggle"].includes(id)
       )
         return false;
       toggle();

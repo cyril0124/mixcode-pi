@@ -1,8 +1,10 @@
-# mpi-tasks
+# mpi-todo
 
 [中文](README.zh.md)
 
-Track a plan without launching work. Open `/tasks` to create, search, edit, complete or delete tasks. Click the task bar above the editor to preview the current phase and nearby phase titles. Use `/tasks expand` or `/tasks collapse` without a mouse. An empty plan has no bar. By default it disappears 60 seconds after the last task closes, without deleting the list.
+Open `/todo` to create, search, edit, complete or delete tasks. In MixCode, click Todo in the Tern status bar to see the full checklist. Click **Collapse** to return to the status bar. Clients without `checklist` support show a phase preview. In a classic terminal, click the TODO row for the phase tree. It stays on one line below 18 terminal rows.
+
+Use `/todo expand` or `/todo collapse` from the keyboard. Empty lists have no widget. By default the widget hides 60 seconds after the last item closes without deleting the list.
 
 The panel selects the active task by default. Click a phase heading or use `h/l` to collapse or expand a phase. Move with the up/down arrows or `j/k`. Search with `/` to include tasks in collapsed phases.
 
@@ -10,7 +12,7 @@ Use `n` to add a task, `Enter` or `e` to edit it, `x` to complete it and `d` to 
 
 ## Agent tool
 
-The single `task` tool accepts one action per call. For example, in a new list:
+The single `todo` tool accepts one action per call. For example, in a new list:
 
 ```json
 {"action":"init","phases":[{"name":"Build","tasks":["Implement the change"]},{"name":"Check","tasks":["Run tests"]}]}
@@ -34,14 +36,14 @@ When no item is active, a write advances the first ready item. Explicitly deferr
 
 With unfinished tasks, the agent can receive two kinds of hidden reminders during an interactive request:
 
-- **During work:** After 12 successful calls to `bash`, `edit`, `write`, `eval` or `ast_edit`, the next model request includes a progress check. This waits for the current tool batch and makes no extra request. Every successful `task` call, including `list`, resets the interval. A new user prompt also resets the two-reminder limit. Idle time and `read` calls do not count. A successful `bash` call counts even if it only inspected files.
+- **During work:** After 12 successful calls to `bash`, `edit`, `write`, `eval` or `ast_edit`, the next model request includes a progress check. This waits for the current tool batch and makes no extra request. Every successful `todo` call, including `list`, resets the interval. A new user prompt also resets the two-reminder limit. Idle time and `read` calls do not count. A successful `bash` call counts even if it only inspected files.
 - **Before stopping:** After a successful task change, the agent can receive one additional follow-up. The plugin skips known waits, questions and interrupted turns. It does not check whether work actually ran.
 
 ## Storage and coexistence
 
-MixCode embeds the package. Plain Pi can load this directory as an extension. If the global npm package `@tintinweb/pi-tasks` is enabled, this extension steps aside. Disable that package and reload to switch. The new tool replaces the seven original tool names. It reads existing task files, not the old execution, cascading or widget settings. Keep a backup before switching; do not use both writers on one list.
+MixCode embeds `mpi-todo`. Plain Pi can load this directory. In scripts and prompts for `mpi-tasks`, replace `task` and `/tasks` with `todo` and `/todo`. There are no aliases. Existing lists, configuration and `PI_TASKS` need no changes. If the global npm package `@tintinweb/pi-tasks` is enabled, this extension steps aside. Back up your lists before disabling the old package and reloading. Do not use both writers on one list.
 
-`/tasks config` shows effective settings and paths. Edit `<agentDir>/tasks-config.json` or the project override `.pi/tasks-config.json` and reload:
+`/todo config` shows effective settings and paths. Edit `<agentDir>/tasks-config.json` or the project override `.pi/tasks-config.json` and reload:
 
 | Setting | Default | Meaning |
 | --- | --- | --- |

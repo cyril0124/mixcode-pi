@@ -1,5 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { type Static, type TSchema, Type } from "typebox";
+import { renderTodoCall, renderTodoResult, renderTodoSummary } from "./tool-render.js";
 import type { Task, TaskActions, TaskInput } from "./types.js";
 
 const nonBlank = Type.String({ pattern: "\\S" });
@@ -131,31 +132,41 @@ function summarize(tasks: Task[], input: TaskInput): string {
   return lines.join("\n");
 }
 
-export function registerTaskTool(
+export function registerTodoTool(
   pi: ExtensionAPI,
   getActions: (ctx: ExtensionContext) => TaskActions,
 ): void {
   pi.registerTool({
-    name: "task",
-    label: "Tasks",
+    name: "todo",
+    label: "Todo",
     description:
       "Track plans, never execute work. init with tasks or phases (requires no open tasks); add a subject or tasks; update by id; list; remove by id. The first ready item starts automatically when none is active. Use in_progress explicitly for parallel work.",
     promptSnippet: "Track multi-step work, phases and dependencies without dispatching agents.",
     promptGuidelines: [
-      "For multi-step work, use task to record the plan and update it as work proceeds. List existing tasks before resuming. Mark only finished work completed.",
+      "For multi-step work, use todo to record the plan and update it as work proceeds. List existing tasks before resuming. Mark only finished work completed.",
     ],
     parameters,
     constrainedSampling: { type: "json_schema", strict: "prefer" },
     executionMode: "sequential",
+    ...{ renderTspSummary: renderTodoSummary },
+    renderCall: renderTodoCall,
+    renderResult: renderTodoResult,
     async execute(_id, raw, _signal, _onUpdate, ctx) {
       const { input, expectedSubject } = normalizeTaskInput(raw);
       const actions = getActions(ctx);
       const tasks =
         input.action === "list" ? actions.list() : actions.apply(input, expectedSubject);
       const notice = expectedSubject === undefined ? "" : "Only status was updated.\n";
+      const subject =
+        input.action === "update" ? tasks.find((task) => task.id === input.id)?.subject : undefined;
       return {
         content: [{ type: "text", text: notice + summarize(tasks, input) }],
-        details: { action: input.action },
+        details: {
+          action: input.action,
+          completed: tasks.filter((task) => task.status === "completed").length,
+          total: tasks.length,
+          ...(subject && { subject }),
+        },
       };
     },
   });

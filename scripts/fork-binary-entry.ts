@@ -540,20 +540,21 @@ import systemInspectTokenBreakdown from "../pi-packages/mpi-system-inspect/token
 import systemInspectTokenEstimate from "../pi-packages/mpi-system-inspect/token-estimate.ts" with {
   type: "text",
 };
-import tasksIndex from "../pi-packages/mpi-tasks/index.ts" with { type: "text" };
-import tasksPackageJson from "../pi-packages/mpi-tasks/package.json" with { type: "text" };
-import tasksConfig from "../pi-packages/mpi-tasks/config.ts" with { type: "text" };
-import tasksTypes from "../pi-packages/mpi-tasks/types.ts" with { type: "text" };
-import tasksStore from "../pi-packages/mpi-tasks/store.ts" with { type: "text" };
-import tasksTool from "../pi-packages/mpi-tasks/tool.ts" with { type: "text" };
-import tasksReminders from "../pi-packages/mpi-tasks/reminders.ts" with { type: "text" };
-import tasksUi from "../pi-packages/mpi-tasks/ui.ts" with { type: "text" };
-import tasksWidget from "../pi-packages/mpi-tasks/widget.ts" with { type: "text" };
-import tasksPanel from "../pi-packages/mpi-tasks/panel.ts" with { type: "text" };
-import tasksSkill from "../pi-packages/mpi-tasks/skills/mpi-tasks/SKILL.md" with { type: "text" };
-import tasksLicense from "../pi-packages/mpi-tasks/LICENSE" with { type: "text" };
-import tasksReadme from "../pi-packages/mpi-tasks/README.md" with { type: "text" };
-import tasksReadmeZh from "../pi-packages/mpi-tasks/README.zh.md" with { type: "text" };
+import todoIndex from "../pi-packages/mpi-todo/index.ts" with { type: "text" };
+import todoPackageJson from "../pi-packages/mpi-todo/package.json" with { type: "text" };
+import todoConfig from "../pi-packages/mpi-todo/config.ts" with { type: "text" };
+import todoTypes from "../pi-packages/mpi-todo/types.ts" with { type: "text" };
+import todoStore from "../pi-packages/mpi-todo/store.ts" with { type: "text" };
+import todoTool from "../pi-packages/mpi-todo/tool.ts" with { type: "text" };
+import todoToolRender from "../pi-packages/mpi-todo/tool-render.ts" with { type: "text" };
+import todoReminders from "../pi-packages/mpi-todo/reminders.ts" with { type: "text" };
+import todoUi from "../pi-packages/mpi-todo/ui.ts" with { type: "text" };
+import todoWidget from "../pi-packages/mpi-todo/widget.ts" with { type: "text" };
+import todoPanel from "../pi-packages/mpi-todo/panel.ts" with { type: "text" };
+import todoSkill from "../pi-packages/mpi-todo/skills/mpi-todo/SKILL.md" with { type: "text" };
+import todoLicense from "../pi-packages/mpi-todo/LICENSE" with { type: "text" };
+import todoReadme from "../pi-packages/mpi-todo/README.md" with { type: "text" };
+import todoReadmeZh from "../pi-packages/mpi-todo/README.zh.md" with { type: "text" };
 import toolDisplayAnsiUtils from "../pi-packages/mpi-tool-display/ansi-utils.ts" with {
   type: "text",
 };
@@ -870,21 +871,22 @@ if (!(await tryFastMixcodeCliSubcommand())) {
         "tool-display-config.ts": bashToolDisplayConfig,
         "package.json": bashPackageJson,
       },
-      "mpi-tasks": {
-        "index.ts": tasksIndex,
-        "package.json": tasksPackageJson,
-        "config.ts": tasksConfig,
-        "types.ts": tasksTypes,
-        "store.ts": tasksStore,
-        "tool.ts": tasksTool,
-        "reminders.ts": tasksReminders,
-        "ui.ts": tasksUi,
-        "widget.ts": tasksWidget,
-        "panel.ts": tasksPanel,
-        "skills/mpi-tasks/SKILL.md": tasksSkill,
-        "LICENSE": tasksLicense,
-        "README.md": tasksReadme,
-        "README.zh.md": tasksReadmeZh,
+      "mpi-todo": {
+        "index.ts": todoIndex,
+        "package.json": todoPackageJson,
+        "config.ts": todoConfig,
+        "types.ts": todoTypes,
+        "store.ts": todoStore,
+        "tool.ts": todoTool,
+        "tool-render.ts": todoToolRender,
+        "reminders.ts": todoReminders,
+        "ui.ts": todoUi,
+        "widget.ts": todoWidget,
+        "panel.ts": todoPanel,
+        "skills/mpi-todo/SKILL.md": todoSkill,
+        "LICENSE": todoLicense,
+        "README.md": todoReadme,
+        "README.zh.md": todoReadmeZh,
       },
       "mpi-tool-display": {
         "index.ts": toolDisplayIndex,

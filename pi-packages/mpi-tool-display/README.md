@@ -59,6 +59,8 @@ Diff presentation uses bars, split layout at widths of 120 columns or more, unif
 
 ### Compact mode
 
+Compact rows use the tool definition’s optional [summary renderer](../../vendor/pi/docs/upstream-drift.md) for the main label and metadata. Failed calls keep the error text. If the renderer is missing, throws or returns an invalid label, the usual preset or generic summary applies.
+
 When `compactMode` is enabled, every tool call (built-in, extension, MCP, or historical unregistered tools) collapses to a single row rendered with `renderShell: "self"`. Consecutive tool calls without assistant text, thinking blocks, or user messages between them coalesce into one tight block with zero blank lines between rows:
 
 ```text

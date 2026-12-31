@@ -7,7 +7,7 @@ import type { TaskStatus } from "./types.js";
 
 const dirs: string[] = [];
 function workspace() {
-  const dir = mkdtempSync(join(tmpdir(), "mpi-tasks-"));
+  const dir = mkdtempSync(join(tmpdir(), "mpi-todo-"));
   dirs.push(dir);
   return dir;
 }

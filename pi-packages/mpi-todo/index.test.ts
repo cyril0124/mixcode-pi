@@ -17,6 +17,13 @@ function host(dir: string) {
   const listeners = new Map<string, ((event: object, ctx: ExtensionCommandContext) => unknown)[]>();
   const notices: string[] = [];
   const widgets = new Set<string>();
+  let widget:
+    | {
+        render(width: number): string[];
+        renderTsp?: unknown;
+        handleMouse?: (event: object) => unknown;
+      }
+    | undefined;
   let session = "first";
   const ctx = {
     cwd: dir,
@@ -27,8 +34,14 @@ function host(dir: string) {
       getSessionFile: () => join(dir, session + ".jsonl"),
     },
     ui: {
-      setWidget: (name: string, value: unknown) =>
-        value ? widgets.add(name) : widgets.delete(name),
+      setWidget(name: string, factory?: (tui: object, theme: object) => typeof widget) {
+        widget = factory?.(
+          { terminal: { rows: 28 } },
+          { bold: (s: string) => s, fg: (_: string, s: string) => s },
+        );
+        if (widget) widgets.add(name);
+        else widgets.delete(name);
+      },
       notify: (text: string) => notices.push(text),
     },
   } as unknown as ExtensionCommandContext;
@@ -51,6 +64,9 @@ function host(dir: string) {
     commands,
     ctx,
     widgets,
+    get widget() {
+      return widget;
+    },
     notices,
     fire,
     async start(id: string) {
@@ -63,7 +79,7 @@ function host(dir: string) {
 }
 
 test("padded tool calls preserve a shared plan, including edits made by another session", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "mpi-tasks-shared-"));
+  const dir = mkdtempSync(join(tmpdir(), "mpi-todo-shared-"));
   const file = join(dir, "shared.json");
   const previous = process.env.PI_CODING_AGENT_DIR;
   const previousTasks = process.env.PI_TASKS;
@@ -176,7 +192,7 @@ test("padded tool calls preserve a shared plan, including edits made by another 
 });
 
 test("one task tool and one command: old package, resume, phase transition, hidden and empty lists", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "mpi-tasks-session-"));
+  const dir = mkdtempSync(join(tmpdir(), "mpi-todo-session-"));
   const previous = process.env.PI_CODING_AGENT_DIR;
   const previousTasks = process.env.PI_TASKS;
   const app = host(dir);
@@ -192,9 +208,9 @@ test("one task tool and one command: old package, resume, phase transition, hidd
       JSON.stringify({ packages: [{ source: "npm:@tintinweb/pi-tasks", extensions: [] }] }),
     );
     await install(app.pi);
-    expect(app.tools.map((t) => t.name)).toEqual(["task"]);
-    expect([...app.commands.keys()]).toEqual(["tasks"]);
-    const command = app.commands.get("tasks")!;
+    expect(app.tools.map((t) => t.name)).toEqual(["todo"]);
+    expect([...app.commands.keys()]).toEqual(["todo"]);
+    const command = app.commands.get("todo")!;
     expect((await command.getArgumentCompletions!("con"))?.[0]?.value.trim()).toBe("config");
     expect(await command.getArgumentCompletions!("config")).toBeNull();
     const flags = await command.getArgumentCompletions!("-");
@@ -202,7 +218,7 @@ test("one task tool and one command: old package, resume, phase transition, hidd
     expect((await command.getArgumentCompletions!("--h"))?.[0]?.value).toBe("--help");
     for (const flag of ["help", "--help", "-h"]) {
       await command.handler(flag, app.ctx);
-      expect(app.notices.at(-1)).toContain("/tasks");
+      expect(app.notices.at(-1)).toContain("/todo");
     }
     mkdirSync(join(dir, ".pi"));
     writeFileSync(join(dir, ".pi/tasks-config.json"), JSON.stringify({ hideAfterSeconds: 0 }));
@@ -216,6 +232,16 @@ test("one task tool and one command: old package, resume, phase transition, hidd
       ],
     });
     expect(app.widgets.size).toBe(1);
+    Object.assign(app.ctx.ui, { isTsp: true });
+    await command.handler("collapse", app.ctx);
+    const strip = app.widget!;
+    expect(strip.renderTsp).toBeUndefined();
+    expect(strip.render(50)).toEqual(["Todo  ·  0/3  ·  Code"]);
+    const click = { type: "click", button: "left", x: 3, y: 0, width: 50 };
+    expect(strip.handleMouse?.(click)).toMatchObject({ handled: true });
+    expect(app.widget?.renderTsp).toBeFunction();
+    await command.handler("collapse", app.ctx);
+    expect(app.widget?.renderTsp).toBeUndefined();
     const panel = Promise.withResolvers<void>();
     const exit = Promise.withResolvers<{ action: "close" }>();
     Object.assign(app.ctx.ui, {
@@ -236,6 +262,7 @@ test("one task tool and one command: old package, resume, phase transition, hidd
     const statuses = () =>
       JSON.parse(readFileSync(path, "utf8")).tasks.map((task: { status: string }) => task.status);
     expect(statuses()).toEqual(["completed", "in_progress", "pending"]);
+    expect(app.widget?.render(50)).toEqual(["Todo  ·  1/3  ·  Test"]);
     await app.fire("session_shutdown");
     await app.start("other");
     expect(app.widgets.size).toBe(0);
