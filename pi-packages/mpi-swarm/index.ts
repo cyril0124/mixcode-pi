@@ -9,8 +9,14 @@
 
 import * as fs from "node:fs";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { BlockedCloseView } from "./blocked-close-view.js";
 import { SwarmBoardView } from "./board-view.js";
-import { formatCompactionIdentityAnchor, getSwarmHub, type SwarmHub } from "./hub.js";
+import {
+  CloseBlockedError,
+  formatCompactionIdentityAnchor,
+  getSwarmHub,
+  type SwarmHub,
+} from "./hub.js";
 import { resolveSwarmRootCwd } from "./store.js";
 import {
   buildActorContext,
@@ -625,10 +631,29 @@ export default function mpiSwarmExtension(pi: ExtensionAPI): void {
           return;
         }
         try {
-          const res = await hub.killWorker(actor, targetName, {
-            force,
-            closeSwarm: sub === "close" || targetName.toLowerCase() === "all",
-          });
+          const closeSwarm = sub === "close" || targetName.toLowerCase() === "all";
+          const res = await hub
+            .killWorker(actor, targetName, { force, closeSwarm })
+            .catch(async (error: unknown) => {
+              if (!(error instanceof CloseBlockedError) || !ctx.hasUI || force) throw error;
+              const confirmed = await ctx.ui.custom<boolean>(
+                (tui, theme, _kb, done) =>
+                  new BlockedCloseView(
+                    theme,
+                    error.review,
+                    () => Math.floor(tui.terminal.rows * 0.9),
+                    () => tui.requestRender(),
+                    done,
+                  ),
+                {
+                  overlay: true,
+                  overlayOptions: { anchor: "center", width: "90%", maxHeight: "90%" },
+                },
+              );
+              if (!confirmed) return;
+              return hub.killWorker(actor, targetName, { closeSwarm, confirmed: error.review });
+            });
+          if (!res) return;
           refreshUi(ctx);
           const summary =
             res.killed.length > 0 ? `Killed: ${res.killed.join(", ")}` : "No live workers.";

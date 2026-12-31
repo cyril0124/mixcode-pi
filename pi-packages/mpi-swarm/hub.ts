@@ -3,6 +3,7 @@
  */
 
 import * as crypto from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { createAgentSession, SessionManager } from "@earendil-works/pi-coding-agent";
 import {
@@ -29,6 +30,7 @@ import {
   prepareWorkerWorkspace,
   type WorkspaceDiffReport,
   type WorkspaceMergeResult,
+  type WorkspaceSafetyCheck,
 } from "./workspace.js";
 
 const SWARM_TAB_PREFIX = "S:";
@@ -241,6 +243,41 @@ function hostExited(pid: number): boolean {
     return false;
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === "ESRCH";
+  }
+}
+
+export type CloseTarget = Pick<
+  SwarmMember,
+  "name" | "sessionId" | "workdir" | "workspace" | "branch"
+> & {
+  readonly check: WorkspaceSafetyCheck;
+};
+
+export interface CloseReview {
+  readonly swarmId: string;
+  readonly target: string;
+  readonly targets: readonly CloseTarget[];
+}
+
+export class CloseBlockedError extends Error {
+  constructor(readonly review: CloseReview) {
+    const lines = review.targets
+      .filter((t) => !t.check.safe)
+      .map(({ name, workdir, branch, check }) => {
+        const reasons = [...check.reasons];
+        if (check.changes.length) {
+          const preview = check.changes.slice(0, 3);
+          const remaining = check.changes.length - preview.length;
+          const suffix = remaining ? ` (+${remaining} more)` : "";
+          reasons.unshift(
+            `${check.changes.length} uncommitted change(s): ${preview.join(", ")}${suffix}`,
+          );
+        }
+        return `  - @${name} (${reasons.join(", ")}; workdir: ${workdir}${branch ? ", branch: " + branch : ""})`;
+      });
+    super(
+      `Refusing to kill with unlanded git changes:\n${lines.join("\n")}\nMerge/commit the branch first, or re-run with force=true / --force to discard.`,
+    );
   }
 }
 
@@ -1256,7 +1293,7 @@ export class SwarmHub {
   async killWorker(
     actor: SwarmActorContext,
     name: string,
-    options?: { force?: boolean; closeSwarm?: boolean },
+    options?: { force?: boolean; closeSwarm?: boolean; confirmed?: CloseReview },
   ): Promise<{ state: SwarmState; killed: string[]; closed: boolean }> {
     const resolved = this.resolveActor(actor.sessionId);
     if (!resolved) throw new Error("No active swarm in this session.");
@@ -1268,6 +1305,15 @@ export class SwarmHub {
     const wantsClose =
       resolved.memberName === "coordinator" && (Boolean(options?.closeSwarm) || target === "all");
 
+    const confirmed = options?.confirmed;
+    const changed = "The worker list or Git status changed. Run the command again to review it.";
+    if (
+      confirmed &&
+      (confirmed.swarmId !== resolved.swarm.id ||
+        confirmed.target !== target ||
+        confirmed.targets.length !== candidates.length)
+    )
+      throw new Error(changed);
     if (candidates.length === 0) {
       if (wantsClose) {
         const closedState: SwarmState = {
@@ -1291,28 +1337,24 @@ export class SwarmHub {
       throw new Error(`No matching live worker to kill for "${name}".`);
     }
 
-    // Refuse destroying isolated workspaces with unlanded work unless `force: true`.
     if (!options?.force) {
-      const blocked: string[] = [];
-      for (const worker of candidates) {
+      const targets: CloseTarget[] = [];
+      for (const { name, sessionId, workdir, workspace, branch } of candidates) {
         const check = await inspectWorkerWorkspaceSafety({
           rootCwd: this.rootCwd,
-          workdir: worker.workdir,
-          mode: worker.workspace,
-          branch: worker.branch,
+          workdir,
+          mode: workspace,
+          branch,
         });
-        if (!check.safe) {
-          blocked.push(
-            `@${worker.name} (${check.reasons.join(", ")}; workdir: ${worker.workdir}${worker.branch ? `, branch: ${worker.branch}` : ""})`,
-          );
-        }
+        targets.push({ name, sessionId, workdir, workspace, branch, check });
       }
-      if (blocked.length > 0) {
-        throw new Error(
-          `Refusing to kill with unlanded git changes:\n${blocked.map((b) => `  - ${b}`).join("\n")}\nMerge/commit the branch first, or re-run with force=true / --force to discard.`,
-        );
+      if (confirmed) {
+        if (!isDeepStrictEqual(confirmed.targets, targets)) throw new Error(changed);
+      } else if (targets.some((t) => !t.check.safe)) {
+        throw new CloseBlockedError({ swarmId: resolved.swarm.id, target, targets });
       }
     }
+    const force = Boolean(options?.force || confirmed);
 
     const killed: string[] = [];
     for (const worker of candidates) {
@@ -1325,7 +1367,7 @@ export class SwarmHub {
           worker.sessionId &&
           this.transport.isAvailable()
         ) {
-          if (options?.force && worker.status === "working" && this.transport.interruptTab) {
+          if (force && worker.status === "working" && this.transport.interruptTab) {
             try {
               await this.transport.interruptTab(worker.sessionId);
             } catch {
@@ -1343,7 +1385,7 @@ export class SwarmHub {
         } else {
           const handle = this.inProcessWorkers.get(key);
           if (handle) {
-            if (options?.force && handle.busy) {
+            if (force && handle.busy) {
               try {
                 await handle.session.abort();
               } catch {
@@ -1364,7 +1406,7 @@ export class SwarmHub {
           workdir: worker.workdir,
           mode: worker.workspace,
           branch: worker.branch,
-          force: options?.force,
+          force,
         });
         this.store.upsertMember(resolved.swarm.id, {
           ...worker,

@@ -40,3 +40,5 @@
 - `/swarm kill <名称|all> [--force|-f]`：终止指定 worker、`<前缀>-*` 分组或 `all`（一键结束整个 swarm 并隐藏底部 Widget）。若隔离工作区存在未提交或未合并的 git 变更会拒绝销毁，传入 `--force` / `-f` 可先软中断卡死标签页再强制清理。
 - `/swarm close [--force|-f]`：`/swarm kill all` 的别名。
 - `/swarm help` / `/swarm --help` / `/swarm -h`：显示帮助。
+
+在交互界面执行 `kill` 或 `close` 时，如果 Git 检查未通过，所有标签页都会保留。面板列出受影响的成员、文件路径和未合并的提交数。用 `j` / `k` 选择成员，`/` 筛选，`Tab` 切换列表和详情。筛选不会改变关闭范围。按 `F` 进入二次确认，按 `Esc` 取消。只有按 `Shift+Y` 或点击 **Discard and close** 才会强制清理。命令中直接指定 `--force` 会跳过检查和确认。

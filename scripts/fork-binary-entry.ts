@@ -507,6 +507,7 @@ import subagentWatchdogReadme from "../pi-packages/mpi-subagent-watchdog/README.
 import subagentWatchdogReadmeZh from "../pi-packages/mpi-subagent-watchdog/README.zh.md" with {
   type: "text",
 };
+import swarmBlockedCloseView from "../pi-packages/mpi-swarm/blocked-close-view.ts" with { type: "text" };
 import swarmBoardView from "../pi-packages/mpi-swarm/board-view.ts" with { type: "text" };
 import swarmCtlBridge from "../pi-packages/mpi-swarm/ctl-bridge.ts" with { type: "text" };
 import swarmHub from "../pi-packages/mpi-swarm/hub.ts" with { type: "text" };
@@ -1207,6 +1208,7 @@ if (!(await tryFastMixcodeCliSubcommand())) {
         "hub.ts": swarmHub,
         "tools.ts": swarmTools,
         "widget.ts": swarmWidget,
+        "blocked-close-view.ts": swarmBlockedCloseView,
         "board-view.ts": swarmBoardView,
         "package.json": swarmPackageJson,
         "README.md": swarmReadmeMd,

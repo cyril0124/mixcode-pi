@@ -20,6 +20,8 @@ export interface WorkspaceSafetyCheck {
   readonly safe: boolean;
   readonly reasons: readonly string[];
   readonly dirtyFiles: number;
+  readonly changes: readonly string[];
+  readonly workerHead?: string;
   readonly unmergedCommits: number;
 }
 
@@ -47,7 +49,7 @@ async function runGit(cwd: string, args: string[]): Promise<string> {
     cwd,
     maxBuffer: GIT_MAX_BUFFER_BYTES,
   });
-  return stdout.trim();
+  return args[0] === "status" ? stdout.trimEnd() : stdout.trim();
 }
 
 /** Return true when `dir` is inside a git work tree. */
@@ -131,32 +133,30 @@ export async function inspectWorkerWorkspaceSafety(options: {
   branch?: string;
 }): Promise<WorkspaceSafetyCheck> {
   if (options.mode === "inherit") {
-    return { safe: true, reasons: [], dirtyFiles: 0, unmergedCommits: 0 };
+    return { safe: true, reasons: [], changes: [], dirtyFiles: 0, unmergedCommits: 0 };
   }
   if (path.resolve(options.workdir) === path.resolve(options.rootCwd)) {
-    return { safe: true, reasons: [], dirtyFiles: 0, unmergedCommits: 0 };
+    return { safe: true, reasons: [], changes: [], dirtyFiles: 0, unmergedCommits: 0 };
   }
   try {
     await fs.access(options.workdir);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    return { safe: true, reasons: [], dirtyFiles: 0, unmergedCommits: 0 };
+    return { safe: true, reasons: [], changes: [], dirtyFiles: 0, unmergedCommits: 0 };
   }
 
   const reasons: string[] = [];
-  let dirtyFiles = 0;
+  let changes: string[] = [];
+  let workerHead: string | undefined;
   let unmergedCommits = 0;
 
   try {
-    const status = await runGit(options.workdir, ["status", "--porcelain", "--untracked-files=all"]);
-    const changes = status.split("\n").filter(Boolean);
-    dirtyFiles = changes.length;
-    if (dirtyFiles > 0) {
-      const preview = changes.slice(0, 3);
-      const remaining = dirtyFiles - preview.length;
-      const suffix = remaining > 0 ? ` (+${remaining} more)` : "";
-      reasons.push(`${dirtyFiles} uncommitted change(s): ${preview.join(", ")}${suffix}`);
-    }
+    const status = await runGit(options.workdir, [
+      "status",
+      "--porcelain",
+      "--untracked-files=all",
+    ]);
+    changes = status.split("\n").filter(Boolean);
   } catch (error) {
     reasons.push(`Unable to verify working tree: ${String(error)}`);
   }
@@ -165,7 +165,7 @@ export async function inspectWorkerWorkspaceSafety(options: {
     if (options.mode === "share") {
       // Check actual worktree HEAD rather than only the initial branch name in case
       // the worker checked out another branch inside the worktree.
-      const workerHead = await runGit(options.workdir, ["rev-parse", "HEAD"]);
+      workerHead = await runGit(options.workdir, ["rev-parse", "HEAD"]);
       const countStr = await runGit(options.rootCwd, [
         "rev-list",
         "--count",
@@ -175,7 +175,7 @@ export async function inspectWorkerWorkspaceSafety(options: {
     } else if (options.mode === "branch") {
       // Compare worker HEAD against root's current HEAD even when root HEAD advanced
       // after the clone was created (root commits may not exist in the clone's object DB).
-      const workerHead = await runGit(options.workdir, ["rev-parse", "HEAD"]);
+      workerHead = await runGit(options.workdir, ["rev-parse", "HEAD"]);
       const workerInRoot = await runGit(options.rootCwd, [
         "merge-base",
         "--is-ancestor",
@@ -218,9 +218,11 @@ export async function inspectWorkerWorkspaceSafety(options: {
   }
 
   return {
-    safe: reasons.length === 0,
+    safe: changes.length === 0 && reasons.length === 0,
     reasons,
-    dirtyFiles,
+    changes,
+    dirtyFiles: changes.length,
+    workerHead,
     unmergedCommits,
   };
 }

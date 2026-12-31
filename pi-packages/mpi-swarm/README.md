@@ -40,3 +40,5 @@ Both tools register with `defaultActive: false` and activate when `/swarm` start
 - `/swarm kill <name|all> [--force|-f]` — Kill a worker, `<base>-*` group, or `all` (closing the swarm and hiding its widget). Refuses when an isolated workspace has uncommitted or unmerged git changes unless `--force` / `-f` is passed (which also soft-interrupts any stuck running tab before closing).
 - `/swarm close [--force|-f]` — Alias for `/swarm kill all`.
 - `/swarm help` / `/swarm --help` / `/swarm -h` — Show usage.
+
+If Git blocks an interactive `kill` or `close`, review the affected workers, paths and unmerged commit counts before any tab closes. Use `j`/`k` to select, `/` to filter, and `Tab` to switch panes. Filtering does not narrow the command. `F` opens a second confirmation; only `Shift+Y` or **Discard and close** authorizes removal. `Esc` cancels confirmation. Explicit `--force` skips review.

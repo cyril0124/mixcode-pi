@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Theme } from "@earendil-works/pi-coding-agent";
+import { BlockedCloseView } from "./blocked-close-view.js";
 import { SwarmBoardView } from "./board-view.js";
 import type { SwarmBoardMessage, SwarmState, TspNode } from "./types.js";
 import { SwarmWidgetComponent } from "./widget.js";
@@ -87,6 +88,90 @@ function makeSampleState(): { swarm: SwarmState; messages: SwarmBoardMessage[] }
 }
 
 describe("mpi-swarm native TSP (widget + overlay)", () => {
+  test("blocked close supports filtering, narrow details, scrolling, cancellation and explicit confirmation", () => {
+    const desktop = { cols: 120, rows: 30 };
+    const phone = { cols: 40, rows: 22 };
+    const outcomes: boolean[] = [];
+    const review = {
+      swarmId: "sw-test",
+      target: "all",
+      targets: Array.from({ length: 15 }, (_, i) => ({
+        name: "dev-" + i,
+        workdir: "/repo/worker-" + i,
+        workspace: "share" as const,
+        check: {
+          safe: false,
+          dirtyFiles: 20,
+          unmergedCommits: 0,
+          reasons: [],
+          changes: Array.from({ length: 20 }, (_, j) => "?? file-" + j + ".ts"),
+        },
+      })),
+    };
+    const make = () =>
+      new BlockedCloseView(
+        mockTheme,
+        review,
+        () => 20,
+        () => {},
+        (result) => outcomes.push(result),
+      );
+    const view = make();
+    expect(view.render(108).join("\n")).toContain("300");
+    view.handleInput("G");
+    expect(view.render(108).join("\n")).toContain("worker-14");
+    view.handleInput("l");
+    view.handleInput("G");
+    expect(view.render(42).join("\n")).toContain("file-19.ts");
+    view.handleInput("h");
+    view.handleInput("/");
+    view.handleInput("F");
+    expect(view.getTspFocusId()).toBe("mpi.swarm.blocked.filter");
+    view.handleInput("\x1b");
+    view.handleInput("q");
+    expect(outcomes).toEqual([false]);
+    const touch = make();
+    expect(findNode(touch.renderTsp(desktop), "mpi.swarm.blocked.files")).toBeDefined();
+    expect(findNode(touch.renderTsp(desktop), "mpi.swarm.blocked.list")?.k).toBe("col");
+    expect(findNode(touch.renderTsp(desktop), "mpi.swarm.blocked.details")?.k).toBe("col");
+    const roster = touch.renderTsp(phone);
+    expect(roster.p).toMatchObject({ anchor: "bottom", size: "md", modal: true });
+    expect(findNode(roster, "mpi.swarm.blocked.body")?.k).toBe("col");
+    expect(findNode(roster, "mpi.swarm.blocked.foot")?.k).toBe("col");
+    expect(findNode(roster, "mpi.swarm.blocked.cancel")?.p?.size).toBe("lg");
+    expect(findNode(roster, "mpi.swarm.blocked.workers")?.k).toBe("col");
+    expect(findNode(roster, "mpi.swarm.blocked.workers")?.c).toHaveLength(15);
+    touch.handleTspEvent({
+      ev: "action",
+      act: "open-worker",
+      id: "mpi.swarm.blocked.worker.dev-2",
+    });
+    const files = touch.renderTsp(phone);
+    expect(JSON.stringify(files)).toContain("worker-2");
+    expect(JSON.stringify(files)).toContain("Untracked");
+    expect(JSON.stringify(files)).toContain("file-19.ts");
+    touch.handleTspEvent({ ev: "action", act: "back" });
+    expect(findNode(touch.renderTsp(phone), "mpi.swarm.blocked.workers")).toBeDefined();
+    touch.handleTspEvent({ ev: "action", act: "discard" });
+    expect(outcomes).toHaveLength(1);
+    touch.handleTspEvent({ ev: "action", act: "force" });
+    const confirm = touch.renderTsp(phone);
+    expect(JSON.stringify(confirm)).toContain("15 workers");
+    expect(JSON.stringify(confirm)).toContain("300 untracked files");
+    expect(findNode(confirm, "mpi.swarm.blocked.discard")?.p).toMatchObject({
+      variant: "danger",
+      size: "lg",
+    });
+    expect(touch.renderTsp(desktop).p?.anchor).toBe("center");
+    touch.handleInput("y");
+    expect(outcomes).toHaveLength(1);
+    touch.handleInput("Y");
+    expect(outcomes).toEqual([false, true]);
+    const cancel = make();
+    cancel.handleInput("F");
+    cancel.handleInput("\r");
+    expect(outcomes).toEqual([false, true, false]);
+  });
   test("widget renders native TSP section + table without rows fallback and routes select/activate", () => {
     const sample = makeSampleState();
     const opened: Array<string | undefined> = [];

@@ -52,7 +52,10 @@ interface TspAwareInput {
   applyTspUndo?(): void;
 }
 
-function readInputSnapshot(input: Input): { readonly value: string; readonly cursor: number } {
+export function readInputSnapshot(input: Input): {
+  readonly value: string;
+  readonly cursor: number;
+} {
   const aware = input as unknown as TspAwareInput;
   if (typeof aware.getTspInputSnapshot === "function") {
     return aware.getTspInputSnapshot();
@@ -61,7 +64,7 @@ function readInputSnapshot(input: Input): { readonly value: string; readonly cur
   return { value, cursor: value.length };
 }
 
-function applyInputTspEdit(
+export function applyInputTspEdit(
   input: Input,
   from: number,
   to: number,
@@ -79,7 +82,7 @@ function applyInputTspEdit(
   input.setValue(cur.slice(0, s) + inserted + cur.slice(e));
 }
 
-function applyInputTspUndo(input: Input): void {
+export function applyInputTspUndo(input: Input): void {
   const aware = input as unknown as TspAwareInput;
   aware.applyTspUndo?.();
 }
@@ -143,7 +146,7 @@ function summarizeOverlayAlerts(members: readonly SwarmMember[]): string {
   });
 }
 
-function isPhoneViewport(ctx: TspRenderContext): boolean {
+export function isPhoneViewport(ctx: TspRenderContext): boolean {
   const px = ctx.capabilities?.viewportPx?.w;
   if (typeof px === "number" && px > 0) return px <= 600;
   return ctx.cols <= 64;

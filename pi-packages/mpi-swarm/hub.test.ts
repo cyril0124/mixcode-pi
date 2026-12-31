@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { InstanceSnapshot, MultiTabTransport } from "./ctl-bridge.js";
-import { formatBoardWakePrompt, SwarmHub } from "./hub.js";
+import { CloseBlockedError, formatBoardWakePrompt, SwarmHub } from "./hub.js";
 import { parseBoardMentions, resolveSwarmRootCwd, validateWorkerName } from "./store.js";
 import type { SwarmModelChoice } from "./types.js";
 
@@ -395,6 +395,49 @@ describe("mpi-swarm store & hub", () => {
     for (const file of files) fs.unlinkSync(file);
     expect((await hub.killWorker(actor, "all")).closed).toBe(true);
     expect(transport.tabs.map((tab) => tab.sessionId)).toEqual(["sess-coord"]);
+  });
+
+  test("close review covers every target and cannot authorize a new file or worker", async () => {
+    const transport = new FakeMultiTabTransport();
+    const hub = new SwarmHub(repoDir, { transport });
+    const actor = { sessionId: "sess-coord", cwd: repoDir, availableModels: sampleModels };
+    const { worker } = await hub.addWorker(actor, {
+      name: "art",
+      brief: "Draw",
+      workspace: "share",
+    });
+    await hub.addWorker(actor, { name: "writer", brief: "Write" });
+    for (let i = 0; i < 10; i++) fs.writeFileSync(path.join(worker.workdir, i + ".txt"), "draft");
+    const review = async () => {
+      const error = await hub.killWorker(actor, "all").catch((e: unknown) => e);
+      if (!(error instanceof CloseBlockedError)) throw new Error("Expected a blocked close");
+      return error.review;
+    };
+    const first = await review();
+    expect(first.targets).toHaveLength(2);
+    expect(first.targets[0]?.check.changes).toContain("?? 9.txt");
+    fs.writeFileSync(path.join(worker.workdir, "later.txt"), "draft");
+    await expect(hub.killWorker(actor, "all", { confirmed: first })).rejects.toThrow(/changed/i);
+    const cwd = worker.workdir;
+    execFileSync("git", ["add", "."], { cwd });
+    execFileSync("git", ["commit", "-qm", "draft"], { cwd });
+    const beforeAmend = await review();
+    fs.writeFileSync(path.join(cwd, "extra.txt"), "new work");
+    execFileSync("git", ["add", "extra.txt"], { cwd });
+    execFileSync("git", ["commit", "--amend", "-q", "--no-edit"], { cwd });
+    await expect(hub.killWorker(actor, "all", { confirmed: beforeAmend })).rejects.toThrow(
+      /changed/i,
+    );
+    expect(fs.readFileSync(path.join(cwd, "extra.txt"), "utf8")).toBe("new work");
+    const second = await review();
+    await hub.addWorker(actor, { name: "editor", brief: "Review" });
+    await expect(hub.killWorker(actor, "all", { confirmed: second })).rejects.toThrow(/changed/i);
+    expect(transport.tabs).toHaveLength(4);
+    expect(fs.existsSync(worker.workdir)).toBe(true);
+    const result = await hub.killWorker(actor, "all", { confirmed: await review() });
+    expect(result.closed).toBe(true);
+    expect(transport.tabs).toHaveLength(1);
+    expect(fs.existsSync(worker.workdir)).toBe(false);
   });
 
   test("kill refuses uncommitted/unmerged changes unless force=true, and kill all closes the swarm", async () => {
