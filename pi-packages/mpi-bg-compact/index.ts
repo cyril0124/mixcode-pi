@@ -1,0 +1,352 @@
+import {
+  type ExtensionAPI,
+  type ExtensionContext,
+  estimateTokens,
+  type SessionCompactFailedEvent,
+} from "@earendil-works/pi-coding-agent";
+import { showDetails } from "./details.js";
+import {
+  type Budget,
+  budgetFor,
+  isCurrent,
+  prepare,
+  reuse,
+  type Snapshot,
+  type Summary,
+  summarize,
+} from "./summary.js";
+
+const STATUS = "mpi-bg-compact";
+const PREPARATION_TIMEOUT_MS = 300_000;
+const SAVINGS_DURATION_MS = 4_000;
+const HELP = [
+  "/bg-compact — Show thresholds and current status",
+  "/bg-compact on — Enable background requests for this session",
+  "/bg-compact off — Cancel and discard the prepared summary",
+  "/bg-compact model session|provider/model — Choose the summary model",
+  "Background requests can incur additional charges. Pi handles manual and overflow compaction.",
+].join("\n");
+const number = new Intl.NumberFormat("en-US");
+const compactNumber = new Intl.NumberFormat("en-US", {
+  notation: "compact",
+  maximumFractionDigits: 1,
+});
+
+type Job =
+  | { kind: "waiting" }
+  | { kind: "preparing"; snapshot: Snapshot; controller: AbortController; started: number }
+  | { kind: "ready"; snapshot: Snapshot; summary: Summary; seconds: number }
+  | { kind: "failed" | "timeout"; snapshot: Snapshot };
+
+type Compaction = {
+  state: "Compacting" | "Compact failed" | "Cancelled";
+  reason: SessionCompactFailedEvent["reason"];
+};
+
+function compactionDistance(budget: Budget) {
+  if (budget.used === null) return "Usage unknown";
+  const remaining = budget.threshold - budget.used;
+  return `${compactNumber.format(Math.abs(remaining))} ${remaining < 0 ? "over" : "left"}`;
+}
+
+function statusLine(budget: Budget, job: Job, compaction?: Compaction): string {
+  if (compaction) return `BG ${compaction.state} · ${compactionDistance(budget)}`;
+  if (!budget.enabled) return "BG · Auto-compact off";
+  if (budget.used === null) return "BG · Usage unknown";
+  const preparing = budget.used < budget.prepare;
+  const start = preparing ? 0 : budget.prepare;
+  const target = preparing ? budget.prepare : budget.threshold;
+  const left = Math.max(0, target - budget.used);
+  const filled = Math.max(
+    0,
+    Math.min(10, Math.round((10 * (budget.used - start)) / Math.max(1, target - start))),
+  );
+  const short = (process.stdout.columns ?? 100) < 76;
+  const bar = short ? "" : `  ${"━".repeat(filled)}${"╌".repeat(10 - filled)}`;
+  const count = compactNumber.format(left);
+  const remaining =
+    short && !preparing ? `${count} left` : `${count} to ${preparing ? "prepare" : "compact"}`;
+  const prefix = `BG ${remaining}${bar}`;
+  switch (job.kind) {
+    case "waiting":
+      return prefix;
+    case "preparing": {
+      const seconds = Math.floor((Date.now() - job.started) / 1000);
+      const spinner = ["◐", "◓", "◑", "◒"][seconds % 4];
+      return `${prefix}  ${spinner} ${short ? "" : "Preparing "}${seconds}s`;
+    }
+    case "ready":
+      return `${prefix}  ✓ Ready`;
+    case "failed":
+    case "timeout":
+      return `BG ${job.kind === "timeout" ? "Timed out" : "Summary failed"} · ${compactionDistance(budget)}${short ? "" : " · Native fallback"}`;
+  }
+}
+
+export default function backgroundCompact(pi: ExtensionAPI) {
+  let enabled = false;
+  let modelRef = "session";
+  let job: Job = { kind: "waiting" };
+  let timer: ReturnType<typeof setInterval> | undefined;
+  let sessionId: string | undefined;
+  let completed: string | undefined;
+  let compaction: Compaction | undefined;
+  let live: ExtensionContext | undefined;
+  let budget: Budget | undefined;
+  let lastStatus: string | undefined;
+
+  function publish() {
+    if (!live?.hasUI) return;
+    const text = enabled && budget ? (completed ?? statusLine(budget, job, compaction)) : undefined;
+    if (text === lastStatus) return;
+    live.ui.setStatus(STATUS, text);
+    lastStatus = text;
+  }
+
+  function clear() {
+    compaction = undefined;
+    completed = undefined;
+    clearInterval(timer);
+    timer = undefined;
+    if (job.kind === "preparing") job.controller.abort();
+    job = { kind: "waiting" };
+  }
+
+  function target(ctx: ExtensionContext) {
+    if (modelRef === "session") return ctx.model;
+    const slash = modelRef.indexOf("/");
+    return ctx.modelRegistry.find(modelRef.slice(0, slash), modelRef.slice(slash + 1));
+  }
+
+  function start(ctx: ExtensionContext, current: Budget) {
+    const plan = prepare(ctx, current);
+    if (!plan) return;
+    const model = target(ctx);
+    const { snapshot } = plan;
+    if (!model) {
+      job = { kind: "failed", snapshot };
+      return;
+    }
+    const controller = new AbortController();
+    const started = Date.now();
+    const running = { kind: "preparing", snapshot, controller, started } as const;
+    job = running;
+    timer = setInterval(() => {
+      if (Date.now() - started >= PREPARATION_TIMEOUT_MS) {
+        clear();
+        job = { kind: "timeout", snapshot };
+      }
+      publish();
+    }, 1000);
+    timer.unref();
+    void summarize(ctx, plan, model, controller.signal).then(
+      (summary) => {
+        if (job !== running) return;
+        clearInterval(timer);
+        job = { kind: "ready", snapshot, summary, seconds: (Date.now() - started) / 1000 };
+        publish();
+      },
+      () => {
+        if (job !== running) return;
+        clearInterval(timer);
+        job = { kind: "failed", snapshot };
+        publish();
+      },
+    );
+  }
+
+  function refresh(ctx: ExtensionContext) {
+    live = ctx;
+    if (!enabled) return;
+    budget = budgetFor(pi, ctx);
+    if (compaction) {
+      publish();
+      return;
+    }
+    if (!budget?.enabled || budget.used === null || budget.used < budget.prepare) clear();
+    else {
+      if (
+        job.kind !== "waiting" &&
+        !isCurrent(job.snapshot, budget, ctx.sessionManager.getBranch())
+      )
+        clear();
+      if (job.kind === "waiting" && budget.used < budget.threshold) start(ctx, budget);
+    }
+    publish();
+  }
+
+  pi.on("session_start", (_event, ctx) => {
+    const id = ctx.sessionManager.getSessionId();
+    if (sessionId !== id) {
+      clear();
+      enabled = false;
+      modelRef = "session";
+      sessionId = id;
+    }
+    lastStatus = undefined;
+    refresh(ctx);
+  });
+  pi.on("session_shutdown", (_event, ctx) => {
+    clear();
+    if (lastStatus) ctx.ui.setStatus(STATUS, undefined);
+    live = undefined;
+    enabled = false;
+  });
+  pi.on("session_tree", (_event, ctx) => {
+    clear();
+    refresh(ctx);
+  });
+  pi.on("model_select", (_event, ctx) => {
+    clear();
+    refresh(ctx);
+  });
+  pi.on("turn_end", (event, ctx) => {
+    if (event.outcome === "completed") refresh(ctx);
+  });
+  pi.on("session_before_compact", (event, ctx) => {
+    if (!enabled) return;
+    const previous = job;
+    clear();
+    compaction = { state: "Compacting", reason: event.reason };
+    refresh(ctx);
+    if (previous.kind !== "ready" || !budget) return;
+    const result = reuse(event, ctx, budget, previous.snapshot, previous.summary);
+    if (result) return { compaction: result };
+  });
+  pi.on("session_compact", (event, ctx) => {
+    clear();
+    if (!enabled) return;
+    live = ctx;
+    budget = budgetFor(pi, ctx);
+    const before = event.compactionEntry.tokensBefore;
+    const after = ctx.sessionManager
+      .buildSessionProjection()
+      .messages.reduce((sum, message) => sum + estimateTokens(message), 0);
+    if (before > after && after > 0) {
+      completed = `BG ${compactNumber.format(before)} → ~${compactNumber.format(after)} · ~${compactNumber.format(before - after)} freed`;
+      timer = setTimeout(() => {
+        completed = undefined;
+        publish();
+      }, SAVINGS_DURATION_MS);
+      timer.unref();
+    }
+    publish();
+  });
+  pi.on("session_compact_failed", (event, ctx) => {
+    if (!enabled) return;
+    clear();
+    compaction = { state: event.aborted ? "Cancelled" : "Compact failed", reason: event.reason };
+    refresh(ctx);
+  });
+
+  pi.registerCommand("bg-compact", {
+    description: "Show or toggle background compaction and choose the summary model",
+    ...({ argumentHint: "[on|off|model session|provider/model|help]" } as Record<string, unknown>),
+    getArgumentCompletions(prefix) {
+      const options = prefix.startsWith("model ")
+        ? [
+            "model session",
+            ...(live?.modelRegistry.getAvailable() ?? []).map((m) => `model ${m.provider}/${m.id}`),
+          ]
+        : ["on", "off", "model ", "help", "--help", "-h"];
+      return options.filter((v) => v.startsWith(prefix)).map((value) => ({ value, label: value }));
+    },
+    async handler(args, ctx) {
+      live = ctx;
+      const arg = args.trim();
+      if (["help", "-h", "--help"].includes(arg)) return ctx.ui.notify(HELP, "info");
+      if (arg === "off") {
+        clear();
+        enabled = false;
+        publish();
+        return ctx.ui.notify("Background compaction off", "info");
+      }
+      if (arg.startsWith("model ")) {
+        const ref = arg.slice(6).trim();
+        const slash = ref.indexOf("/");
+        if (
+          ref !== "session" &&
+          (slash <= 0 || !ctx.modelRegistry.find(ref.slice(0, slash), ref.slice(slash + 1)))
+        )
+          return ctx.ui.notify(`Unknown summary model: ${ref}`, "error");
+        clear();
+        enabled = false;
+        modelRef = ref;
+        publish();
+        return ctx.ui.notify(`Summary model: ${ref}. Run /bg-compact on to enable.`, "info");
+      }
+      if (arg === "on") {
+        const current = budgetFor(pi, ctx);
+        if (!current || !target(ctx))
+          return ctx.ui.notify("Select an available model with a context window first.", "error");
+        if (!current.enabled) return ctx.ui.notify("Enable Pi auto-compaction first.", "error");
+        if (compaction && compaction.state !== "Compacting") clear();
+        enabled = true;
+        refresh(ctx);
+        return ctx.ui.notify(
+          `Background compaction on · ${modelRef}. Background requests may incur charges.`,
+          "info",
+        );
+      }
+      if (arg) return ctx.ui.notify(`Unknown argument: ${arg}. Use /bg-compact help.`, "error");
+      const current = budgetFor(pi, ctx);
+      const model = target(ctx);
+      const state =
+        compaction?.state ??
+        {
+          waiting: "Waiting",
+          preparing: "Preparing",
+          ready: "Ready",
+          failed: "Summary failed",
+          timeout: "Timed out",
+        }[job.kind];
+      const lines = [`State: ${enabled ? state : "Off"}`];
+      if (compaction && compaction.state !== "Compacting") {
+        lines.push(
+          `Trigger: ${compaction.reason}`,
+          compaction.state === "Cancelled"
+            ? "Next: /compact when ready"
+            : "Next: Check the Pi error and retry /compact",
+        );
+      } else if (job.kind === "failed" || job.kind === "timeout") {
+        lines.push("Next: Pi handles compaction. Run /bg-compact off and /bg-compact on to retry.");
+      }
+      if (current) {
+        lines.push(
+          `Context: ${current.used === null ? "?" : number.format(current.used)} / ${number.format(current.window)} tokens`,
+          `Prepare at: ${number.format(current.prepare)} tokens`,
+          `Compact above: ${current.enabled ? `${number.format(current.threshold)} tokens` : "disabled"}`,
+        );
+        if (enabled && current.enabled && current.used !== null) {
+          const waiting = !compaction && current.used < current.prepare;
+          const left = Math.max(0, (waiting ? current.prepare : current.threshold) - current.used);
+          lines.splice(
+            1,
+            0,
+            current.used > current.threshold
+              ? `Over threshold: ${number.format(current.used - current.threshold)} tokens`
+              : `Remaining: ${number.format(left)} tokens to ${waiting ? "prepare" : "compact"}`,
+          );
+          if (job.kind === "preparing")
+            lines.push(`Elapsed: ${Math.floor((Date.now() - job.started) / 1000)}s`);
+        }
+      }
+      lines.push(`Summary model: ${model ? `${model.provider}/${model.id}` : modelRef}`);
+      if (job.kind === "ready") {
+        lines.push(
+          `Generation: ${job.seconds.toFixed(1)}s · ${job.summary.usage.output} output tokens`,
+        );
+        if (current && current.used !== null && job.snapshot.budget.used !== null) {
+          const growth = Math.max(0, current.used - job.snapshot.budget.used);
+          lines.push(`Added since snapshot: ~${number.format(growth)} tokens`);
+        }
+      }
+      lines.push(
+        ...(compaction ? [] : ["Fallback: Native compaction"]),
+        enabled ? "/bg-compact off to disable" : "/bg-compact on to enable",
+      );
+      if (ctx.mode === "tui") await showDetails(ctx, lines, current);
+      else ctx.ui.notify(lines.join("\n"), "info");
+    },
+  });
+}

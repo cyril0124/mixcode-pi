@@ -43,6 +43,10 @@ import askUserTranscript from "../pi-packages/mpi-ask-user-question/transcript.t
   type: "text",
 };
 import askUserTypes from "../pi-packages/mpi-ask-user-question/types.ts" with { type: "text" };
+import bgCompactDetails from "../pi-packages/mpi-bg-compact/details.ts" with { type: "text" };
+import bgCompactIndex from "../pi-packages/mpi-bg-compact/index.ts" with { type: "text" };
+import bgCompactPackageJson from "../pi-packages/mpi-bg-compact/package.json" with { type: "text" };
+import bgCompactSummary from "../pi-packages/mpi-bg-compact/summary.ts" with { type: "text" };
 import autoRenameConfig from "../pi-packages/mpi-auto-rename/config.ts" with { type: "text" };
 import autoRenameConfigOverlay from "../pi-packages/mpi-auto-rename/config-overlay.ts" with {
   type: "text",
@@ -1153,6 +1157,12 @@ if (!(await tryFastMixcodeCliSubcommand())) {
         "skills/mpi-permission/SKILL.md": permissionSkillMd,
         "README.md": permissionReadmeMd,
         "README.zh.md": permissionReadmeZhMd,
+      },
+      "mpi-bg-compact": {
+        "index.ts": bgCompactIndex,
+        "summary.ts": bgCompactSummary,
+        "details.ts": bgCompactDetails,
+        "package.json": bgCompactPackageJson,
       },
       "mpi-auto-rename": {
         "index.ts": autoRenameIndex,
