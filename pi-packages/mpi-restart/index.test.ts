@@ -1,7 +1,23 @@
 import { describe, expect, test } from "bun:test";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import install from "./index.js";
-import { restartArguments } from "./launch.js";
+import { liveChildren, restartArguments } from "./launch.js";
+
+test("restart ignores zombies and reaped children but protects live or unknown children", () => {
+  const status = (pid: string) => {
+    if (pid === "12") throw Object.assign(new Error("reaped"), { code: "ENOENT" });
+    if (pid === "13") return "Name:\tgit\nState:\tZ (zombie)\n";
+    if (pid === "14") return "Name:\tgit\nState:\tS (sleeping)\n";
+    return "";
+  };
+  expect(liveChildren("12 13 ", status)).toEqual([]);
+  expect(liveChildren("12 13 14 15 ", status)).toEqual(["14", "15"]);
+  expect(() =>
+    liveChildren("14", () => {
+      throw new Error("denied");
+    }),
+  ).toThrow("denied");
+});
 
 test("closing one session keeps the other session's restart checks active", async () => {
   const events = new Map<string, (event: object, ctx: ExtensionContext) => void>();

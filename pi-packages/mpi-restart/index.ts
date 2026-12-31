@@ -7,7 +7,7 @@ import {
   type ExtensionContext,
   getAgentDir,
 } from "@earendil-works/pi-coding-agent";
-import { restartArguments } from "./launch.js";
+import { liveChildren, restartArguments } from "./launch.js";
 
 const mixcode = process.env.MIXCODE_PID === String(process.pid);
 const bundled = process.argv[1]?.startsWith("/$bunfs/") ?? false;
@@ -97,8 +97,9 @@ async function checkSessions(state: State) {
       throw new Error("Finish active work and clear pending messages or drafts first.");
   }
   for (const tid of readdirSync("/proc/self/task")) {
-    const children = readFileSync(`/proc/self/task/${tid}/children`, "utf8").trim();
-    if (children) throw new Error(`Child processes still running (PID ${children}).`);
+    const children = readFileSync(`/proc/self/task/${tid}/children`, "utf8");
+    const live = liveChildren(children, (pid) => readFileSync(`/proc/${pid}/status`, "utf8"));
+    if (live.length) throw new Error(`Child processes still running (PID ${live.join(" ")}).`);
   }
 }
 

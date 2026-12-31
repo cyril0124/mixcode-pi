@@ -1,3 +1,14 @@
+export function liveChildren(children: string, readStatus: (pid: string) => string): string[] {
+  return (children.match(/\d+/g) ?? []).filter((pid) => {
+    try {
+      return !/^State:\s+Z\b/m.test(readStatus(pid));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+      throw error;
+    }
+  });
+}
+
 const switches = new Set([
   "--offline",
   "--no-extensions",
