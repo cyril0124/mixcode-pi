@@ -83,9 +83,15 @@ function loadCredentials(): CodexCredentials {
   return { accessToken, accountId };
 }
 
-function loadBaseUrl(): string {
-  const path = join(homedir(), ".codex", "config.toml");
-  const contents = readFileSync(path, "utf8");
+function loadBaseUrl(path: string): string | undefined {
+  let contents: string;
+  try {
+    contents = readFileSync(path, "utf8");
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
+    throw error;
+  }
+
   let config: Record<string, unknown>;
   try {
     config = parseToml(contents);
@@ -95,6 +101,7 @@ function loadBaseUrl(): string {
   }
 
   const value = config.openai_base_url;
+  if (value === undefined) return undefined;
   if (typeof value !== "string" || !value.trim()) {
     throw new Error(`${path} must define a top-level openai_base_url string`);
   }
@@ -158,16 +165,29 @@ function createCodexHeaders(accountId: string): Record<string, string> {
   };
 }
 
+// Tabs can load separate copies of the extension in the same process.
+const warningKey = Symbol.for("mpi-codex-relay.lastWarningByConfig");
+const shared = globalThis as typeof globalThis & { [warningKey]?: Map<string, string> };
+shared[warningKey] ??= new Map<string, string>();
+const lastWarning = shared[warningKey];
+
 export default function codexRelay(pi: ExtensionAPI): void {
+  const configPath = join(homedir(), ".codex", "config.toml");
   let credentials: CodexCredentials;
-  let baseUrl: string;
+  let baseUrl: string | undefined;
   let headers: Record<string, string>;
   try {
+    baseUrl = loadBaseUrl(configPath);
+    if (baseUrl === undefined) {
+      lastWarning.delete(configPath);
+      return;
+    }
     credentials = loadCredentials();
-    baseUrl = loadBaseUrl();
     headers = createCodexHeaders(credentials.accountId);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    if (lastWarning.get(configPath) === message) return;
+    lastWarning.set(configPath, message);
     console.warn(`[codex-relay] skipped: ${message}`);
     return;
   }
@@ -189,4 +209,5 @@ export default function codexRelay(pi: ExtensionAPI): void {
       thinkingLevelMap: { ...THINKING_LEVEL_MAP },
     })),
   });
+  lastWarning.delete(configPath);
 }
