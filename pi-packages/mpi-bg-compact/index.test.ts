@@ -85,6 +85,7 @@ for (const scenario of [
     try {
       await session.bindExtensions({});
       const ui = {
+        theme: { fg: (_color: string, text: string) => text },
         setStatus: (_key: string, value?: string) => {
           status.push(value);
           if (/ready|failed/i.test(value ?? "")) finished.resolve();
@@ -151,7 +152,7 @@ for (const scenario of [
         choices.push("Enabled by default", "On", undefined);
         await session.prompt("/bg-compact config");
         assert.deepEqual(JSON.parse(await readFile(path, "utf8")), { enabled: true });
-        assert.match(status.at(-1) ?? "", /^BG 28K/);
+        assert.equal(status.at(-1), "Compact · Prep in 28K");
         await session.prompt("/bg-compact off");
         assert.equal(status.at(-1), undefined);
         choices.push("Summary model", "Search", "local/summary", "Thinking: off", "low", undefined);
@@ -163,7 +164,7 @@ for (const scenario of [
           thinking: "low",
         });
         await reload();
-        assert.match(status.at(-1) ?? "", /^BG 28K/);
+        assert.equal(status.at(-1), "Compact · Prep in 28K");
         choices.push(
           "Thinking: low",
           "off",
@@ -204,21 +205,17 @@ for (const scenario of [
       await session.extensionRunner.emit({ type: "session_start", reason: "reload" });
       await session.prompt("/bg-compact on");
       assert.match(notices.at(-1) ?? "", /local\/summary/, notices.join("; "));
-      assert.match(status.at(-1) ?? "", /^BG 28K to prepare/);
-      assert.doesNotMatch(status.at(-1) ?? "", /[█░]/);
+      assert.equal(status.at(-1), "Compact · Prep in 28K");
       await session.prompt("recent input: " + "retain ".repeat(1600));
-      const narrow = (process.stdout.columns ?? 100) < 76;
-      assert.match(
-        status.at(-1) ?? "",
-        narrow ? /^BG 9K left.*\d+s$/ : /^BG 9K to compact.*Preparing/,
-      );
+      assert.match(status.at(-1) ?? "", /^Compact · Preparing \d+s · 9K left$/);
       await started.promise;
       assert.equal(reasoning, scenario === "ready" ? "high" : undefined);
       await session.prompt("new input while preparing");
-      assert.match(status.at(-1) ?? "", narrow ? /^BG 5K left/ : /^BG 5K to compact/);
+      assert.match(status.at(-1) ?? "", /^Compact · Preparing \d+s · 5K left$/);
       if (scenario === "off") await session.prompt("/bg-compact off");
       if (scenario !== "pending") release.resolve();
       if (scenario !== "pending" && scenario !== "off") await finished.promise;
+      if (scenario === "ready") assert.equal(status.at(-1), "Compact · Ready · 5K left");
       if (scenario === "edited") {
         const first = manager
           .getBranch()
@@ -256,7 +253,7 @@ for (const scenario of [
             `Auto-compaction triggers: ${scenario === "auto-failure" ? 1 : 0}`,
           ),
         );
-        assert.match(status.at(-1) ?? "", /freed/);
+        assert.match(status.at(-1) ?? "", /^Compact · Freed ~[\d.]+[KM]?$/);
         assert.equal(manager.getBranch().filter((e) => e.type === "compaction").length, 1);
         return;
       }

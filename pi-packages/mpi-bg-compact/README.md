@@ -32,11 +32,11 @@ In `/bg-compact`, filter by `triggers` to compare background requests with autom
 
 ## Reading the footer
 
-The bar measures token usage within the current phase, not model completion. Pi estimates usage at turn boundaries. With a 200,000-token window and 16,384 reserved tokens:
+Pi estimates token usage at turn boundaries. With a 200,000-token window and 16,384 reserved tokens:
 
-- At 140,000 tokens, `23.6K to prepare` means 23,616 tokens until preparation.
-- At 168,000 tokens, `15.6K to compact` and `Preparing 2s` shows headroom before automatic compaction and elapsed generation time. `Ready` means a summary is available, not that context has already been freed.
-- After compaction, the footer briefly shows estimated savings when positive. Pi may report unknown usage until the next response. On narrow terminals, the footer omits the bar; open the details for full counts.
+- At 140,000 tokens, `Compact · Prep in 23.6K` means 23,616 tokens until preparation.
+- At 168,000 tokens, `Compact · Preparing 2s · 15.6K left` means generation has run for two seconds and 15,616 tokens remain before automatic compaction. `Ready` means a summary is available, not that context has already been freed.
+- After compaction, the footer briefly shows estimated savings when positive, for example `Compact · Freed ~86K`. Pi may report unknown usage until the next response.
 
 Preparation starts up to 10% of the window (at most 64,000 tokens) before Pi's threshold of window minus reserve, once there is older history to summarize. The summary stays in memory. Only a matching automatic threshold request can use it. Pi keeps the recent tail and messages added during generation. A branch change, context edit or changed budget can invalidate the summary.
 

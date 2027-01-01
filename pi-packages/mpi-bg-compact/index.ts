@@ -99,37 +99,40 @@ function compactionDistance(budget: Budget) {
   return `${compactNumber.format(Math.abs(remaining))} ${remaining < 0 ? "over" : "left"}`;
 }
 
-function statusLine(budget: Budget, job: Job, compaction?: Compaction): string {
-  if (compaction) return `BG ${compaction.state} · ${compactionDistance(budget)}`;
-  if (!budget.enabled) return "BG · Auto-compact off";
-  if (budget.used === null) return "BG · Usage unknown";
-  const preparing = budget.used < budget.prepare;
-  const start = preparing ? 0 : budget.prepare;
-  const target = preparing ? budget.prepare : budget.threshold;
-  const left = Math.max(0, target - budget.used);
-  const filled = Math.max(
-    0,
-    Math.min(10, Math.round((10 * (budget.used - start)) / Math.max(1, target - start))),
-  );
-  const short = (process.stdout.columns ?? 100) < 76;
-  const bar = short ? "" : `  ${"━".repeat(filled)}${"╌".repeat(10 - filled)}`;
-  const count = compactNumber.format(left);
-  const remaining =
-    short && !preparing ? `${count} left` : `${count} to ${preparing ? "prepare" : "compact"}`;
-  const prefix = `BG ${remaining}${bar}`;
+function statusLine(
+  theme: ExtensionContext["ui"]["theme"],
+  budget: Budget,
+  job: Job,
+  compaction?: Compaction,
+  freed?: number,
+): string {
+  const prefix = theme.fg("muted", "Compact · ");
+  if (freed !== undefined)
+    return prefix + theme.fg("success", `Freed ~${compactNumber.format(freed)}`);
+  const distance = theme.fg("muted", ` · ${compactionDistance(budget)}`);
+  if (compaction) {
+    const tone = compaction.state === "Compact failed" ? "error" : "warning";
+    return prefix + theme.fg(tone, compaction.state) + distance;
+  }
+  if (!budget.enabled) return prefix + "Auto-compact off";
+  if (budget.used === null) return prefix + "Usage unknown";
   switch (job.kind) {
     case "waiting":
-      return prefix;
+      return budget.used < budget.prepare
+        ? prefix + `Prep in ${compactNumber.format(budget.prepare - budget.used)}`
+        : prefix + compactionDistance(budget);
     case "preparing": {
       const seconds = Math.floor((Date.now() - job.started) / 1000);
-      const spinner = ["◐", "◓", "◑", "◒"][seconds % 4];
-      return `${prefix}  ${spinner} ${short ? "" : "Preparing "}${seconds}s`;
+      return prefix + theme.fg("warning", `Preparing ${seconds}s`) + distance;
     }
     case "ready":
-      return `${prefix}  ✓ Ready`;
+      return prefix + theme.fg("success", "Ready") + distance;
     case "failed":
-    case "timeout":
-      return `BG ${job.kind === "timeout" ? "Timed out" : "Summary failed"} · ${compactionDistance(budget)}${short ? "" : " · Native fallback"}`;
+    case "timeout": {
+      const failure = job.kind === "timeout" ? "Timed out" : "Summary failed";
+      const fallback = (process.stdout.columns ?? 100) < 76 ? "" : " · Native fallback";
+      return prefix + theme.fg("error", failure) + distance + fallback;
+    }
   }
 }
 
@@ -140,7 +143,7 @@ export default function backgroundCompact(pi: ExtensionAPI) {
   let config: Config = { enabled: false };
   let job: Job = { kind: "waiting" };
   let timer: ReturnType<typeof setInterval> | undefined;
-  let completed: string | undefined;
+  let freed: number | undefined;
   let compaction: Compaction | undefined;
   let live: ExtensionContext | undefined;
   let budget: Budget | undefined;
@@ -148,7 +151,8 @@ export default function backgroundCompact(pi: ExtensionAPI) {
 
   function publish() {
     if (!live?.hasUI) return;
-    const text = enabled && budget ? (completed ?? statusLine(budget, job, compaction)) : undefined;
+    const text =
+      enabled && budget ? statusLine(live.ui.theme, budget, job, compaction, freed) : undefined;
     if (text === lastStatus) return;
     live.ui.setStatus(STATUS, text);
     lastStatus = text;
@@ -156,7 +160,7 @@ export default function backgroundCompact(pi: ExtensionAPI) {
 
   function clear(reason: "cancel" | "timeout" = "cancel") {
     compaction = undefined;
-    completed = undefined;
+    freed = undefined;
     clearInterval(timer);
     timer = undefined;
     if (job.kind === "preparing") {
@@ -311,9 +315,9 @@ export default function backgroundCompact(pi: ExtensionAPI) {
     if (hit && after > 0) stats.freed += Math.max(0, before - after);
     if (!enabled) return;
     if (before > after && after > 0) {
-      completed = `BG ${compactNumber.format(before)} → ~${compactNumber.format(after)} · ~${compactNumber.format(before - after)} freed`;
+      freed = before - after;
       timer = setTimeout(() => {
-        completed = undefined;
+        freed = undefined;
         publish();
       }, SAVINGS_DURATION_MS);
       timer.unref();
