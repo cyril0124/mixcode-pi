@@ -2,6 +2,7 @@ import { accessSync, constants, existsSync, readdirSync, readFileSync, statSync 
 import { createConnection } from "node:net";
 import { hostname } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import {
   type ExtensionAPI,
   type ExtensionContext,
@@ -96,10 +97,39 @@ async function checkSessions(state: State) {
     if (!ctx.isIdle() || ctx.hasPendingMessages() || ctx.ui.getEditorText().length)
       throw new Error("Finish active work and clear pending messages or drafts first.");
   }
+}
+
+function runningChildren() {
+  const running = new Set<string>();
   for (const tid of readdirSync("/proc/self/task")) {
     const children = readFileSync(`/proc/self/task/${tid}/children`, "utf8");
-    const live = liveChildren(children, (pid) => readFileSync(`/proc/${pid}/status`, "utf8"));
-    if (live.length) throw new Error(`Child processes still running (PID ${live.join(" ")}).`);
+    const names = new Map<string, string>();
+    const live = liveChildren(children, (pid) => {
+      const status = readFileSync(`/proc/${pid}/status`, "utf8");
+      const name = /^Name:\s+(.+)$/m.exec(status)?.[1];
+      if (name) names.set(pid, name.replace(/[^a-zA-Z0-9._+-]/g, "?"));
+      return status;
+    });
+    for (const pid of live) running.add(`${names.get(pid) ?? "unknown"} (PID ${pid})`);
+  }
+  return [...running];
+}
+
+async function checkRestart(state: State) {
+  await checkSessions(state);
+  const deadline = performance.now() + 2000;
+  let children = runningChildren();
+  while (children.length) {
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) {
+      throw new Error(`Child processes still running after 2s: ${children.join(", ")}.`);
+    }
+    await delay(Math.min(100, remaining));
+    children = runningChildren();
+    if (!children.length) {
+      await checkSessions(state);
+      children = runningChildren();
+    }
   }
 }
 
@@ -201,7 +231,7 @@ export default function install(pi: ExtensionAPI) {
       if (state.restarting) return;
       state.restarting = true;
       try {
-        await checkSessions(state);
+        await checkRestart(state);
         restart(ctx, entry);
       } catch (error) {
         state.restarting = false;

@@ -54,6 +54,32 @@ test("closing one session keeps the other session's restart checks active", asyn
     }
     expect(checked).toEqual(["B"]);
     expect(notices[0]).toContain("Finish active work");
+
+    const idle = context("B");
+    let draft = "";
+    Object.assign(idle, { isIdle: () => true, hasPendingMessages: () => false });
+    Object.assign(idle.ui, { getEditorText: () => draft });
+    start({ reason: "resume" }, idle);
+    const short = Bun.spawn(["sleep", "0.25"]);
+    try {
+      const pending = command("", idle);
+      await Bun.sleep(50);
+      draft = "keep this draft";
+      await pending;
+      expect(notices[1]).toContain("Finish active work");
+    } finally {
+      await short.exited;
+    }
+
+    draft = "";
+    const server = Bun.spawn(["sleep", "10"]);
+    try {
+      await command("", idle);
+      expect(notices[2]).toContain(`sleep (PID ${server.pid})`);
+    } finally {
+      server.kill();
+      await server.exited;
+    }
   } finally {
     stop({ reason: "quit" }, context("B"));
   }
