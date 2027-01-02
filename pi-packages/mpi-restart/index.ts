@@ -115,8 +115,9 @@ function runningChildren() {
   return [...running];
 }
 
-async function checkRestart(state: State) {
+async function checkRestart(state: State, force: boolean) {
   await checkSessions(state);
+  if (force) return;
   const deadline = performance.now() + 2000;
   let children = runningChildren();
   while (children.length) {
@@ -205,18 +206,20 @@ export default function install(pi: ExtensionAPI) {
   });
   pi.registerCommand("restart", {
     description: "Restart in the same terminal and restore saved sessions",
-    ...({ argumentHint: "[help]" } as Record<string, unknown>),
+    ...({ argumentHint: "[--force | help]" } as Record<string, unknown>),
     getArgumentCompletions(prefix) {
-      return ["help", "--help", "-h"]
+      return ["help", "--help", "-h", "--force"]
         .filter((value) => value.startsWith(prefix))
         .map((value) => ({ value, label: value }));
     },
     async handler(args, ctx) {
-      if (args.trim()) {
-        const help = ["help", "--help", "-h"].includes(args.trim());
+      const arg = args.trim();
+      const force = arg === "--force";
+      if (arg && !force) {
+        const help = ["help", "--help", "-h"].includes(arg);
         ctx.ui.notify(
           help
-            ? "/restart: restart the Linux CLI and restore saved sessions. Finish active work first."
+            ? "/restart [--force]: restart the Linux CLI and restore saved sessions. --force skips only the child check. Background jobs may stop or remain running."
             : "Unknown argument. Use /restart help.",
           help ? "info" : "error",
         );
@@ -231,7 +234,7 @@ export default function install(pi: ExtensionAPI) {
       if (state.restarting) return;
       state.restarting = true;
       try {
-        await checkRestart(state);
+        await checkRestart(state, force);
         restart(ctx, entry);
       } catch (error) {
         state.restarting = false;

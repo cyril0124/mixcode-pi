@@ -76,6 +76,18 @@ test("closing one session keeps the other session's restart checks active", asyn
     try {
       await command("", idle);
       expect(notices[2]).toContain(`sleep (PID ${server.pid})`);
+
+      await command("--force extra", idle);
+      expect(notices[3]).toContain("Unknown argument");
+      draft = "unsent";
+      await command("--force", idle);
+      expect(notices[4]).toContain("Finish active work");
+
+      draft = "";
+      Object.assign(idle.sessionManager, { getSessionFile: () => undefined });
+      await command("--force", idle);
+      expect(notices[5]).toMatch(/interactive terminal|ephemeral session/);
+      expect(server.exitCode).toBeNull();
     } finally {
       server.kill();
       await server.exited;

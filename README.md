@@ -108,7 +108,7 @@ Install community Pi packages directly through `mpi install` or `settings.json` 
 - [`mpi-permission`](pi-packages/mpi-permission/README.md): Fine-grained `allow` / `ask` / `deny` tool execution permission rules (`/permission`) with native Tern TSP rule editor.
 - [`mpi-processes`](pi-packages/mpi-processes/README.md): Manage long-running services and watchers with the `process` tool. Use `/ps` to inspect, send input, or stop them, with live logs and a one-line dock that hides when the process list is empty in classic TUI and Tern TSP.
 - [`mpi-prompt-history`](pi-packages/mpi-prompt-history/README.md): Prompt recall log and interactive browser with highlighted regex search (`/prompt-history`, `Ctrl+G` cycles scope) and native Tern TSP browser.
-- [`mpi-restart`](pi-packages/mpi-restart/README.md): Run `/restart` from an agent tab to apply an installed build and reopen the saved session in the same Linux terminal.
+- [`mpi-restart`](pi-packages/mpi-restart/README.md): Run `/restart` from an agent tab to apply an installed build and reopen the saved session in the same Linux terminal. Use `/restart --force` to skip only the child process check.
 - [`mpi-session-sync`](pi-packages/mpi-session-sync/README.md): Polls the active session file for external writes and reloads on demand or on a timer (`/session-sync`).
 - [`mpi-skill-refs`](pi-packages/mpi-skill-refs/README.md): Inline `$skill` autocomplete and prompt expansion.
 - [`mpi-subagent-watchdog`](pi-packages/mpi-subagent-watchdog/README.md): Alerts the parent after five minutes of background subagent inactivity without stopping the task.
